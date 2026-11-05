@@ -1,52 +1,49 @@
-# Thermo 0.1.0 · build 3
+# Thermo 0.2.0 · build 12
 
-První funkční nativní aplikace pro monitoring Mac Studia. Je nainstalovaná v `/Applications/Thermo.app`. Obsahuje menu bar, živý panel, teploty, CPU po jádrech, GPU, historii a experimentální rozpad času jádra podle procesů.
+Nativní monitor Mac Studia, nainstalovaný v `/Applications/Thermo.app`. Čte teploty, CPU a GPU **4× za sekundu** a nabízí experimentální přesný rozpad času jednotlivých CPU jader podle procesů.
 
-- [Výsledky buildu, testů a performance](Reports/build-verification.md)
-- [Review Claude Opus 5.5 — první kolo](Reports/Reviews/claude-opus-5.5-round1.md)
-- [Review Claude Opus 5.5 — druhé kolo](Reports/Reviews/claude-opus-5.5-round2.md)
+- [Výsledky a omezení verze 0.2](Reports/v0.2/verification.md)
+- [Závěrečné review Claude Opus 5.5](Reports/v0.2/claude-review-final.md)
 - [Specifikace](Docs/SPEC.md)
-- [Původní offline klikací návrh](Design/index.html)
+- [Původní offline klikací návrh](Design/index.html) — starší návrh, aktuální UI je v aplikaci.
 
 ## Používání
 
-Po spuštění jsou v menu baru tři skupiny: pět teplotních sloupců a aktuální teplota, dvě nezávislé poloviny CPU/GPU kruhu a kompaktní graf všech CPU jader. Jeden sloupec posledního grafu znamená jedno jádro. Kliknutí otevře nebo skryje přehled.
+Menu bar obsahuje teplotní historii (5 sloupců, každý 10 sekund), kruh se dvěma nezávislými polovinami CPU/GPU a graf všech CPU jader (jeden sloupec = jedno jádro). Kliknutím otevřeš nebo zavřeš přehled. Ikony mají správnou velikost na 1× i 2× displeji.
 
-V panelu klikni na jádro pro jeho historii a rozdělení času. Kliknutí na historický sloupec vybere desetisekundový interval pro detail jádra. Horní živé karty zůstávají aktuální. Tlačítko **Živě** vrací detail do současnosti. Řádek procesu otevře vysvětlení zátěže; z detailu se vrací kliknutím do jeho karty. **Připnout** drží panel nad ostatními okny. **Zavřít** zavře panel a měření pokračuje v menu baru. **Ukončit** ukončí i pomocný sběrač.
+CPU jsou seskupená podle skutečné topologie. Na tomto M5 Ultra je **12 Super a 24 Performance jader**, samostatně GPU s **80 jádry celkem**. Názvy pocházejí z macOS; aplikace si typ neodvozuje z pořadí jader. GPU zobrazuje souhrnnou zátěž ovladače, nikoli vymyšlené vytížení jednotlivých GPU jader nebo aplikací.
 
-Teplota, CPU čítače, GPU a dostupná vedlejší čidla se čtou 4× za sekundu. Historie má sloupce po 10 sekundách a uchovává přibližně posledních 5 minut v paměti. Časové podíly jsou vztažené k celé kapacitě jádra, včetně nečinnosti, systému, přerušení a nepřiřazeného času. U procesu 100 % znamená ekvivalent jednoho plně použitého jádra; vlákno přitom může migrovat mezi jádry.
+Přepínač **1 / 10 / 30 s** určuje klouzavé okno pro obsazený čas CPU a procesy. Tabulku **Procesy** lze řadit kliknutím na Proces, Živě, rolling hodnotu a PID; další kliknutí obrátí pořadí. Hodnoty se obnovují 4 Hz, pořadí každých 5 sekund. Při pohybu myši nad tabulkou se pořadí podrží, stejně jako pomocí **Podržet řazení**. Graf u procesu ukazuje posledních 60 sekund v samostatné škále. Číslo **1,00** znamená jedno plně využité jádro; na 36jádrovém stroji je to přibližně 2,78 % celku.
 
-Teplotní škála 40–100 °C je zobrazovací rozsah. Nižší hodnoty se číselně zobrazí a graf označí oříznutí. Tepelný stav pochází z macOS. Teplotní skupiny Tp/Tg/Tm jsou empirické mapování SMC na ověřeném stroji, nikoli veřejný příslib Apple pro všechny Macy. GPU procento je údaj ovladače `Device Utilization %`; neříká, který proces GPU používá. Vysvětlení tepla neslibuje měření wattů nebo procenta tepla konkrétní aplikace.
+Kliknutí na proces zvýrazní jeho čas stejnou barvou na všech CPU jádrech a v menu baru. `thermo-trace` má žlutou. **Všechny procesy** výběr zruší. Proces může během intervalu migrovat mezi jádry: barvy ukazují naměřený čas, ne trvalé přiřazení aplikace k jádru.
 
-## Oprávnění a rozsah
+Klikni na jádro pro rolling rozpad včetně nečinnosti, systému, přerušení a nepřiřazeného času. Historie CPU dole má sloupce po 10 sekundách, přibližně 5 minut. Kliknutí na sloupec vybere přesný uzavřený interval; **Živě** vrátí rolling detail. V uzavřené historii se zachovává 12 nejvýznamnějších aplikací na jádro, zbytek je Ostatní se zachováním celkového součtu.
 
-Základní měření nepotřebuje root. Podrobný rozpad používá dočasný `thermo-trace` spuštěný přes existující oprávnění `sudo -n`. Na tomto Macu bylo ověřeno existující pravidlo NOPASSWD. Aplikace nic nepřidává do sudoers, nevytváří službu, nemění SIP, ventilátory ani nastavení napájení. Zavření řídicí roury při konci nebo pádu aplikace ukončí pomocný proces. Relace se po hodině obnovuje; chyby mají omezený restart se zpožděním. Jiný foreground profiler může ktrace obsadit a aplikace ho neresetuje.
+**Připnout** drží hlavní panel nad okny i po přepnutí do jiné aplikace. Nabídka **Widgety na plochu** otevře samostatné CPU, GPU, teplotní a procesové widgety. Přesouvají se za volnou plochu záhlaví, ukládají polohu a mají vlastní připnutí a zavření. Standardně leží nad plochou; připnuté jsou nad běžnými okny. Nabídka aplikace umí obnovit pozice oken. Jsou to živé panely Thermo, které vyžadují běžící aplikaci, aby mohly zachovat 4 Hz.
 
-Experimentální rozhraní ktrace je ověřené a omezené na Darwin 27.2.0. Na jiném systému zůstane základní měření a rozpad se odmítne. Bez dostupného oprávnění panel vypíše nedostupnost a používá procesové čítače bez vymyšlené vazby na jádra. Před distribucí dalším uživatelům je potřeba dokončit standardní podepsaný privilegovaný helper a ověřit další systémy.
+## Přesnost a oprávnění
 
-Tento první build ještě nemá SQLite, oddělené widgety pro jednotlivé karty, detail nejvytíženějších vláken, automatické spouštění při přihlášení ani seskupování všech helperů do názvu nadřazené aplikace. Historie po restartu zmizí. Uzavřené intervaly drží 12 nejvýznamnějších aplikací na jádro; drobné položky se zachováním součtu seskupí jako Ostatní. Dlouhodobé testy 2–24 hodin a skutečné uspání/probuzení stroje zatím nebyly provedeny. Původní rozpočet režie a 80 MiB paměti není v této verzi plně splněný; naměřené hodnoty jsou v protokolu.
+Veškeré měření pokračuje 4 Hz i se zavřenými panely; zastaví se pouze nepotřebné kreslení. CPU čítače, teploty a GPU se čtou přes systémová rozhraní, čidla SMC na oddělené sériové frontě. Jeden sdílený sběrač obsluhuje všechna okna. Rolling historie používá celočíselné nanosekundy a omezený zásobník 120 čtvrtsekundových rámců. Neúplný interval je označený: časové pokrytí a úspěšné přiřazení času jsou dvě odlišné metriky. Znak ≥ znamená známé minimum; chybějící data se nevydávají za nečinnost.
+
+Základní měření nepotřebuje root. Přesný rozpad používá dočasný `thermo-trace` přes existující `sudo -n`. Thermo nepřidává pravidla do sudoers, nevytváří službu, nemění SIP, ventilátory ani napájení. Pomocný proces skončí při zavření řídicí roury, včetně pádu GUI. Relace se běžně po hodině obnovuje. Cizí obsazený ktrace se neresetuje.
+
+Experimentální soukromé rozhraní ktrace je ověřené a omezené na **Darwin 27.2.0**. Na jiném systému zůstane základní měření, rozpad se odmítne. Bez oprávnění používá panel procesové čítače bez nepravdivé vazby na jádra. Před distribucí je potřeba standardní podepsaný privilegovaný helper a ověření dalších systémů. Lokální build má podpis ad hoc.
+
+Škála 40–100 °C je zobrazovací rozsah; tepelné hodnocení pochází z macOS. Skupiny čidel jsou empiricky ověřené na tomto stroji. Zátěž procesu vysvětluje možný zdroj tepla, ale neměří jeho watty ani procento produkovaného tepla. GPU procento znamená `Device Utilization %` z ovladače.
+
+Historie je pouze v paměti. Nejde o automatické spouštění při přihlášení, slučování helperů do nadřazené aplikace ani měření jednotlivých GPU jader. Dlouhodobý provoz 24 hodin a skutečné systémové uspání nebyly součástí tohoto ověření.
 
 ## Build a testy
 
-Vyžaduje Apple Silicon a Xcode Command Line Tools. Sestavení je release (`-O`), lokálně podepsané ad hoc.
+Vyžaduje Apple Silicon a Xcode Command Line Tools. Výchozí release build používá lokální podpis ad hoc.
 
 ```sh
 Tools/build-app.sh
 python3 Tools/test-native.py
 python3 Tools/test-wire.py
+python3 Tools/test-rolling.py
 ```
 
-Výsledná aplikace je `Build/Thermo.app`. Bundle obsahuje GUI a samostatný helper. Pro instalaci ukonči běžící Thermo a zkopíruj bundle do Applications.
+Výsledek je `Build/Thermo.app`. Diagnostika se každých 30 sekund zapisuje lokálně do `~/Library/Application Support/Thermo/Diagnostics/state.json`. `Tools/measure-app.py` měří CPU-time a RSS; pro skutečnou paměť používej `footprint`, který zahrnuje také grafické prostředky. Procenta CPU v reportech mají 100 % = jedno jádro.
 
-CLI nástroje zůstávají dostupné pro reprodukci:
-
-```sh
-.build/release/thermo-probe --seconds 60 --no-processes
-sudo .build/release/thermo-trace --seconds 30
-```
-
-`--binary --aligned-boundaries --control-stdin` je interní varianta GUI transportu. `Tools/compare-wire.py` porovnává binární a JSON replay stejného záznamu; `Tools/compare-instruments.py` porovnává stejné CPU/PID intervaly s exportem Instruments.
-
-`Tools/measure-app.py` čte CPU-time a RSS procesů. Pro fyzickou paměť použij `footprint`, protože RSS neobsahuje všechny grafické alokace. Diagnostika se zapisuje po 30 sekundách lokálně do `~/Library/Application Support/Thermo/Diagnostics/state.json`. Uvádí kadenci, platnost, součty a CPU čas jednotlivých fází. Čas dekódování zahrnuje ingest; jejich hodnoty se nesčítají.
-
-`--background`, `--smoke-test`, `--lifecycle-test`, `THERMO_SMOKE_DIR` a `THERMO_TRACE_SECONDS` slouží místnímu ověřování. Poslední proměnná dovoluje testovat stejnou logiku hodinového obnovení na kratším intervalu; produkční výchozí hodnota je 3600 s. Lifecycle test simuluje zastavení/obnovení sběrače a nemění systémový spánek.
+Interní přepínače `--background`, `--no-widgets`, `--smoke-test`, `--lifecycle-test`, `THERMO_SMOKE_DIR` a `THERMO_TRACE_SECONDS` slouží ověřování. Poslední proměnná zkracuje test běžné hodinové obnovy; výchozí hodnota je 3600 sekund. Lifecycle test simuluje zastavení a probuzení sběrače, nikoli spánek celého Macu.

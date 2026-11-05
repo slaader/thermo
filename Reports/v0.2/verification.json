@@ -1,0 +1,35 @@
+{
+  "version": "0.2.0",
+  "build": 12,
+  "installed": "/Applications/Thermo.app",
+  "nominal_hz": 4,
+  "final_cadence_p95_ms": 250.689,
+  "final_source_missed": 0,
+  "final_hardware_missed": 0,
+  "trace_errors": 0,
+  "core_ledger_intervals": 1440,
+  "core_ledger_exact": true,
+  "memory_open_mib": {
+    "Thermo": 60.21996307373047,
+    "thermo-trace": 49.96934509277344
+  },
+  "memory_menu_mib": {
+    "thermo-trace": 37.281822204589844,
+    "Thermo": 31.0635986328125
+  },
+  "cpu_open_percent_one_core": 14.890448738808866,
+  "cpu_menu_percent_one_core": 12.13281818884763,
+  "cpu_menu_reduction_vs_previous_run_percent": 24.422847345236786,
+  "widget_count": 4,
+  "reviews": 6,
+  "review_model": "claude-opus-5-5",
+  "review_verdict": "READY, no P0/P1",
+  "signature_and_zip_hash_verified": true,
+  "untested": [
+    "physical widget drag (CUA windowNotFoundAtPosition)",
+    "physical 1x/2x display move",
+    "OS dark/light setting transition",
+    "actual system sleep/wake",
+    "24-hour soak"
+  ]
+}

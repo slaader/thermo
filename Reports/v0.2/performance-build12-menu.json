@@ -1,0 +1,177 @@
+{
+  "wall_seconds": 60.062228708,
+  "processes": {
+    "Thermo": {
+      "pid": 45764,
+      "observed_seconds": 60.062228708,
+      "average_cpu_percent_one_core": 7.625424661256311,
+      "p50_cpu_percent_one_core": 7.047871621040862,
+      "p95_cpu_percent_one_core": 8.98448828098289,
+      "rss_start_bytes": 38731776,
+      "rss_end_bytes": 99188736,
+      "rss_max_bytes": 99188736
+    },
+    "thermo-trace": {
+      "pid": 45780,
+      "observed_seconds": 59.0141505,
+      "average_cpu_percent_one_core": 4.507393527591319,
+      "p50_cpu_percent_one_core": 4.939857033147448,
+      "p95_cpu_percent_one_core": 5.052281003827592,
+      "rss_start_bytes": 41517056,
+      "rss_end_bytes": 44711936,
+      "rss_max_bytes": 44711936
+    }
+  },
+  "app_diagnostics": {
+    "attribution_sum_max_error_ns": 0,
+    "cadence_max_ms": 252.970375,
+    "cadence_p95_ms": 252.2615,
+    "cores": 36,
+    "cpu_percent": 2.222578347578347,
+    "cpu_temp": 37.4375,
+    "decode_cpu_ms_total": 25.078321,
+    "draw_cpu_ms": 1.011958,
+    "gpu_percent": 0,
+    "gpu_temp": 36.171875,
+    "gpu_thread_cpu_ms": 0.052625,
+    "hardware_age_seconds": 0.220302437,
+    "hardware_missed": 0,
+    "history_bins": 4,
+    "hottest_core_percent": 24,
+    "ingest_cpu_ms_total": 19.927879,
+    "missed": 0,
+    "pid": 45764,
+    "processes": [
+      {
+        "core_equivalents": 0.0908930262,
+        "name": "WindowServer",
+        "pid": 438
+      },
+      {
+        "core_equivalents": 0.0701944202,
+        "name": "Thermo",
+        "pid": 45764
+      },
+      {
+        "core_equivalents": 0.0468315958,
+        "name": "thermo-trace",
+        "pid": 45780
+      },
+      {
+        "core_equivalents": 0.0253165742,
+        "name": "sysmond",
+        "pid": 638
+      },
+      {
+        "core_equivalents": 0.0232525126,
+        "name": "airportd",
+        "pid": 507
+      },
+      {
+        "core_equivalents": 0.0195806955,
+        "name": "Activity Monitor",
+        "pid": 729
+      },
+      {
+        "core_equivalents": 0.0187721703,
+        "name": "AppleCentauriAlpha",
+        "pid": 617
+      },
+      {
+        "core_equivalents": 0.015093615,
+        "name": "SkyComputerUseService",
+        "pid": 1497
+      },
+      {
+        "core_equivalents": 0.008677617,
+        "name": "plugin-container",
+        "pid": 23077
+      },
+      {
+        "core_equivalents": 0.0086379245,
+        "name": "Steam Helper",
+        "pid": 23464
+      }
+    ],
+    "restart_delay_seconds": 1,
+    "rolling_attribution_coverage": 1,
+    "rolling_coverage": 1,
+    "rolling_retained_frames": 118,
+    "rolling_retained_owners": 609,
+    "rolling_seconds": 10,
+    "sample_thread_cpu_ms": 5.676292,
+    "sensor_midpoint_ns": 69092532777229,
+    "sensor_ms": 61.669292,
+    "sequence": 121,
+    "session_frames": 118,
+    "smc_thread_cpu_ms": 5.79475,
+    "system_thread_cpu_ms": 0.008333,
+    "timestamp": 1793896283.918787,
+    "topology": [
+      {
+        "ids": [
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35
+        ],
+        "name": "Super"
+      },
+      {
+        "ids": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29
+        ],
+        "name": "Performance"
+      }
+    ],
+    "trace_available": true,
+    "trace_bytes_total": 1137880,
+    "trace_errors": 0,
+    "trace_frames": 118,
+    "trace_generation": 1,
+    "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed",
+    "ui": {
+      "app_active": false,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": false,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 0,
+      "widgets": []
+    }
+  }
+}

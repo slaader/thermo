@@ -1,0 +1,592 @@
+{
+  "kind": "cpu",
+  "wall_seconds": 35.478468666999994,
+  "worker_count": 36,
+  "workers": [
+    {
+      "pid": 44596,
+      "duration_seconds": 35.002677,
+      "cpu_seconds": 34.171303,
+      "checksum": 11081824811777253665
+    },
+    {
+      "pid": 44597,
+      "duration_seconds": 35.009465,
+      "cpu_seconds": 34.208668,
+      "checksum": 17409841099982870341
+    },
+    {
+      "pid": 44598,
+      "duration_seconds": 35.000621,
+      "cpu_seconds": 34.171172,
+      "checksum": 16493224578886158121
+    },
+    {
+      "pid": 44599,
+      "duration_seconds": 35.007185,
+      "cpu_seconds": 34.149691,
+      "checksum": 15367579922453347477
+    },
+    {
+      "pid": 44600,
+      "duration_seconds": 35.004052,
+      "cpu_seconds": 34.150739,
+      "checksum": 17989628481299143461
+    },
+    {
+      "pid": 44601,
+      "duration_seconds": 35.002499,
+      "cpu_seconds": 34.172987,
+      "checksum": 9692750687348314265
+    },
+    {
+      "pid": 44602,
+      "duration_seconds": 35.005845,
+      "cpu_seconds": 34.154491,
+      "checksum": 18140862938956541613
+    },
+    {
+      "pid": 44603,
+      "duration_seconds": 35.003258,
+      "cpu_seconds": 34.066075,
+      "checksum": 1032510641464992833
+    },
+    {
+      "pid": 44604,
+      "duration_seconds": 35.002901,
+      "cpu_seconds": 34.192437,
+      "checksum": 12020213410388302105
+    },
+    {
+      "pid": 44605,
+      "duration_seconds": 35.002586,
+      "cpu_seconds": 34.201354,
+      "checksum": 13124329663905722085
+    },
+    {
+      "pid": 44606,
+      "duration_seconds": 35.003871,
+      "cpu_seconds": 34.137358,
+      "checksum": 16931206529231025237
+    },
+    {
+      "pid": 44607,
+      "duration_seconds": 35.00041,
+      "cpu_seconds": 34.256365,
+      "checksum": 6157251445786777497
+    },
+    {
+      "pid": 44608,
+      "duration_seconds": 35.004425,
+      "cpu_seconds": 34.166542,
+      "checksum": 7739487898020995449
+    },
+    {
+      "pid": 44609,
+      "duration_seconds": 35.003968,
+      "cpu_seconds": 34.225914,
+      "checksum": 5351383777191486893
+    },
+    {
+      "pid": 44610,
+      "duration_seconds": 35.005305,
+      "cpu_seconds": 34.136966,
+      "checksum": 7706648805350177273
+    },
+    {
+      "pid": 44611,
+      "duration_seconds": 35.004967,
+      "cpu_seconds": 34.182157,
+      "checksum": 14592306808707423205
+    },
+    {
+      "pid": 44612,
+      "duration_seconds": 35.003871,
+      "cpu_seconds": 34.16379,
+      "checksum": 13573962916355841777
+    },
+    {
+      "pid": 44613,
+      "duration_seconds": 35.005524,
+      "cpu_seconds": 34.241684,
+      "checksum": 10005625596790101165
+    },
+    {
+      "pid": 44614,
+      "duration_seconds": 35.005646,
+      "cpu_seconds": 34.258803,
+      "checksum": 16286227605300398453
+    },
+    {
+      "pid": 44615,
+      "duration_seconds": 35.005403,
+      "cpu_seconds": 34.174826,
+      "checksum": 2411681428818388073
+    },
+    {
+      "pid": 44616,
+      "duration_seconds": 35.002661,
+      "cpu_seconds": 34.215075,
+      "checksum": 7734158121323636501
+    },
+    {
+      "pid": 44617,
+      "duration_seconds": 35.001457,
+      "cpu_seconds": 34.16952,
+      "checksum": 1855581546177452477
+    },
+    {
+      "pid": 44618,
+      "duration_seconds": 35.005569,
+      "cpu_seconds": 34.159639,
+      "checksum": 4869475135286295781
+    },
+    {
+      "pid": 44619,
+      "duration_seconds": 35.001713,
+      "cpu_seconds": 34.2273,
+      "checksum": 17732163241386520745
+    },
+    {
+      "pid": 44620,
+      "duration_seconds": 35.002838,
+      "cpu_seconds": 34.12418,
+      "checksum": 18172016573729224369
+    },
+    {
+      "pid": 44621,
+      "duration_seconds": 35.001547,
+      "cpu_seconds": 34.15637,
+      "checksum": 9243690540011704205
+    },
+    {
+      "pid": 44622,
+      "duration_seconds": 35.00344,
+      "cpu_seconds": 34.19617,
+      "checksum": 15156002450723285193
+    },
+    {
+      "pid": 44623,
+      "duration_seconds": 35.001152,
+      "cpu_seconds": 34.192299,
+      "checksum": 11261516145945453405
+    },
+    {
+      "pid": 44624,
+      "duration_seconds": 35.00482,
+      "cpu_seconds": 34.176448,
+      "checksum": 483685685199502833
+    },
+    {
+      "pid": 44625,
+      "duration_seconds": 35.004344,
+      "cpu_seconds": 34.13598,
+      "checksum": 15942229809180288405
+    },
+    {
+      "pid": 44626,
+      "duration_seconds": 35.002554,
+      "cpu_seconds": 34.144248,
+      "checksum": 13985670176394178553
+    },
+    {
+      "pid": 44627,
+      "duration_seconds": 35.00133,
+      "cpu_seconds": 34.210439,
+      "checksum": 13965648633064979213
+    },
+    {
+      "pid": 44628,
+      "duration_seconds": 35.005438,
+      "cpu_seconds": 34.015316,
+      "checksum": 13185255458867178041
+    },
+    {
+      "pid": 44629,
+      "duration_seconds": 35.003711,
+      "cpu_seconds": 34.178272,
+      "checksum": 8361680782808895805
+    },
+    {
+      "pid": 44630,
+      "duration_seconds": 35.002462,
+      "cpu_seconds": 34.155289,
+      "checksum": 9311085341157036497
+    },
+    {
+      "pid": 44631,
+      "duration_seconds": 35.002199,
+      "cpu_seconds": 34.204528,
+      "checksum": 10262909427912515477
+    }
+  ],
+  "observations": [
+    {
+      "attribution_sum_max_error_ns": 0,
+      "cadence_max_ms": 254.271542,
+      "cadence_p95_ms": 251.953,
+      "cores": 36,
+      "cpu_percent": 100,
+      "cpu_temp": 50.25,
+      "decode_cpu_ms_total": 113.851332,
+      "draw_cpu_ms": 4.924209,
+      "gpu_percent": 0,
+      "gpu_temp": 37.4375,
+      "gpu_thread_cpu_ms": 0.062583,
+      "hardware_age_seconds": 0.219339,
+      "hardware_missed": 1,
+      "history_bins": 13,
+      "hottest_core_percent": 100,
+      "ingest_cpu_ms_total": 93.813135,
+      "missed": 0,
+      "pid": 44392,
+      "processes": [
+        {
+          "core_equivalents": 0.4486261387,
+          "name": "WindowServer",
+          "pid": 438
+        },
+        {
+          "core_equivalents": 0.21438341743333333,
+          "name": "thermo-load",
+          "pid": 44597
+        },
+        {
+          "core_equivalents": 0.21383588343333335,
+          "name": "thermo-load",
+          "pid": 44607
+        },
+        {
+          "core_equivalents": 0.21374229606666667,
+          "name": "thermo-load",
+          "pid": 44596
+        },
+        {
+          "core_equivalents": 0.21347657843333334,
+          "name": "thermo-load",
+          "pid": 44604
+        },
+        {
+          "core_equivalents": 0.21290419973333333,
+          "name": "thermo-load",
+          "pid": 44613
+        },
+        {
+          "core_equivalents": 0.21280621926666668,
+          "name": "thermo-load",
+          "pid": 44614
+        },
+        {
+          "core_equivalents": 0.21275577556666667,
+          "name": "thermo-load",
+          "pid": 44608
+        },
+        {
+          "core_equivalents": 0.21271180113333332,
+          "name": "thermo-load",
+          "pid": 44605
+        },
+        {
+          "core_equivalents": 0.2127018242,
+          "name": "thermo-load",
+          "pid": 44601
+        }
+      ],
+      "restart_delay_seconds": 1,
+      "rolling_attribution_coverage": 1,
+      "rolling_coverage": 1,
+      "rolling_retained_frames": 120,
+      "rolling_retained_owners": 458,
+      "rolling_seconds": 30,
+      "sample_thread_cpu_ms": 1.079,
+      "sensor_midpoint_ns": 68128033666166,
+      "sensor_ms": 59.30175,
+      "sequence": 483,
+      "session_frames": 481,
+      "smc_thread_cpu_ms": 4.698792,
+      "system_thread_cpu_ms": 0.016292,
+      "timestamp": 1793895319.415556,
+      "topology": [
+        {
+          "ids": [
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35
+          ],
+          "name": "Super"
+        },
+        {
+          "ids": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29
+          ],
+          "name": "Performance"
+        }
+      ],
+      "trace_available": true,
+      "trace_bytes_total": 5917040,
+      "trace_errors": 0,
+      "trace_frames": 481,
+      "trace_generation": 1,
+      "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed",
+      "ui": {
+        "app_active": false,
+        "frozen": false,
+        "main_hides_on_deactivate": false,
+        "main_level": 0,
+        "main_pinned": false,
+        "main_visible": true,
+        "selected_pid": -1,
+        "sort": "rolling",
+        "widget_count": 4,
+        "widgets": [
+          {
+            "frame": "{{-1520, 109}, {360, 246}}",
+            "kind": "gpu",
+            "level": -2147483602,
+            "pinned": false,
+            "visible": true
+          },
+          {
+            "frame": "{{-1900, 109}, {360, 292}}",
+            "kind": "cpu",
+            "level": 3,
+            "pinned": true,
+            "visible": true
+          },
+          {
+            "frame": "{{-1520, 429}, {440, 320}}",
+            "kind": "processes",
+            "level": -2147483602,
+            "pinned": false,
+            "visible": true
+          },
+          {
+            "frame": "{{-625, -298}, {360, 246}}",
+            "kind": "temperature",
+            "level": -2147483602,
+            "pinned": false,
+            "visible": true
+          }
+        ]
+      }
+    },
+    {
+      "attribution_sum_max_error_ns": 0,
+      "cadence_max_ms": 254.271542,
+      "cadence_p95_ms": 251.953,
+      "cores": 36,
+      "cpu_percent": 100,
+      "cpu_temp": 50.25,
+      "decode_cpu_ms_total": 113.851332,
+      "draw_cpu_ms": 4.924209,
+      "gpu_percent": 0,
+      "gpu_temp": 37.4375,
+      "gpu_thread_cpu_ms": 0.062583,
+      "hardware_age_seconds": 0.219339,
+      "hardware_missed": 1,
+      "history_bins": 13,
+      "hottest_core_percent": 100,
+      "ingest_cpu_ms_total": 93.813135,
+      "missed": 0,
+      "pid": 44392,
+      "processes": [
+        {
+          "core_equivalents": 0.4486261387,
+          "name": "WindowServer",
+          "pid": 438
+        },
+        {
+          "core_equivalents": 0.21438341743333333,
+          "name": "thermo-load",
+          "pid": 44597
+        },
+        {
+          "core_equivalents": 0.21383588343333335,
+          "name": "thermo-load",
+          "pid": 44607
+        },
+        {
+          "core_equivalents": 0.21374229606666667,
+          "name": "thermo-load",
+          "pid": 44596
+        },
+        {
+          "core_equivalents": 0.21347657843333334,
+          "name": "thermo-load",
+          "pid": 44604
+        },
+        {
+          "core_equivalents": 0.21290419973333333,
+          "name": "thermo-load",
+          "pid": 44613
+        },
+        {
+          "core_equivalents": 0.21280621926666668,
+          "name": "thermo-load",
+          "pid": 44614
+        },
+        {
+          "core_equivalents": 0.21275577556666667,
+          "name": "thermo-load",
+          "pid": 44608
+        },
+        {
+          "core_equivalents": 0.21271180113333332,
+          "name": "thermo-load",
+          "pid": 44605
+        },
+        {
+          "core_equivalents": 0.2127018242,
+          "name": "thermo-load",
+          "pid": 44601
+        }
+      ],
+      "restart_delay_seconds": 1,
+      "rolling_attribution_coverage": 1,
+      "rolling_coverage": 1,
+      "rolling_retained_frames": 120,
+      "rolling_retained_owners": 458,
+      "rolling_seconds": 30,
+      "sample_thread_cpu_ms": 1.079,
+      "sensor_midpoint_ns": 68128033666166,
+      "sensor_ms": 59.30175,
+      "sequence": 483,
+      "session_frames": 481,
+      "smc_thread_cpu_ms": 4.698792,
+      "system_thread_cpu_ms": 0.016292,
+      "timestamp": 1793895319.415556,
+      "topology": [
+        {
+          "ids": [
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35
+          ],
+          "name": "Super"
+        },
+        {
+          "ids": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29
+          ],
+          "name": "Performance"
+        }
+      ],
+      "trace_available": true,
+      "trace_bytes_total": 5917040,
+      "trace_errors": 0,
+      "trace_frames": 481,
+      "trace_generation": 1,
+      "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed",
+      "ui": {
+        "app_active": false,
+        "frozen": false,
+        "main_hides_on_deactivate": false,
+        "main_level": 0,
+        "main_pinned": false,
+        "main_visible": true,
+        "selected_pid": -1,
+        "sort": "rolling",
+        "widget_count": 4,
+        "widgets": [
+          {
+            "frame": "{{-1520, 109}, {360, 246}}",
+            "kind": "gpu",
+            "level": -2147483602,
+            "pinned": false,
+            "visible": true
+          },
+          {
+            "frame": "{{-1900, 109}, {360, 292}}",
+            "kind": "cpu",
+            "level": 3,
+            "pinned": true,
+            "visible": true
+          },
+          {
+            "frame": "{{-1520, 429}, {440, 320}}",
+            "kind": "processes",
+            "level": -2147483602,
+            "pinned": false,
+            "visible": true
+          },
+          {
+            "frame": "{{-625, -298}, {360, 246}}",
+            "kind": "temperature",
+            "level": -2147483602,
+            "pinned": false,
+            "visible": true
+          }
+        ]
+      }
+    }
+  ],
+  "maximum_cpu_percent": 100,
+  "maximum_gpu_percent": 0,
+  "maximum_single_core_percent": 100,
+  "trace_errors_added": 0,
+  "missed_added": 0
+}

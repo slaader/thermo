@@ -1,0 +1,97 @@
+[
+  {
+    "seconds": 10,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 42214,
+        "bytes": 502924512
+      },
+      {
+        "name": "thermo-trace",
+        "pid": 42316,
+        "bytes": 48677488
+      }
+    ],
+    "sequence": 121,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 0
+  },
+  {
+    "seconds": 30,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 42214,
+        "bytes": 504595680
+      },
+      {
+        "name": "thermo-trace",
+        "pid": 42316,
+        "bytes": 48857712
+      }
+    ],
+    "sequence": 121,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 0
+  },
+  {
+    "seconds": 60,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 42214,
+        "bytes": 523977952
+      },
+      {
+        "name": "thermo-trace",
+        "pid": 42316,
+        "bytes": 49218160
+      }
+    ],
+    "sequence": 242,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 0
+  },
+  {
+    "seconds": 120,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 42214,
+        "bytes": 531989752
+      },
+      {
+        "name": "thermo-trace",
+        "pid": 42316,
+        "bytes": 49693296
+      }
+    ],
+    "sequence": 483,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 0
+  },
+  {
+    "seconds": 180,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 42214,
+        "bytes": 532710672
+      },
+      {
+        "name": "thermo-trace",
+        "pid": 42316,
+        "bytes": 50283120
+      }
+    ],
+    "sequence": 725,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 0
+  }
+]

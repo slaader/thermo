@@ -1,0 +1,47 @@
+======================================================================
+Thermo [40407]: 64-bit    Footprint: 63964336 B (16384 bytes per page)
+======================================================================
+
+      Dirty         Clean   Reclaimable    Regions    Category
+        ---           ---           ---        ---    ---
+ 30015488 B           0 B     4669440 B        127    Malloc Small
+ 22216704 B           0 B      917504 B         84    CoreAnimation
+  2818048 B           0 B           0 B         12    Malloc Metadata
+  1460178 B           0 B           0 B        995    __DATA_DIRTY
+  1212416 B           0 B           0 B         34    CG Image
+   884736 B           0 B           0 B         37    Untagged
+   884736 B           0 B           0 B          7    CoreUI Image Data
+   865454 B           0 B           0 B       1011    __DATA
+   836784 B           0 B           0 B          1    page table
+   737280 B           0 B       49152 B          3    Dispatch Continuations
+   395720 B           0 B           0 B        531    __AUTH
+   393216 B           0 B       32768 B         22    Stack
+   311296 B           0 B           0 B          1    Malloc Tiny
+   262144 B           0 B           0 B          2    Accelerate Framework
+   175032 B           0 B           0 B       2704    unused dyld shared cache area
+   114616 B           0 B           0 B          4    __TPRO_CONST
+    65536 B           0 B           0 B          2    IOAccelerator
+    65536 B           0 B           0 B          4    CoreGraphics
+    49152 B           0 B           0 B          3    ColorSync
+    49152 B           0 B           0 B          3    IOKit
+    36424 B           0 B           0 B          1    __OBJC_RW
+    32768 B           0 B           0 B          1    Activity Tracing
+    16384 B           0 B           0 B          1    Deferred Reclaim
+    16384 B           0 B           0 B          1    OS Alloc Once
+    16384 B           0 B           0 B          1    IOAccelerator (graphics)
+    16384 B           0 B           0 B       1056    __DATA_CONST
+    16384 B           0 B           0 B          1    Foundation
+        0 B    14843904 B           0 B         36    mapped file
+        0 B      376832 B           0 B       1143    __TEXT
+        0 B       32768 B           0 B          3    __LINKEDIT
+        0 B           0 B           0 B          1    __OBJC_RO
+        0 B           0 B           0 B          1    __FONT_DATA
+        0 B           0 B           0 B          1    __CTF
+        0 B           0 B           0 B       1050    __AUTH_CONST
+        ---           ---           ---        ---    ---
+ 63964336 B    15253504 B     5668864 B       8886    TOTAL
+
+Auxiliary data:
+    phys_footprint: 63964336 B
+    phys_footprint_peak: 107791560 B
+

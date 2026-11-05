@@ -1,0 +1,60 @@
+{
+  "cores" : 36,
+  "coverage" : 1,
+  "gpu_cores" : 80,
+  "groups" : [
+    {
+      "ids" : [
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35
+      ],
+      "name" : "Super"
+    },
+    {
+      "ids" : [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29
+      ],
+      "name" : "Performance"
+    }
+  ],
+  "icons_1x_2x_padding_passed" : true,
+  "icons_fit" : true,
+  "pin_level_passed" : true,
+  "pin_roundtrip" : true,
+  "processes" : 354,
+  "trace_available" : true,
+  "widget_count" : 4
+}

@@ -1,0 +1,41 @@
+{
+  "app_active": false,
+  "frozen": false,
+  "main_hides_on_deactivate": false,
+  "main_level": 3,
+  "main_pinned": true,
+  "main_visible": true,
+  "selected_pid": -1,
+  "sort": "rolling",
+  "widget_count": 4,
+  "widgets": [
+    {
+      "frame": "{{-1900, 429}, {360, 246}}",
+      "kind": "temperature",
+      "level": -2147483602,
+      "pinned": false,
+      "visible": true
+    },
+    {
+      "frame": "{{-1900, 109}, {360, 292}}",
+      "kind": "cpu",
+      "level": -2147483602,
+      "pinned": false,
+      "visible": true
+    },
+    {
+      "frame": "{{-1520, 109}, {360, 246}}",
+      "kind": "gpu",
+      "level": -2147483602,
+      "pinned": false,
+      "visible": true
+    },
+    {
+      "frame": "{{-1520, 429}, {440, 320}}",
+      "kind": "processes",
+      "level": -2147483602,
+      "pinned": false,
+      "visible": true
+    }
+  ]
+}

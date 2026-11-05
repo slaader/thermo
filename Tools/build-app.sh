@@ -1,8 +1,8 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h:h}"
-THERMO_VERSION=${THERMO_VERSION:-0.1.0}
-THERMO_BUILD=${THERMO_BUILD:-1}
+THERMO_VERSION=${THERMO_VERSION:-0.2.0}
+THERMO_BUILD=${THERMO_BUILD:-12}
 swift build -c release
 APP="Build/Thermo.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"

@@ -1,0 +1,9 @@
+native10.log
+PASS: CPU delta, zero-progress, rollover, 80/20 attribution, IRQ separation, unknown time, process identity, overflow
+
+wire10.log
+PASS: late-frame compaction retains exact sums; restart backoff survives short sessions and resets after 60s
+PASS: actual binary decoder 80/20, task metadata, truncation, version, flags, counts, indices and exact sums
+
+rolling10.log
+PASS: rolling80/20, exact1/10s windows, missing coverage, no overlaps, bounded frame/owner eviction, stable keyed sorting and sensor weights

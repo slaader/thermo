@@ -1,0 +1,21 @@
+{
+  "frames": 40,
+  "core_intervals_checked": 1440,
+  "all_core_sums_exact": true,
+  "summary": {
+    "type": "summary",
+    "frames": 40,
+    "source_seconds": 10.0,
+    "events": 249032,
+    "dropped_notifications": 0,
+    "discontinuities": 0,
+    "abi_errors": 0,
+    "table_overflows": 0,
+    "publication_hz": 3.948513,
+    "publication_p50_ms": 259.559959,
+    "publication_p95_ms": 262.331625,
+    "self_cpu_average_percent_one_core": 6.12954,
+    "self_cpu_p50_percent_one_core": 2.3456,
+    "max_rss_bytes": 36732928
+  }
+}

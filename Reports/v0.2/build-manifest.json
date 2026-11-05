@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "build": "12",
+  "installed": "/Applications/Thermo.app",
+  "built_installed_unpacked_identical": true,
+  "deep_strict_codesign_passed": true,
+  "sha256": {
+    "Contents/MacOS/Thermo": "b3f13faf0f9717d8810c248b829945f03e3d42be406b8f5b2bd4c20b0eef56f6",
+    "Contents/Helpers/thermo-trace": "57fac8418447d3977303b290d71dd88a749add8dbffeea9fdbc376a1e88f5958",
+    "Contents/Info.plist": "369b1b51c7a02f001f4ea295e3cd228a9946efb4734836bdd902f657cc0ffaa7",
+    "Contents/_CodeSignature/CodeResources": "70fcec03a9bc4d011ef1a909978630f3daac82e2fc51c2ddbfea24b2722c545b"
+  },
+  "app_zip_sha256": "d0ede0dac725929d3578953e8db7e4676668726d1c66c54d51a46b06bf0805ca"
+}

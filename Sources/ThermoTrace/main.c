@@ -267,7 +267,7 @@ int main(int argc,char **argv) {
     void (^handler)(const trace_point_prefix *)=^(const trace_point_prefix *p){event(p);};
     ktrace_events_single(session,SCHED_ID,handler);ktrace_events_single(session,HANDOFF_ID,handler);ktrace_events_single(session,IDLE_ID,handler);
     ktrace_events_range(session,0x01050000,0x01060000,handler);
-    ktrace_set_collection_interval(session,100);
+    ktrace_set_collection_interval(session,250);
     ktrace_set_dropped_events_handler(session,^{dropped++;ktrace_end(session,0);});
     getrusage(RUSAGE_SELF,&usage_start);last_cpu=cpu_seconds(usage_start);
     ktrace_set_completion_handler(session,^{

@@ -33,6 +33,7 @@ struct HistoryBin {
     var gpuWeight: Double = 0
     var attribution: [[OwnerKey: BreakdownRow]] = []
     var traceDuration: Double = 0
+    var traceCovered: Double = 0
     var compacted = false
     var temp: Double? { tempWeight > 0 ? temperature / tempWeight : nil }
     var gpuAverage: Double? { gpuWeight > 0 ? gpu / gpuWeight : nil }

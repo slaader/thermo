@@ -1,0 +1,622 @@
+[
+  {
+    "seconds": 10,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 51250376
+      }
+    ],
+    "sequence": 1,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 0,
+    "ui": {}
+  },
+  {
+    "seconds": 30,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 51086536
+      }
+    ],
+    "sequence": 121,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 0,
+    "ui": {
+      "app_active": false,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 60,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 67994824
+      }
+    ],
+    "sequence": 241,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 0,
+    "ui": {
+      "app_active": false,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 120,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 73024760
+      }
+    ],
+    "sequence": 483,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 1,
+    "ui": {
+      "app_active": false,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 180,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 58475768
+      }
+    ],
+    "sequence": 604,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 2,
+    "ui": {
+      "app_active": false,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 240,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 61179176
+      }
+    ],
+    "sequence": 846,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 2,
+    "ui": {
+      "app_active": true,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 300,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 62129424
+      }
+    ],
+    "sequence": 1086,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 2,
+    "ui": {
+      "app_active": true,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 3,
+      "main_pinned": true,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 360,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 82150696
+      }
+    ],
+    "sequence": 1326,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 2,
+    "ui": {
+      "app_active": true,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": true,
+      "main_visible": false,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 420,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 66209040
+      }
+    ],
+    "sequence": 1568,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 2,
+    "ui": {
+      "app_active": true,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 3,
+      "main_pinned": true,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 480,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 67274048
+      }
+    ],
+    "sequence": 1809,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 2,
+    "ui": {
+      "app_active": true,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 3,
+      "main_pinned": true,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "pid",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 540,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 68388160
+      }
+    ],
+    "sequence": 2050,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 2,
+    "ui": {
+      "app_active": true,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 3,
+      "main_pinned": true,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  },
+  {
+    "seconds": 600,
+    "memory": [
+      {
+        "name": "Thermo",
+        "pid": 44392,
+        "bytes": 71009600
+      }
+    ],
+    "sequence": 2290,
+    "missed": 0,
+    "trace_errors": 0,
+    "hardware_missed": 2,
+    "ui": {
+      "app_active": true,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 3,
+      "main_pinned": true,
+      "main_visible": true,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 4,
+      "widgets": [
+        {
+          "frame": "{{-1520, 109}, {360, 246}}",
+          "kind": "gpu",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-1900, 109}, {360, 292}}",
+          "kind": "cpu",
+          "level": 3,
+          "pinned": true,
+          "visible": true
+        },
+        {
+          "frame": "{{-1520, 429}, {440, 320}}",
+          "kind": "processes",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        },
+        {
+          "frame": "{{-625, -298}, {360, 246}}",
+          "kind": "temperature",
+          "level": -2147483602,
+          "pinned": false,
+          "visible": true
+        }
+      ]
+    }
+  }
+]

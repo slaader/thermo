@@ -2,6 +2,8 @@
 
 Verze 1.0 · 5. listopadu 2026 · Podklad pro implementaci
 
+Aktualizace implementace 0.2: [aktuální layout a chování](LAYOUT-0.2.md), [výsledky ověření](../Reports/v0.2/verification.md). Starší cílové funkce níže jsou návrhem; přesný dodaný rozsah uvádí README a protokol.
+
 Thermo je nativní macOS aplikace, která průběžně ukazuje teploty, vytížení CPU a GPU a souvislosti mezi zátěží aplikací a zahříváním. Běží v menu baru a poskytuje rozbalovací přehled, podrobné okno a samostatně připnutelné panely na ploše. Primárním strojem pro ověření je uživatelův Mac Studio s Apple Silicon a 36 CPU jádry. Počet a typy jader se zjišťují za běhu.
 
 Povinné chování je měření čtyřikrát za sekundu, kompaktní graf všech jader v menu baru a historie v panelu se sloupci po deseti sekundách. Rozpad času konkrétního jádra podle aplikací je požadovaná funkce. Jeho dostupnost v samostatné aplikaci musí ověřit první technická etapa; do té doby se nesmí nahrazovat domnělým přiřazením aplikací k jádrům.
