@@ -32,7 +32,6 @@ extern void ktrace_set_completion_handler(void *,void (^)(void));
 extern void ktrace_set_collection_interval(void *,uint64_t);
 extern void ktrace_session_set_event_names_enabled(void *,int);
 extern void ktrace_set_walltimes_enabled(void *,int);
-extern int ktrace_set_file(void *,const char *);
 extern void ktrace_set_dropped_events_handler(void *,void (^)(void));
 extern const char *ktrace_get_execname_for_thread(void *,uint64_t);
 extern int ktrace_get_pid_for_thread(void *,uint64_t);
@@ -55,7 +54,6 @@ static size_t frames;
 static double seconds=30;
 static void *session;
 static int watch_pid=-1;
-static const char *input_file=NULL;
 static int control_stdin, aligned_boundaries, binary_output;
 static uint64_t validation_now;
 static uint64_t first_publish,last_publish;
@@ -189,7 +187,7 @@ static owner resolve(uint64_t tid,uint64_t priority,uint32_t cpu) {
     owner o={.tid=tid,.pid=ktrace_get_pid_for_thread(session,tid),.task=ktrace_get_task_uniqueid_for_thread(session,tid)};
     const char *name=ktrace_get_execname_for_thread(session,tid);
     strlcpy(o.name,name?name:"Unattributed",sizeof(o.name));
-    if(o.pid>0 && !input_file) {
+    if(o.pid>0) {
         struct proc_bsdinfo info={0};
         if(proc_pidinfo(o.pid,PROC_PIDTBSDINFO,0,&info,sizeof(info))==(int)sizeof(info))
             o.task=info.pbi_start_tvsec*1000000ull+info.pbi_start_tvusec;
@@ -198,13 +196,12 @@ static owner resolve(uint64_t tid,uint64_t priority,uint32_t cpu) {
     if(o.pid<0)o.kind=UNKNOWN;
     else if(o.pid>0)o.kind=APP;
     else if(cores[cpu].idle_tid==tid)o.kind=IDLE;
-    else if(priority==0 && !input_file) {
+    else if(priority==0) {
         struct proc_threadinfo info={0};
         if(proc_pidinfo(0,PROC_PIDTHREADID64INFO,tid,&info,sizeof(info))==(int)sizeof(info) && (info.pth_flags&TH_FLAGS_IDLE)) {
             o.kind=IDLE;cores[cpu].idle_tid=tid;
         } else o.kind=UNKNOWN;
     }
-    else if(priority==0)o.kind=UNKNOWN;
     else o.kind=SYSTEM;
     if(attempts<65536){if(!owner_cache[slot].tid)owner_cache_used++;owner_cache[slot]=(owner_cache_entry){tid,o,frames};}
     return o;
@@ -235,19 +232,18 @@ static void event(const trace_point_prefix *p) {
 static int compare_double(const void *a,const void *b){double x=*(const double *)a,y=*(const double *)b;return(x>y)-(x<y);}
 int main(int argc,char **argv) {
     for(int i=1;i<argc;i++) {
-        if(!strcmp(argv[i],"--seconds") && i+1<argc)seconds=atof(argv[++i]);
-        else if(!strcmp(argv[i],"--watch-pid") && i+1<argc)watch_pid=atoi(argv[++i]);
-        else if(!strcmp(argv[i],"--input") && i+1<argc)input_file=argv[++i];
+        if(!strcmp(argv[i],"--seconds") && i+1<argc){char *end=NULL;errno=0;seconds=strtod(argv[++i],&end);if(errno || !end || *end)return 2;}
+        else if(!strcmp(argv[i],"--watch-pid") && i+1<argc){char *end=NULL;errno=0;long pid=strtol(argv[++i],&end,10);if(errno || !end || *end || pid<0 || pid>INT32_MAX)return 2;watch_pid=(int)pid;}
         else if(!strcmp(argv[i],"--control-stdin"))control_stdin=1;
         else if(!strcmp(argv[i],"--aligned-boundaries"))aligned_boundaries=1;
         else if(!strcmp(argv[i],"--binary"))binary_output=1;
-        else {fprintf(stderr,"Usage: thermo-trace [--seconds 30] [--watch-pid PID] [--input FILE.ktrace]\n");return 2;}
+        else {fprintf(stderr,"Usage: thermo-trace [--seconds 30] [--watch-pid PID]\n");return 2;}
     }
     if(!isfinite(seconds) || seconds<=0 || seconds>3600)return 2;
-    if(!input_file && geteuid()!=0){fprintf(stderr,"Scheduler trace requires root; no system settings were changed.\n");return 77;}
+    if(geteuid()!=0){fprintf(stderr,"Scheduler trace requires root; no system settings were changed.\n");return 77;}
     char release[64];size_t size=sizeof(release);if(sysctlbyname("kern.osrelease",release,&size,NULL,0))return 1;
     // Fail closed on an unvalidated private ABI. Expand after validation on another OS.
-    if(strcmp(release,"27.2.0")){fprintf(stderr,"Private ktrace prefix currently validated only on Darwin27.2.0; found %s\n",release);return 78;}
+    if(strcmp(release,"27.2.0") && strcmp(release,"25.6.0")){fprintf(stderr,"Private ktrace prefix currently validated only on Darwin27.2.0/25.6.0; found %s\n",release);return 78;}
     size=sizeof(core_count);if(sysctlbyname("hw.logicalcpu_max",&core_count,&size,NULL,0) || core_count>MAX_CORES)return 1;
     limit_ns=(uint64_t)(seconds*1e9);max_frames=(size_t)(seconds*4)+16;
     publish_intervals=calloc(max_frames,sizeof(double));cpu_costs=calloc(max_frames,sizeof(double));
@@ -261,7 +257,6 @@ int main(int argc,char **argv) {
     }
     signal(SIGPIPE,SIG_IGN);
     session=ktrace_session_create();if(!session)return 1;
-    if(input_file && ktrace_set_file(session,input_file)){fprintf(stderr,"Cannot open trace input\n");return 1;}
     ktrace_session_set_event_names_enabled(session,0);
     ktrace_set_walltimes_enabled(session,0);
     void (^handler)(const trace_point_prefix *)=^(const trace_point_prefix *p){event(p);};
@@ -281,8 +276,8 @@ int main(int argc,char **argv) {
     });
     int result=ktrace_start(session,dispatch_get_main_queue());
     if(result){fprintf(stderr,"ktrace_start failed %d (%s); existing tracing session not reset.\n",result,strerror(errno));return 1;}
-    if(!binary_output)printf("{\"type\":\"metadata\",\"schema\":1,\"sampling_hz\":4,\"method\":\"scheduler_events_experimental\",\"mode\":\"%s\",\"private_api\":true,\"core_count\":%u,\"os\":\"%s\"}\n",input_file?"file_replay":"live",core_count,release);fflush(stdout);
-    if(!input_file)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((seconds+.4)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ktrace_end(session,0);});
+    if(!binary_output)printf("{\"type\":\"metadata\",\"schema\":1,\"sampling_hz\":4,\"method\":\"scheduler_events_experimental\",\"mode\":\"%s\",\"private_api\":true,\"core_count\":%u,\"os\":\"%s\"}\n","live",core_count,release);fflush(stdout);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((seconds+.4)*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ktrace_end(session,0);});
     signal(SIGINT,SIG_IGN);signal(SIGTERM,SIG_IGN);
     dispatch_source_t sigint=dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL,SIGINT,0,dispatch_get_main_queue());
     dispatch_source_set_event_handler(sigint,^{ktrace_end(session,0);});dispatch_resume(sigint);

@@ -10,7 +10,7 @@ final class StatusIcon {
  func image(_ value:Snapshot,scale:CGFloat,appearance:NSAppearance)->NSImage? {
   func q(_ n:Double)->Int {n.isFinite && n>=0 ? Int((min(100,n)*14/100*Double(scale)).rounded()) : -1}
   var key=[Int(scale*100)]
-  if let selected=value.selectedProcess {key += [selected.pid,Int(truncatingIfNeeded:selected.task),value.rolling.processes.first{$0.key==selected}?.color ?? 1]}
+  if let selected=value.selectedProcess {key += [selected.pid,Int(truncatingIfNeeded:selected.task),value.rolling.selectedColor ?? 1]}
   switch kind {
   case .temperature:key += [value.hottest.map{Int($0.rounded())} ?? -999]+value.history.suffix(5).map{$0.temp.map{q(max(0,($0-40)/60*100))} ?? -1}
   case .load:key += [q(value.cpu),q(value.hardware.gpu_percent)]
@@ -52,7 +52,7 @@ final class StatusIcon {
     box(NSRect(x:x,y:2,width:3,height:14),neutral.withAlphaComponent(0.15),0)
     if value.traceAvailable,value.selectedProcess != nil,value.rolling.cores.indices.contains(i) {
      let m=value.rolling.cores[i],p=max(0,min(100,m.selectedPercent)),other=max(0,m.busy-p)
-     let color=value.rolling.processes.first{$0.key==value.selectedProcess}.map{processPalette[$0.color]} ?? accent
+     let color=value.rolling.selectedColor.map{processPalette[$0]} ?? accent
      box(NSRect(x:x,y:2,width:3,height:14*other/100),accent.withAlphaComponent(0.3),0)
      box(NSRect(x:x,y:2+14*other/100,width:3,height:14*p/100),color,0)
     } else if value.cores[i]>=0 {box(NSRect(x:x,y:2,width:3,height:max(1,min(14,value.cores[i]/100*14))),accent,0)}

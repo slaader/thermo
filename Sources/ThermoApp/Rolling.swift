@@ -26,6 +26,7 @@ struct RollingSnapshot {
     var coverage = 0.0
     var attributionCoverage = 0.0
     var cpu = -1.0
+    var selectedColor:Int?
 }
 private struct CompactShare { let core: Int32; let owner: UInt32; let ns: UInt64 }
 private struct CompactFrame { let start: UInt64; let end: UInt64; let shares: [CompactShare] }
@@ -45,10 +46,11 @@ final class RollingStore {
     private var owners: [UInt32:OwnerMeta] = [:]
     private var ids: [OwnerKey:UInt32] = [:]
     private var nextID: UInt32 = 1
-    private var sums: [[UInt32:UInt64]] = []
-    private var covered: UInt64 = 0
+    private final class Window { var sums:[[UInt32:UInt64]]=[];var covered:UInt64=0;var start:UInt64=0 }
+    private let windows:[UInt64:Window]=[1:Window(),5:Window(),10:Window(),30:Window()]
+    private var sums:[[UInt32:UInt64]] {windows[seconds]!.sums}
+    private var covered:UInt64 {windows[seconds]!.covered}
     private var anchor: UInt64 = 0
-    private var activeStart: UInt64 = 0
     private var seconds: UInt64 = 10
     private var sparkBuckets: [UInt64:[OwnerKey:UInt64]] = [:]
     private var sparkCoverage: [UInt64:UInt64] = [:]
@@ -56,7 +58,7 @@ final class RollingStore {
     private var sparkPrefixes:[OwnerKey:[Double?]]=[:]
     private var memoKey:RenderKey?
     private var memo:RollingSnapshot?
-    private struct RenderKey:Equatable {let frame:Int;let process:OwnerKey?;let core:Int?;let seconds:UInt64}
+    private struct RenderKey:Equatable {let frame:Int;let process:OwnerKey?;let core:Int?;let seconds:UInt64;let includeProcesses:Bool}
     private var sparkNames: [OwnerKey:(String,Int,UInt64)] = [:]
     private(set) var latestEnd: UInt64 = 0
     private(set) var acceptedFrames = 0
@@ -64,26 +66,19 @@ final class RollingStore {
     var retainedFrames: Int { frames.count }
     var retainedOwners: Int { owners.count }
     func reset() {
-        frames.removeAll();owners.removeAll();ids.removeAll();sums.removeAll()
-        covered = 0;anchor = 0;activeStart = 0;latestEnd = 0
+        frames.removeAll();owners.removeAll();ids.removeAll()
+        for w in windows.values{w.sums=[];w.covered=0;w.start=0}
+        anchor = 0;latestEnd = 0
         sparkBuckets.removeAll();sparkCoverage.removeAll();sparkNames.removeAll();sparkPrefixes.removeAll();lastSparkBucket=nil;memoKey=nil;memo=nil
     }
-    func setWindow(_ value: Int) {
-        let v = UInt64([1,10,30].contains(value) ? value : 10)
-        guard v != seconds else { return };seconds = v;rebuild()
-    }
-    private func adjust(_ frame: CompactFrame, adding: Bool) {
-        if adding { covered += frame.end-frame.start } else { covered -= frame.end-frame.start }
+    func setWindow(_ value: Int) {seconds=UInt64([1,5,10,30].contains(value) ? value:10)}
+    private func adjust(_ frame: CompactFrame,to window:Window,adding: Bool) {
+        if adding {window.covered += frame.end-frame.start}else{window.covered -= frame.end-frame.start}
         for share in frame.shares {
-            let core = Int(share.core), old = sums[core][share.owner] ?? 0
-            if adding { sums[core][share.owner] = old+share.ns }
-            else { precondition(old>=share.ns);let value = old-share.ns;if value==0 { sums[core].removeValue(forKey:share.owner) } else { sums[core][share.owner] = value } }
+            let core=Int(share.core),old=window.sums[core][share.owner] ?? 0
+            if adding {window.sums[core][share.owner]=old+share.ns}
+            else{precondition(old>=share.ns);let n=old-share.ns;if n==0{window.sums[core].removeValue(forKey:share.owner)}else{window.sums[core][share.owner]=n}}
         }
-    }
-    private func rebuild() {
-        covered = 0;sums = Array(repeating:[:],count:sums.count)
-        activeStart = latestEnd>seconds*1_000_000_000 ? latestEnd-seconds*1_000_000_000 : 0
-        for frame in frames where frame.start>=activeStart { adjust(frame,adding:true) }
     }
     @discardableResult func ingest(_ frame: TraceFrame) -> Bool {
         guard frame.start_ns%250_000_000==0,frame.end_ns>frame.start_ns,frame.end_ns-frame.start_ns==250_000_000,
@@ -94,7 +89,7 @@ final class RollingStore {
             for share in core.shares {guard share.time_ns<=250_000_000,total<=250_000_000-share.time_ns else{return false};total += share.time_ns}
             guard total==250_000_000 else{return false}
         }
-        if sums.isEmpty { sums = Array(repeating:[:],count:frame.cores.count);anchor = frame.start_ns }
+        if sums.isEmpty { for w in windows.values{w.sums=Array(repeating:[:],count:frame.cores.count)};anchor = frame.start_ns }
         guard sums.count==frame.cores.count else { return false }
         if latestEnd>0 && frame.start_ns>latestEnd { gaps += Int((frame.start_ns-latestEnd)/250_000_000) }
         var records: [CompactShare] = [];records.reserveCapacity(frame.cores.reduce(0) { $0+$1.shares.count })
@@ -114,11 +109,14 @@ final class RollingStore {
             }
         }
         sparkBuckets[bucket] = spark;sparkCoverage[bucket,default:0] += 250_000_000
-        let oldStart = activeStart
-        latestEnd = frame.end_ns;activeStart = latestEnd>seconds*1_000_000_000 ? latestEnd-seconds*1_000_000_000 : 0
-        for previous in frames where previous.start>=oldStart && previous.start<activeStart { adjust(previous,adding:false) }
+        latestEnd = frame.end_ns
         let compact = CompactFrame(start:frame.start_ns,end:frame.end_ns,shares:records)
-        frames.append(compact);adjust(compact,adding:true)
+        for (duration,w) in windows {
+            let start=latestEnd>duration*1_000_000_000 ? latestEnd-duration*1_000_000_000:0
+            for previous in frames where previous.start>=w.start && previous.start<start {adjust(previous,to:w,adding:false)}
+            w.start=start;adjust(compact,to:w,adding:true)
+        }
+        frames.append(compact)
         let retention = latestEnd>30_000_000_000 ? latestEnd-30_000_000_000 : 0
         while let first = frames.first, first.end<=retention {
             for record in first.shares {
@@ -135,7 +133,22 @@ final class RollingStore {
         }
         acceptedFrames += 1;return true
     }
-    var accountingErrorNS:UInt64 {sums.map{ core in let n=core.values.reduce(UInt64(0),+);return n>covered ? n-covered : covered-n}.max() ?? 0}
+    var accountingErrorNS:UInt64 {windows.values.flatMap{w in w.sums.map{core in let n=core.values.reduce(UInt64(0),+);return n>w.covered ? n-w.covered:w.covered-n}}.max() ?? 0}
+    func liveTotals()->[OwnerKey:Double]{
+        guard let frame=frames.last else{return [:]};var totals:[OwnerKey:UInt64]=[:]
+        for share in frame.shares{if let meta=owners[share.owner],meta.key.kind=="application"{totals[meta.key,default:0]+=share.ns}}
+        return totals.mapValues{Double($0)/250_000_000}
+    }
+    func ledger(seconds:Int)->(rows:[[BreakdownRow]],span:UInt64,covered:UInt64) {
+        let duration=UInt64([1,5,10,30].contains(seconds) ? seconds:5),w=windows[duration]!
+        let span=latestEnd>anchor ? min(duration*1_000_000_000,latestEnd-anchor):0
+        let rows=w.sums.map{core -> [BreakdownRow] in
+            var a=core.compactMap{id,ns -> BreakdownRow? in guard let owner=owners[id] else{return nil};return BreakdownRow(id:owner.key,pid:owner.key.pid,name:owner.name,kind:owner.key.kind,ns:ns)}
+            if span>w.covered{let key=OwnerKey(pid:-4,task:0,kind:"unattributed");a.append(BreakdownRow(id:key,pid:-4,name:"Chybějící interval",kind:"unattributed",ns:span-w.covered))}
+            return a
+        }
+        return(rows,span,w.covered)
+    }
     func closedHistory(id:UInt64) -> (rows:[[OwnerKey:BreakdownRow]],covered:Double) {
         let start=id*10_000_000_000,end=start+10_000_000_000
         var result=Array(repeating:[OwnerKey:BreakdownRow](),count:sums.count),coverage:UInt64=0
@@ -160,8 +173,8 @@ final class RollingStore {
         }
         return(result,Double(coverage)/1e9)
     }
-    func render(selectedProcess: OwnerKey?, selectedCore: Int?) -> RollingSnapshot {
-        let key=RenderKey(frame:acceptedFrames,process:selectedProcess,core:selectedCore,seconds:seconds)
+    func render(selectedProcess: OwnerKey?, selectedCore: Int?,includeProcesses:Bool=true) -> RollingSnapshot {
+        let key=RenderKey(frame:acceptedFrames,process:selectedProcess,core:selectedCore,seconds:seconds,includeProcesses:includeProcesses)
         if key==memoKey,let memo{return memo}
         guard let last = frames.last,latestEnd>anchor else { return RollingSnapshot(seconds:Double(seconds)) }
         let span = min(seconds*1_000_000_000,latestEnd-anchor),denom = Double(span)
@@ -191,7 +204,7 @@ final class RollingStore {
         }
         let latestBucket = (latestEnd-1)/1_000_000_000
         var processes: [ProcessMetric] = []
-        for (key,info) in sparkNames {
+        for (key,info) in sparkNames where includeProcesses {
             // Keep recent idle processes visible with a genuine covered zero.
             var history:[Double?]
             if let prefix=sparkPrefixes[key] {history=prefix}
@@ -207,7 +220,7 @@ final class RollingStore {
             if let coverage=sparkCoverage[latestBucket],coverage>0 {history.append(Double(sparkBuckets[latestBucket]?[key] ?? 0)/Double(coverage))}else{history.append(nil)}
             processes.append(ProcessMetric(key:key,name:info.0,color:info.1,liveCores:Double(live[key] ?? 0)/250_000_000,rollingCores:Double(totals[key] ?? 0)/denom,spark:history))
         }
-        let result=RollingSnapshot(cores:metrics,processes:processes,selectedRows:selected.sorted { $0.ns>$1.ns },seconds:Double(seconds),spanSeconds:Double(span)/1e9,coverage:Double(covered)/denom,attributionCoverage:1-unknownTotal/(denom*Double(sums.count)),cpu:busyTotal/Double(sums.count))
+        let result=RollingSnapshot(cores:metrics,processes:processes,selectedRows:selected.sorted { $0.ns>$1.ns },seconds:Double(seconds),spanSeconds:Double(span)/1e9,coverage:Double(covered)/denom,attributionCoverage:1-unknownTotal/(denom*Double(sums.count)),cpu:busyTotal/Double(sums.count),selectedColor:selectedProcess.flatMap{ids[$0]}.flatMap{owners[$0]?.color})
         memoKey=key;memo=result;return result
     }
 }

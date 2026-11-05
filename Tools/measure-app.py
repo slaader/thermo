@@ -3,12 +3,14 @@
 import argparse,json,subprocess,time,statistics
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--seconds',type=int,default=60);p.add_argument('--output',type=Path,required=True);args=p.parse_args()
+state=Path.home()/'Library/Application Support/Thermo/Diagnostics/state.json'
 def sample():
+ main_pid=json.loads(state.read_text()).get('pid') if state.exists() else -1
  lines=subprocess.check_output(['ps','-ww','-axo','pid=,time=,rss=,comm='],text=True).splitlines();out={}
  for line in lines:
   parts=line.split(maxsplit=3)
   if len(parts)<4:continue
-  if parts[3].endswith('/Thermo') or parts[3].endswith('/thermo-trace'):
+  if (parts[3].endswith('/Thermo') and int(parts[0])==main_pid) or parts[3].endswith('/thermo-trace'):
    stamp=parts[1]; bits=stamp.split(':');seconds=sum(float(x)*60**i for i,x in enumerate(reversed(bits)))
    out[int(parts[0])]={'name':parts[3].rsplit('/',1)[-1],'cpu_seconds':seconds,'rss_bytes':int(parts[2])*1024}
  return {'time':time.monotonic(),'processes':out}

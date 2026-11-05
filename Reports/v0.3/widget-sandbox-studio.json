@@ -1,0 +1,9 @@
+{
+  "error" : " outside: Error Domain=NSCocoaErrorDomain Code=257 \"The file “sentinel.txt” couldn’t be opened because you don’t have permission to view it.\" UserInfo={NSFilePath=\/Users\/sgdovin\/Library\/Application Support\/Thermo\/ProbeDenied\/sentinel.txt, NSURL=file:\/\/\/Users\/sgdovin\/Library\/Application%20Support\/Thermo\/ProbeDenied\/sentinel.txt, NSUnderlyingError=0x793d0381b0 {Error Domain=NSPOSIXErrorDomain Code=1 \"Operation not permitted\"}}",
+  "timestamp" : 1793902693.4585519,
+  "sandbox_home" : "\/Users\/sgdovin\/Library\/Containers\/cz.sgdovin.ThermoWidgetProbe.extension\/Data",
+  "cache_read" : true,
+  "host" : "Statický widget",
+  "outside_permission_denied" : true,
+  "real_home" : "\/Users\/sgdovin"
+}

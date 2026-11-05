@@ -1,0 +1,25 @@
+{
+  "pid": 4074,
+  "window_seconds": 5.0,
+  "coverage": 1.0,
+  "rolling_core_equivalents": 0.7464524522,
+  "sum_per_core_equivalents": 0.7464524522,
+  "per_core_percent": [
+    0.00014,
+    0.0,
+    0.0,
+    0.0,
+    25.40623,
+    19.08817,
+    3.16006,
+    3.82781,
+    11.47531,
+    0.91904,
+    0.72084,
+    0.48183,
+    9.05097,
+    0.51486
+  ],
+  "task_birth": 1793903837450504,
+  "all_cores_exact": true
+}

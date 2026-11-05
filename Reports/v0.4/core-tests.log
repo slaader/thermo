@@ -1,0 +1,40 @@
+Building for production...
+[Pre-planning 1 / 328]
+[Planning deferred tasks]
+[15 / 30] thermo-agent-product
+[24 / 33] thermo-trace-product
+[25 / 34] ThermoCore
+[32 / 42] ThermoCoreTests-product
+[36 / 44] ThermoCoreTests-product
+[39 / 44] ThermoCoreTests-product
+[42 / 46] Thermo-product
+[44 / 46] Thermo-product
+[45 / 46] Thermo-product
+Build complete! (11,22 secs)
+Test Suite 'All tests' started at 2026-11-05 21:17:49.838.
+Test Suite 'ThermoCoreTests.xctest' started at 2026-11-05 21:17:49.839.
+Test Suite 'CoreTests' started at 2026-11-05 21:17:49.839.
+Test Case '-[ThermoCoreTests.CoreTests testCounterGapNotInventedIdle]' started.
+Test Case '-[ThermoCoreTests.CoreTests testCounterGapNotInventedIdle]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testFramingFragmentationAndLimits]' started.
+Test Case '-[ThermoCoreTests.CoreTests testFramingFragmentationAndLimits]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testIndependentClockEpochAndBufferedFrameAge]' started.
+Test Case '-[ThermoCoreTests.CoreTests testIndependentClockEpochAndBufferedFrameAge]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testJitteredFiveSecondCounterWindow]' started.
+Test Case '-[ThermoCoreTests.CoreTests testJitteredFiveSecondCounterWindow]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testMissingSensorsAndProtocolVersion]' started.
+Test Case '-[ThermoCoreTests.CoreTests testMissingSensorsAndProtocolVersion]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testSequenceAndInviteValidation]' started.
+Test Case '-[ThermoCoreTests.CoreTests testSequenceAndInviteValidation]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testWidgetHostSelectionDoesNotFollowCacheOrder]' started.
+Test Case '-[ThermoCoreTests.CoreTests testWidgetHostSelectionDoesNotFollowCacheOrder]' passed (0.000 seconds).
+Test Suite 'CoreTests' passed at 2026-11-05 21:17:49.840.
+	 Executed 7 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+Test Suite 'ThermoCoreTests.xctest' passed at 2026-11-05 21:17:49.840.
+	 Executed 7 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+Test Suite 'All tests' passed at 2026-11-05 21:17:49.840.
+	 Executed 7 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+◇ Test run started.
+↳ Testing Library Version: 2403
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

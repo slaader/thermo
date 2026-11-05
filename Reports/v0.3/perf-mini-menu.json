@@ -1,0 +1,156 @@
+{
+  "wall_seconds": 60.061473709000005,
+  "processes": {
+    "Thermo": {
+      "pid": 2445,
+      "observed_seconds": 60.061473709000005,
+      "average_cpu_percent_one_core": 7.808666205433483,
+      "p50_cpu_percent_one_core": 7.979349069559812,
+      "p95_cpu_percent_one_core": 9.986518200429398,
+      "rss_start_bytes": 80740352,
+      "rss_end_bytes": 83296256,
+      "rss_max_bytes": 83918848
+    },
+    "thermo-trace": {
+      "pid": 2453,
+      "observed_seconds": 60.061473709000005,
+      "average_cpu_percent_one_core": 8.40805209753499,
+      "p50_cpu_percent_one_core": 8.067671387152732,
+      "p95_cpu_percent_one_core": 11.105577022596583,
+      "rss_start_bytes": 83542016,
+      "rss_end_bytes": 83460096,
+      "rss_max_bytes": 85213184
+    }
+  },
+  "app_diagnostics": {
+    "attribution_sum_max_error_ns": 0,
+    "cadence_max_ms": 439.43525,
+    "cadence_p95_ms": 318.329375,
+    "cores": 14,
+    "cpu_percent": 17.472853435033635,
+    "cpu_temp": 79,
+    "decode_cpu_ms_total": 282.371207,
+    "draw_cpu_ms": 0.659,
+    "gpu_percent": 0,
+    "gpu_temp": 58.06271743774414,
+    "gpu_thread_cpu_ms": 0.124125,
+    "hardware_age_seconds": 0.288919917,
+    "hardware_missed": 0,
+    "history_bins": 13,
+    "hottest_core_percent": 60,
+    "ingest_cpu_ms_total": 257.036934,
+    "missed": 1,
+    "pid": 2445,
+    "processes": [
+      {
+        "core_equivalents": 0.2427699178,
+        "name": "duetexpertd",
+        "pid": 858
+      },
+      {
+        "core_equivalents": 0.1703958826,
+        "name": "com.apple.Virtualiz",
+        "pid": 1669
+      },
+      {
+        "core_equivalents": 0.1295385633,
+        "name": "WindowServer",
+        "pid": 422
+      },
+      {
+        "core_equivalents": 0.1173396386,
+        "name": "com.apple.siri.embeddedspeech",
+        "pid": 3011
+      },
+      {
+        "core_equivalents": 0.0882970543,
+        "name": "thermo-trace",
+        "pid": 2453
+      },
+      {
+        "core_equivalents": 0.0766428829,
+        "name": "Thermo",
+        "pid": 2445
+      },
+      {
+        "core_equivalents": 0.0690883421,
+        "name": "node",
+        "pid": 2960
+      },
+      {
+        "core_equivalents": 0.0336789533,
+        "name": "EpicGamesLauncher-Mac-Shipping",
+        "pid": 1001
+      },
+      {
+        "core_equivalents": 0.0276140802,
+        "name": "ospredictiond",
+        "pid": 812
+      },
+      {
+        "core_equivalents": 0.0266741103,
+        "name": "fileproviderd",
+        "pid": 647
+      }
+    ],
+    "restart_delay_seconds": 1,
+    "rolling_attribution_coverage": 1,
+    "rolling_coverage": 1,
+    "rolling_retained_frames": 120,
+    "rolling_retained_owners": 1144,
+    "rolling_seconds": 10,
+    "sample_thread_cpu_ms": 3.805625,
+    "sensor_midpoint_ns": 254928033243333,
+    "sensor_ms": 25.416834,
+    "sequence": 483,
+    "session_frames": 481,
+    "shared_validation_errors": 0,
+    "smc_thread_cpu_ms": 4.01675,
+    "system_thread_cpu_ms": 0.024208,
+    "timestamp": 1793903578.573611,
+    "topology": [
+      {
+        "ids": [
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ],
+        "name": "Performance"
+      },
+      {
+        "ids": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "name": "Efficiency"
+      }
+    ],
+    "trace_available": true,
+    "trace_bytes_total": 5570844,
+    "trace_errors": 0,
+    "trace_frames": 481,
+    "trace_generation": 1,
+    "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed",
+    "ui": {
+      "app_active": false,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": false,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 0,
+      "widgets": []
+    }
+  }
+}

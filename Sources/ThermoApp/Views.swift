@@ -38,6 +38,7 @@ private final class TextLayout {
 private let labelCache=NSCache<NSString,TextLayout>()
 func label(_ value:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat=12,_ color:NSColor = .white,_ weight:NSFont.Weight = .regular,width:CGFloat=900) {
  guard let graphics=NSGraphicsContext.current else{return}
+ let value=L.text(value)
  let key="\(size):\(weight.rawValue):\(color.hash):\(Int(width)):\(value)" as NSString
  let layout:TextLayout
  if let cached=labelCache.object(forKey:key){layout=cached}
@@ -113,7 +114,7 @@ final class MonitorCanvas:NSView {
   trackArea=NSTrackingArea(rect:bounds,options:[.mouseEnteredAndExited,.mouseMoved,.activeAlways,.inVisibleRect],owner:self,userInfo:nil)
   addTrackingArea(trackArea!);super.updateTrackingAreas()
  }
- private func updateHover(_ event:NSEvent){let p=convert(event.locationInWindow,from:nil);hover=kind == .processes || (kind == .dashboard && p.y>=474 && p.y<=792)}
+ private func updateHover(_ event:NSEvent){let p=convert(event.locationInWindow,from:nil);hover=kind == .processes || (kind == .dashboard && p.y>=510 && p.y<=822)}
  override func mouseEntered(with event:NSEvent){updateHover(event)}
  override func mouseMoved(with event:NSEvent){updateHover(event)}
  @objc func liveAction(){showLive()}
@@ -326,26 +327,28 @@ final class MonitorCanvas:NSView {
   let t=theme;t.background.setFill();bounds.fill()
   switch kind {
   case .dashboard:
-   label("Thermo",20,17,24,t.ink,.semibold);label(thermal(snapshot.thermal),150,24,12,t.muted)
-   label("\(state.seconds) s rolling · \(snapshot.cores.count) CPU jader · 4 Hz",20,51,11,t.muted)
-   metrics(NSRect(x:20,y:84,width:280,height:127),type:.temperature)
-   metrics(NSRect(x:312,y:84,width:320,height:127),type:.cpu)
-   metrics(NSRect(x:644,y:84,width:316,height:127),type:.gpu)
-   groups(NSRect(x:20,y:223,width:940,height:166))
+
+   label("\(snapshot.hostName) · \(state.seconds) s rolling · \(snapshot.cores.count) CPU jader · 4 Hz",20,55,11,t.muted,width:585)
+   if let age=snapshot.remoteAge{label("\(snapshot.sourceStatus) · stáří \(String(format:"%.1f",age)) s",610,55,11,age>2 ? .systemOrange:t.muted,width:340)}
+   metrics(NSRect(x:20,y:90,width:305,height:138),type:.cpu)
+   metrics(NSRect(x:337,y:90,width:305,height:138),type:.gpu)
+   metrics(NSRect(x:654,y:90,width:306,height:138),type:.temperature)
+   groups(NSRect(x:20,y:244,width:940,height:174))
    if let process=state.process {
     let row=snapshot.rolling.processes.first{$0.key==process}
-    label("● \(row?.name ?? "PID \(process.pid)") · \(process.pid) · \(snapshot.traceAvailable ? "stejná barva na všech jádrech" : "rozpad po jádrech není dostupný")",20,402,12,selectedColor,.medium,width:770)
-   } else {label("Barevné části = čas procesů · šedá = volná kapacita · ? = nepřiřazeno. Klikni na jádro pro detail.",20,402,11,t.muted,width:780)}
-   label("OBSAZENÝ ČAS",20,439,11,t.muted,.semibold)
-   label(snapshot.traceAvailable ? String(format:"Interval %.0f %% · přiřazeno %.0f %% · %.1f s",snapshot.rolling.coverage*100,snapshot.rolling.attributionCoverage*100,snapshot.rolling.spanSeconds) : "Bez rozpadu · čítače CPU nyní",550,439,11,t.muted,width:390)
-   table(NSRect(x:20,y:474,width:940,height:318))
-   label(String(format:"Paměť %.1f / %.0f GiB · RAM %@ · SSD %@ · ventilátory %.0f / %.0f ot./min",Double(snapshot.hardware.memory_used)/1073741824,Double(snapshot.hardware.memory_total)/1073741824,temp(snapshot.hardware.memory_temp),temp(snapshot.hardware.ssd_temp),snapshot.hardware.fan0,snapshot.hardware.fan1),20,810,11,t.muted,width:940)
-   label("4 Hz · historie 10 s · \(snapshot.traceAvailable ? "rozpad aktivní" : snapshot.traceStatus)",20,837,10,t.muted,width:940)
+    label("● \(row?.name ?? "PID \(process.pid)") · \(process.pid) · \(snapshot.traceAvailable ? "stejná barva na všech jádrech" : "rozpad po jádrech není dostupný")",20,434,12,selectedColor,.medium,width:770)
+   } else {label("Barevné části = čas procesů · šedá = volná kapacita · ? = nepřiřazeno. Klikni na jádro pro detail.",20,434,11,t.muted,width:780)}
+   label("OBSAZENÝ ČAS",20,474,11,t.muted,.semibold)
+   label(snapshot.traceAvailable ? String(format:"Interval %.0f %% · přiřazeno %.0f %% · %.1f s",snapshot.rolling.coverage*100,snapshot.rolling.attributionCoverage*100,snapshot.rolling.spanSeconds) : "Bez rozpadu · čítače CPU nyní",590,474,11,t.muted,width:370)
+   table(NSRect(x:20,y:510,width:940,height:312))
+   label(snapshot.hardware.memory_total>0 ? String(format:"Paměť %.1f / %.0f GiB · RAM %@ · SSD %@",Double(snapshot.hardware.memory_used)/1073741824,Double(snapshot.hardware.memory_total)/1073741824,temp(snapshot.hardware.memory_temp),temp(snapshot.hardware.ssd_temp)) : "\(snapshot.hostName) · CPU a GPU · aktualizace 4 Hz",20,842,11,t.muted,width:940)
+   label("4 Hz · historie 10 s · \(snapshot.traceAvailable ? "rozpad aktivní" : snapshot.traceStatus)"+(snapshot.traceAge.map{String(format:" · rozpad před %.2f s",$0)} ?? ""),20,872,10,t.muted,width:940)
   case .cpu:box(bounds.insetBy(dx:1,dy:1),t.card);label(snapshot.traceAvailable ? "CPU · \(state.seconds) s rolling" : "CPU · nyní (čítače)",14,38,12,t.ink,.semibold);groups(NSRect(x:0,y:61,width:bounds.width,height:bounds.height-64),compact:true)
   case .gpu:
    metrics(NSRect(x:0,y:30,width:bounds.width,height:130),type:.gpu)
    sensorHistory(NSRect(x:16,y:170,width:bounds.width-32,height:45),temperature:false)
    label("GPU 0–100 % · 10 s / sloupec",16,220,10,t.muted)
+   if bounds.height>270{label("Vytížení jednotlivých GPU jader: zdroj není dostupný",16,255,11,t.muted,width:bounds.width-32);label("Teplota GPU: \(temp(snapshot.hardware.gpu_temp))",16,282,12,t.muted,width:bounds.width-32)}
   case .temperature:
    metrics(NSRect(x:0,y:30,width:bounds.width,height:130),type:.temperature)
    sensorHistory(NSRect(x:16,y:170,width:bounds.width-32,height:45),temperature:true)
@@ -366,7 +369,7 @@ final class MonitorCanvas:NSView {
  }
  override func scrollWheel(with event:NSEvent) {
   let p=convert(event.locationInWindow,from:nil)
-  guard kind == .processes || (kind == .dashboard && p.y>=474 && p.y<=792) else{super.scrollWheel(with:event);return}
+  guard kind == .processes || (kind == .dashboard && p.y>=510 && p.y<=822) else{super.scrollWheel(with:event);return}
   scrollRemainder += Double(event.scrollingDeltaY)/(event.hasPreciseScrollingDeltas ? 12 : 1)
   let delta=Int(scrollRemainder);scrollRemainder -= Double(delta)
   scrollOffset=max(0,min(max(0,rows.count-8),scrollOffset-delta));lastInteraction=thermo_now_ns();needsDisplay=true

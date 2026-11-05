@@ -1,0 +1,4 @@
+54
+     cz.sgdovin.Thermo.widgets(0.4.0)	6B52A79C-185C-44E5-874B-BB2014E88CDC	2026-11-05 20:36:55 +0000	/Applications/Thermo.app/Contents/PlugIns/ThermoWidgets.appex
+ (1 plug-in)
+  (no matches)

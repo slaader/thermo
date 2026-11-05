@@ -22,6 +22,11 @@ import Foundation
   r=store.render(selectedProcess:a,selectedCore:0)
   precondition(abs(r.coverage-0.9)<1e-10 && r.cores[0].unknown==10 && abs(r.cores[0].selectedPercent-72)<1e-8)
   precondition(r.selectedRows.reduce(UInt64(0)){$0+$1.ns}==10_000_000_000)
+  let five=store.ledger(seconds:5)
+  precondition(five.span==5_000_000_000 && five.rows.allSatisfy{$0.reduce(UInt64(0)){$0+$1.ns}==5_000_000_000})
+  store.setWindow(1);let independent=store.ledger(seconds:5);precondition(independent.covered==five.covered && independent.span==five.span);store.setWindow(10)
+  let hidden=store.render(selectedProcess:a,selectedCore:0,includeProcesses:false);precondition(hidden.processes.isEmpty && hidden.selectedColor==r.selectedColor && hidden.selectedColor != nil && hidden.cores.map(\.busy)==r.cores.map(\.busy));precondition(!store.render(selectedProcess:a,selectedCore:0).processes.isEmpty)
+  precondition(abs((store.liveTotals()[a] ?? 0)-0.8)<1e-10)
   let count=store.acceptedFrames
   precondition(!store.ingest(frame(0)) && store.acceptedFrames==count)
   let bounded=RollingStore()

@@ -14,6 +14,10 @@ import Foundation
             return d
         }
         let d = packet();let size = try Wire.frameSize(d);precondition(size==248)
+        var stream=Data([0,0,0])+d+d
+        stream.removeFirst(3)
+        for _ in 0..<2{let size=try Wire.frameSize(stream)!;let sliced=try Wire.decode(stream.prefix(size),cores:1);precondition(sliced.cores[0].shares[0].time_ns==200_000_000);stream.removeFirst(size)}
+        precondition(stream.isEmpty)
         let f = try Wire.decode(d,cores:1)
         precondition(f.cores[0].shares[0].time_ns==200_000_000 && f.cores[0].shares[1].time_ns==50_000_000)
         precondition(f.cores[0].shares[0].pid==10 && f.cores[0].shares[1].name=="B")

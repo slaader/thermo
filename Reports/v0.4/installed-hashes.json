@@ -1,0 +1,12 @@
+{
+  "version": "0.4.0",
+  "build": 54,
+  "same_payload_studio_mini_and_build": true,
+  "sha256": {
+    "Contents/MacOS/Thermo": "c2a251357f33d4a4488099d1489b13bff3df8ba2dc08574edf5e150fe88b33e7",
+    "Contents/Helpers/thermo-trace": "d16683e4a498fa3470a6cffd57a0932a02355ea2234970ac6cb7d7a7bbccb558",
+    "Contents/Helpers/thermo-agent": "ed9098f1e5d9ba5c3224c2dc51ff914abe71f2bfce7e222acccbdee770a8379b",
+    "Contents/Helpers/thermo-askpass": "7c1c733694e311def8b75380240de1ceb699fee2dfda86534465d312090f4947",
+    "Contents/PlugIns/ThermoWidgets.appex/Contents/MacOS/ThermoWidgets": "0bd675c6898a74556df0e47410b98fa86356e43bcaeff7dacd75bba5430a2742"
+  }
+}

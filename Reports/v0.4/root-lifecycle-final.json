@@ -1,0 +1,6 @@
+{
+  "handshake": "THRMT001",
+  "unread_seconds_until_child_exit": 8.9001915,
+  "stalled_local_client_releases_trace": true,
+  "child_exits_after_socket_close": true
+}

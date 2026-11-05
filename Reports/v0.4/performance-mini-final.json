@@ -1,0 +1,105 @@
+{
+  "wall_seconds": 60.082372709,
+  "processes": {
+    "Thermo": {
+      "pid": 58776,
+      "observed_seconds": 60.082372709,
+      "average_cpu_percent_one_core": 9.919714770364294,
+      "p50_cpu_percent_one_core": 9.994968457470211,
+      "p95_cpu_percent_one_core": 11.963717538112357,
+      "rss_start_bytes": 89899008,
+      "rss_end_bytes": 92684288,
+      "rss_max_bytes": 92684288
+    },
+    "thermo-trace": {
+      "pid": 59346,
+      "observed_seconds": 60.082372709,
+      "average_cpu_percent_one_core": 6.90718394245165,
+      "p50_cpu_percent_one_core": 6.966021782222207,
+      "p95_cpu_percent_one_core": 9.043955886597823,
+      "rss_start_bytes": 63340544,
+      "rss_end_bytes": 85114880,
+      "rss_max_bytes": 85114880
+    }
+  },
+  "app_diagnostics": {
+    "attribution_sum_max_error_ns": 0,
+    "cadence_max_ms": 259.980958,
+    "cadence_p95_ms": 257.469167,
+    "cores": 14,
+    "cpu_percent": 3.2034161490683233,
+    "cpu_temp": 40,
+    "decode_cpu_ms_total": 432.411172,
+    "draw_cpu_ms": 1.526916,
+    "gpu_percent": 0,
+    "gpu_temp": 48.462501525878906,
+    "gpu_thread_cpu_ms": 0.256333,
+    "hardware_age_seconds": 0.22659198,
+    "hardware_missed": 0,
+    "history_bins": 16,
+    "hottest_core_percent": 24,
+    "ingest_cpu_ms_total": 381.325256,
+    "missed": 0,
+    "pid": 58776,
+    "processes": [],
+    "restart_delay_seconds": 1,
+    "rolling_attribution_coverage": 1,
+    "rolling_coverage": 1,
+    "rolling_retained_frames": 120,
+    "rolling_retained_owners": 715,
+    "rolling_seconds": 10,
+    "sample_thread_cpu_ms": 1.433458,
+    "sensor_midpoint_ns": 4771775668270,
+    "sensor_ms": 38.493791,
+    "sequence": 604,
+    "session_frames": 412,
+    "shared_validation_errors": 0,
+    "smc_thread_cpu_ms": 10.046666,
+    "system_thread_cpu_ms": 0.037416,
+    "timestamp": 1793910657.965019,
+    "topology": [
+      {
+        "ids": [
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ],
+        "name": "Performance"
+      },
+      {
+        "ids": [
+          0,
+          1,
+          2,
+          3
+        ],
+        "name": "Efficiency"
+      }
+    ],
+    "trace_available": true,
+    "trace_bytes_total": 5813392,
+    "trace_errors": 0,
+    "trace_frames": 566,
+    "trace_generation": 4,
+    "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed",
+    "ui": {
+      "app_active": false,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": false,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 0,
+      "widgets": []
+    }
+  }
+}

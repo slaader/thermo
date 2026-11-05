@@ -1,30 +1,36 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h:h}"
-THERMO_VERSION=${THERMO_VERSION:-0.2.0}
-THERMO_BUILD=${THERMO_BUILD:-12}
-swift build -c release
+THERMO_BUILD=${THERMO_BUILD:-$(python3 -c 'from pathlib import Path; p=Path("Config/BuildNumber.txt"); print(int(p.read_text())+1 if p.exists() else 32)')}
+export THERMO_BUILD
+printf "%s\n" "$THERMO_BUILD" > Config/BuildNumber.txt
+python3 Tools/generate-project.py
+swift build -c release --product thermo-trace
+codesign --force --identifier cz.sgdovin.Thermo.trace --sign - .build/release/thermo-trace
+python3 - <<'PYHASH'
+from pathlib import Path
+import hashlib
+p=Path(".build/release/thermo-trace")
+Path("Sources/ThermoAgent/ExpectedHelper.h").write_text('#define THERMO_TRACE_SHA256 "'+hashlib.sha256(p.read_bytes()).hexdigest()+'"\n')
+PYHASH
+swift build -c release --product thermo-agent
+swift build -c release --product thermo-askpass
+xcodebuild -quiet -project ThermoDesktop.xcodeproj -scheme ThermoDesktop -configuration Release -derivedDataPath Build/Xcode build
 APP="Build/Thermo.app"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
-cp .build/release/Thermo "$APP/Contents/MacOS/Thermo"
+if [[ -d "$APP" ]];then mv "$APP" "Build/Thermo-previous-$(date +%s).app";fi
+ditto Build/Xcode/Build/Products/Release/Thermo.app "$APP"
+mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp .build/release/thermo-trace "$APP/Contents/Helpers/thermo-trace"
-/usr/libexec/PlistBuddy -c 'Clear dict' "$APP/Contents/Info.plist" 2>/dev/null || true
-cat > "$APP/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>Thermo</string>
-<key>CFBundleIdentifier</key><string>cz.sgdovin.Thermo</string>
-<key>CFBundleName</key><string>Thermo</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>$THERMO_VERSION</string>
-<key>CFBundleVersion</key><string>$THERMO_BUILD</string>
-<key>LSMinimumSystemVersion</key><string>15.0</string>
-<key>LSUIElement</key><true/>
-<key>NSHighResolutionCapable</key><true/>
-</dict></plist>
-EOF
-codesign --force --sign - "$APP/Contents/Helpers/thermo-trace"
-codesign --force --sign - "$APP"
+cp .build/release/thermo-agent .build/release/thermo-askpass "$APP/Contents/Helpers/"
+codesign --force --sign - "$APP/Contents/Helpers/thermo-agent"
+codesign --force --sign - "$APP/Contents/Helpers/thermo-askpass"
+cp App/Assets/AppIcon.icns "$APP/Contents/Resources/"
+cp Tools/install-local.sh Tools/install-collector.sh Tools/bootstrap-remote.sh "$APP/Contents/Resources/"
+codesign --force --entitlements Config/Widget.entitlements --sign - "$APP/Contents/PlugIns/ThermoWidgets.appex"
+codesign --force --preserve-metadata=entitlements,flags,runtime --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 echo "$PWD/$APP"
+
+# Xcode's intermediate product must not compete with the installed WidgetKit extension.
+/usr/bin/pluginkit -r "$PWD/Build/Xcode/Build/Products/Release/Thermo.app/Contents/PlugIns/ThermoWidgets.appex" 2>/dev/null || true
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$PWD/Build/Xcode/Build/Products/Release/Thermo.app" 2>/dev/null || true

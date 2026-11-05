@@ -1,0 +1,2 @@
+PASS: late-frame compaction retains exact sums; restart backoff survives short sessions and resets after 60s
+PASS: actual binary decoder 80/20, task metadata, truncation, version, flags, counts, indices and exact sums

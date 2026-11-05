@@ -1,0 +1,1 @@
+{"core_history_responses":6,"duration_seconds":60.007108874997357,"gpu_max":24,"gpu_min":0,"gpu_rolling_max":20.263623903999999,"hz":4.0027836010337507,"interval_p95_ms":345.97687498899177,"max_age_seconds":0.06460937499650754,"mean_snapshot_bytes":26457,"samples":240,"selected_owner_rolling_max":-1,"selected_owner_samples":0,"source_trace_samples":240,"sum_errors":0}

@@ -1,0 +1,31 @@
+import AppKit
+import ThermoCore
+
+extension AppDelegate {
+ func setupPeers(){
+  for invite in config.peers{
+   if let old=remotePeers[invite.hostID]{if old.invite.token==invite.token && old.invite.pin==invite.pin && old.invite.hostname==invite.hostname && old.invite.port==invite.port{continue};old.onSnapshot=nil;old.onState=nil;old.onHistory=nil;if old.invite.token != invite.token{old.revoke{_ in old.stop()}}else{old.stop()};remotePeers.removeValue(forKey:invite.hostID);remoteViews.removeValue(forKey:invite.hostID);remoteSnapshots.removeValue(forKey:invite.hostID);remoteAt.removeValue(forKey:invite.hostID);remoteStates.removeValue(forKey:invite.hostID)}
+   let peer=RemotePeer(invite),presentation=RemotePresentation();remotePeers[invite.hostID]=peer;remoteViews[invite.hostID]=presentation
+   peer.onSnapshot={ [weak self] value,age in guard let self else{return};self.remoteSnapshots[invite.hostID]=presentation.snapshot(value,age:age);self.remoteAt[invite.hostID]=ContinuousTime.now;self.widgetCache.accept(value,sourceAge:age);if self.selectedHost==invite.hostID{self.latest=self.remoteSnapshots[invite.hostID]!;self.panels.forEach{$0.canvas.update(self.latest)}} }
+   peer.onHistory={ [weak self] h in presentation.history(h);if self?.selectedHost==invite.hostID{self?.panels.forEach{$0.canvas.needsDisplay=true}} }
+   peer.onState={ [weak self] text in self?.remoteStates[invite.hostID]=text }
+   peer.start();peer.subscribe(selection:nil,active:false,core:nil)
+  }
+ }
+ func refreshHosts(){guard let picker=hostPicker else{return};picker.removeAllItems();picker.addItem(withTitle:PrivateFiles.computerName+" · "+L.text("tento Mac"));picker.lastItem?.representedObject=config.hostID
+  for peer in config.peers{picker.addItem(withTitle:peer.name);picker.lastItem?.representedObject=peer.hostID}
+  picker.selectItem(at:([config.hostID]+config.peers.map(\.hostID)).firstIndex(of:selectedHost) ?? 0)
+ }
+ @objc func changeHost(_ sender:NSPopUpButton){guard let id=sender.selectedItem?.representedObject as? String else{return};selectHost(id)}
+ func selectHost(_ id:String){guard id==config.hostID || config.peers.contains(where:{$0.hostID==id}) else{return};selectedHost=id;state.process=nil;telemetry.setProcess(nil);core?.window.performClose(nil);telemetry.setSelection(core:nil);for p in remoteViews.values{p.selected=nil;p.selectedCore=nil};state.seconds=id==config.hostID ? ([1,5,10,30].contains(defaults.integer(forKey:"windowSeconds")) ? defaults.integer(forKey:"windowSeconds"):10):5;if id==config.hostID{telemetry.setWindow(seconds:state.seconds)};latest=id==config.hostID ? localLatest:(remoteSnapshots[id] ?? Snapshot());panels.forEach{$0.canvas.update(latest)};refreshHosts();subscribePeer();updateControls();updateVisibility()}
+ func subscribePeer(){for (id,peer) in remotePeers{peer.subscribe(selection:id==selectedHost ? state.process?.identity:nil,active:id==selectedHost,core:id==selectedHost ? remoteViews[id]?.selectedCore:nil)}}
+ func processChanged(){if selectedHost==config.hostID{telemetry.setProcess(state.process)}else{remoteViews[selectedHost]?.selected=state.process;subscribePeer()}}
+ func refreshAge(){guard selectedHost != config.hostID,var value=remoteSnapshots[selectedHost],let received=remoteAt[selectedHost],ContinuousTime.now-received>1 else{return};value.remoteAge=(value.remoteAge ?? 0)+(ContinuousTime.now-received);value.sourceStatus=remoteStates[selectedHost] ?? "Připojování…";latest=value;panels.forEach{$0.canvas.update(value)}}
+ @objc func nativeWidgets(){let a=NSAlert();a.messageText=L.language=="en" ? "Thermo native widgets":"Nativní widgety Thermo";a.informativeText=L.language=="en" ? "Right-click the desktop → Edit Widgets → Thermo. Choose a Mac and metric for each widget. macOS controls snapshot updates; the live panel and menu measure four times per second.":"Klikni pravým tlačítkem na plochu → Upravit widgety → Thermo. Ve widgetu vyber Mac a metriku. Každý widget může zobrazovat jiný počítač. Obnovování snímků řídí macOS; živý panel a menu měří 4× za sekundu.";a.addButton(withTitle:L.text("Hotovo"));a.runModal()}
+ @objc func toggleSharing(){config.enabled.toggle();share.setEnabled(config.enabled);sharingToggle?.state=config.enabled ? .on:.off}
+ @objc func exportPairing(){let panel=NSSavePanel();panel.nameFieldStringValue="Thermo-pairing.json";panel.message="Export zapne sdílení v místní síti. Soukromý párovací soubor obsahuje přístupový token. Přenes jej pouze na vlastní Mac.";guard panel.runModal() == .OK,let url=panel.url else{return};do{try share.exportInvite(to:url,hostname:PrivateFiles.localHostname);config.enabled=true;sharingToggle?.state = .on}catch{showError("Párování nelze exportovat")}}
+ @objc func importPairing(){let panel=NSOpenPanel();panel.canChooseDirectories=false;panel.allowsMultipleSelection=false;guard panel.runModal() == .OK,let url=panel.url else{return};do{let data=try WidgetFiles.boundedRead(url);let invite=try JSONDecoder().decode(PeerInvite.self,from:data);try invite.validate();config=try share.importPeer(invite);widgetCache.setPeers(config.peers);setupPeers();refreshHosts();selectHost(invite.hostID)}catch{showError("Soubor párování není platný")}}
+ @objc func revokePairing(){let alert=NSAlert();alert.messageText="Odvolat všechna párování?";alert.informativeText="Ostatní Macy ztratí přístup ke sdílení tohoto Macu. Pro nové připojení bude potřeba nové párování.";alert.addButton(withTitle:"Odvolat");alert.addButton(withTitle:"Zrušit");guard alert.runModal()==NSApplication.ModalResponse.alertFirstButtonReturn else{return};share.revokeAll();config.clients=[:]}
+ func showError(_ message:String){let a=NSAlert();a.messageText=message;a.runModal()}
+ func application(_ application:NSApplication,open urls:[URL]){for url in urls{guard url.scheme=="thermo",url.host=="host",url.query==nil,url.fragment==nil,url.pathComponents.count==2,UUID(uuidString:url.lastPathComponent) != nil else{continue};selectHost(url.lastPathComponent);showMain()}}
+}

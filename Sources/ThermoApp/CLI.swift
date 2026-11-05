@@ -1,0 +1,53 @@
+import Foundation
+import ThermoCore
+import Darwin
+
+enum ThermoCLI {
+ static func run()->Bool{
+  let args=CommandLine.arguments
+  func value(_ flag:String)->String?{guard let i=args.firstIndex(of:flag),i+1<args.count else{return nil};return args[i+1]}
+  var mutationLock:Int32 = -1
+  let mutating=["--add-host","--export-invite","--import-invite","--enable-sharing"].contains{args.contains($0)}
+  if mutating{try? PrivateFiles.prepare();mutationLock=open(PrivateFiles.root.appendingPathComponent("instance.lock").path,O_CREAT|O_RDWR,0o600);guard mutationLock>=0,flock(mutationLock,LOCK_EX|LOCK_NB)==0 else{fputs("Thermo: před změnou párování přes CLI ukončete běžící aplikaci.\n",stderr);exit(2)}}
+  defer{if mutationLock>=0{close(mutationLock)}}
+  do{
+   if args.contains("--askpass-self-test"){
+    var template=Array("/tmp/thermo-askpass-test-XXXXXXXX".utf8CString);guard let path=mkdtemp(&template) else{throw SetupError.install};let directory=URL(fileURLWithPath:String(cString:path));defer{try? FileManager.default.removeItem(at:directory)}
+    let secret=Data("test-only-credential".utf8),broker=try AskpassBroker(directory:directory,password:secret);defer{broker.stop()}
+    func request(_ nonce:String)throws->(Int32,Data){let p=Process(),pipe=Pipe();p.executableURL=Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/thermo-askpass");p.environment=["THERMO_ASKPASS_SOCKET":broker.socketURL.path,"THERMO_ASKPASS_NONCE":nonce];p.standardOutput=pipe;p.standardError=FileHandle.nullDevice;try p.run();let bytes=pipe.fileHandleForReading.readDataToEndOfFile();p.waitUntilExit();return(p.terminationStatus,bytes)}
+    let bad=try request(String(repeating:"0",count:64)),good=try request(broker.nonce),replay=try request(broker.nonce)
+    let passed=bad.0 != 0 && bad.1.isEmpty && good.0==0 && good.1==secret+Data([10]) && replay.0 != 0 && replay.1.isEmpty
+    print("askpass_wrong_nonce_valid_once_replay_rejected=\(passed)");exit(passed ? 0:3)
+   }
+   if let hostname=value("--add-host"),let username=value("--username"){
+    let task=HostOnboarding(credentials:HostCredentials(hostname:hostname,username:username,password:Data()),clientID:PrivateFiles.load().hostID)
+    task.onProgress={fputs($0+"\n",stderr)}
+    task.start{result in do{let invite=try result.get();let hub=ShareHub(config:PrivateFiles.load());_ = try hub.importPeer(invite);print("Connected "+invite.name+" "+invite.hostID);exit(0)}catch{fputs(error.localizedDescription+"\n",stderr);exit(2)}}
+    dispatchMain()
+   }
+   if let path=value("--export-invite"),let host=value("--hostname"){try ShareHub(config:PrivateFiles.load()).exportInvite(to:URL(fileURLWithPath:path),hostname:host,clientID:value("--client-id"));return true}
+   if let path=value("--import-invite"){let invite=try JSONDecoder().decode(PeerInvite.self,from:WidgetFiles.boundedRead(URL(fileURLWithPath:path)));try invite.validate();var c=PrivateFiles.load();guard c.hostID != invite.hostID,c.peers.contains(where:{$0.hostID==invite.hostID}) || c.peers.count<15 else{throw ThermoCore.WireError.invalid};c.peers.removeAll{$0.hostID==invite.hostID};c.peers.append(invite);try PrivateFiles.save(c);return true}
+   if args.contains("--enable-sharing"){var c=PrivateFiles.load();c.enabled=true;try PrivateFiles.save(c);return true}
+   if args.contains("--sharing-info"){let c=PrivateFiles.load();let info:[String:Any]=["host_id":c.hostID,"enabled":c.enabled,"authorized_clients":c.clients.count,"peers":c.peers.map{["host_id":$0.hostID,"name":$0.name,"hostname":$0.hostname]}];print(String(data:try JSONSerialization.data(withJSONObject:info,options:[.sortedKeys]),encoding:.utf8)!);return true}
+   if let id=value("--network-test"){
+    let c=PrivateFiles.load();guard var invite=c.peers.first(where:{$0.hostID==id}) else{throw ThermoCore.WireError.invalid}
+    if args.contains("--bad-token"){invite.token=try PrivateFiles.random(32).base64EncodedString()}
+    if args.contains("--bad-pin"){invite.pin=String(repeating:"0",count:64)}
+    let seconds=min(600,max(5,Double(value("--seconds") ?? "20") ?? 20)),peer=RemotePeer(invite),began=ContinuousTime.now
+    var lastSnapshot:SharedSnapshot?,gpu:[Double]=[],rollingGPU:[Double]=[],ownerLoads:[Double]=[]
+    var times:[Double]=[],ages:[Double]=[],bytes=0,trace=0,selectionReady=0,historyCount=0,sums=0,offlineTransitions=0,selected:OwnerIdentity?
+    if let pid=value("--select-pid").flatMap(Int.init){selected=OwnerIdentity(pid:pid,birth:0,kind:"application")}
+    peer.onSnapshot={s,age in
+     let now=ContinuousTime.now;lastSnapshot=s;if let g=s.gpu{gpu.append(g)};if let g=s.gpuRolling{rollingGPU.append(g)};times.append(now);ages.append(age);bytes+=(try? JSONEncoder().encode(s).count) ?? 0;if s.traceAvailable{trace+=1};for core in s.cores where s.traceAvailable{if core.shares.reduce(UInt64(0),{$0+$1.ns}) != s.spanNS{sums+=1}}
+     if let requested=selected,requested.birth==0,let found=s.owners.first(where:{$0.identity.pid==requested.pid && $0.identity.kind=="application"}){selected=found.identity;peer.subscribe(selection:found.identity,active:true,core:0)}
+     if let selected,s.selections.contains(selected){selectionReady+=1;if let i=s.owners.firstIndex(where:{$0.identity==selected}),let p=s.processes.first(where:{$0.owner==i}){ownerLoads.append(p.rolling)}}
+    }
+    peer.onState={text in if text.hasPrefix("Offline"){offlineTransitions+=1};if args.contains("--verbose"){fputs(text+"\n",stderr)}};peer.onHistory={_ in historyCount+=1};peer.start();let cycling=args.contains("--subscription-cycle");peer.subscribe(selection:nil,active:!cycling,core:cycling ? nil:0);if cycling{for cycle in 0..<10{DispatchQueue.main.asyncAfter(deadline:.now()+Double(7+cycle*8)){peer.subscribe(selection:nil,active:true,core:nil)};DispatchQueue.main.asyncAfter(deadline:.now()+Double(8+cycle*8)){peer.subscribe(selection:nil,active:false,core:nil)}}}
+    DispatchQueue.main.asyncAfter(deadline:.now()+seconds){
+     peer.stop();if let path=value("--dump-last"),let lastSnapshot{try? PrivateFiles.write(JSONEncoder().encode(lastSnapshot),to:URL(fileURLWithPath:path))};let intervals=zip(times.dropFirst(),times).map{($0-$1)*1000}.sorted();let result:[String:Any]=["subscription_cycle":cycling,"offline_transitions":offlineTransitions,"duration_seconds":ContinuousTime.now-began,"samples":times.count,"source_trace_samples":trace,"hz":times.count>1 ? Double(times.count-1)/(times.last!-times.first!):0,"interval_p95_ms":intervals.isEmpty ? 0:intervals[Int(Double(intervals.count-1)*0.95)],"max_age_seconds":ages.max() ?? 0,"mean_snapshot_bytes":times.isEmpty ? 0:bytes/times.count,"selected_owner_samples":selectionReady,"core_history_responses":historyCount,"sum_errors":sums,"gpu_min":gpu.min() ?? -1,"gpu_max":gpu.max() ?? -1,"gpu_rolling_max":rollingGPU.max() ?? -1,"selected_owner_rolling_max":ownerLoads.max() ?? -1];print(String(data:try! JSONSerialization.data(withJSONObject:result,options:[.sortedKeys]),encoding:.utf8)!);exit(times.count>0 ? 0:3)
+    };dispatchMain()
+   }
+  }catch{fputs("Thermo: operace selhala (neplatná data nebo nepřístupný soubor).\n",stderr);exit(2)}
+  return false
+ }
+}

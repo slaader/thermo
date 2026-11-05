@@ -1,0 +1,38 @@
+{
+  "cores" : 14,
+  "coverage" : 1,
+  "gpu_cores" : 20,
+  "groups" : [
+    {
+      "ids" : [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ],
+      "name" : "Performance"
+    },
+    {
+      "ids" : [
+        0,
+        1,
+        2,
+        3
+      ],
+      "name" : "Efficiency"
+    }
+  ],
+  "icons_1x_2x_padding_passed" : true,
+  "icons_fit" : true,
+  "pin_level_passed" : true,
+  "pin_roundtrip" : true,
+  "processes" : 0,
+  "trace_available" : true,
+  "widget_count" : 0
+}

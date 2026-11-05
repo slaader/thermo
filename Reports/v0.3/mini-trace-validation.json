@@ -1,0 +1,40 @@
+{
+  "worker": {
+    "pid": 95128,
+    "duration_seconds": 20.081271,
+    "cpu_seconds": 14.584345,
+    "checksum": 10309853270883760109
+  },
+  "scheduler_cpu_seconds": 14.45873255,
+  "core_ids_visited": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13
+  ],
+  "sum_errors": 0,
+  "summary": {
+    "type": "summary",
+    "frames": 80,
+    "source_seconds": 20.0,
+    "events": 917718,
+    "dropped_notifications": 0,
+    "discontinuities": 0,
+    "abi_errors": 0,
+    "table_overflows": 0,
+    "publication_hz": 3.996289,
+    "publication_p50_ms": 253.599959,
+    "publication_p95_ms": 254.341875,
+    "self_cpu_average_percent_one_core": 1.986585,
+    "self_cpu_p50_percent_one_core": 0.8036,
+    "max_rss_bytes": 36569088
+  }
+}
