@@ -6,7 +6,7 @@ extension AppDelegate {
   for invite in config.peers{
    if let old=remotePeers[invite.hostID]{if old.invite.token==invite.token && old.invite.pin==invite.pin && old.invite.hostname==invite.hostname && old.invite.port==invite.port{continue};old.onSnapshot=nil;old.onState=nil;old.onHistory=nil;if old.invite.token != invite.token{old.revoke{_ in old.stop()}}else{old.stop()};remotePeers.removeValue(forKey:invite.hostID);remoteViews.removeValue(forKey:invite.hostID);remoteSnapshots.removeValue(forKey:invite.hostID);remoteAt.removeValue(forKey:invite.hostID);remoteStates.removeValue(forKey:invite.hostID)}
    let peer=RemotePeer(invite),presentation=RemotePresentation();remotePeers[invite.hostID]=peer;remoteViews[invite.hostID]=presentation
-   peer.onSnapshot={ [weak self] value,age in guard let self else{return};self.remoteSnapshots[invite.hostID]=presentation.snapshot(value,age:age);self.remoteAt[invite.hostID]=ContinuousTime.now;self.widgetCache.accept(value,sourceAge:age);if self.selectedHost==invite.hostID{self.latest=self.remoteSnapshots[invite.hostID]!;self.panels.forEach{$0.canvas.update(self.latest)}} }
+   peer.onSnapshot={ [weak self] value,age in guard let self else{return};self.remoteSnapshots[invite.hostID]=presentation.snapshot(value,age:age);self.remoteAt[invite.hostID]=ContinuousTime.now;self.widgetCache.accept(value,sourceAge:age);if self.selectedHost==invite.hostID{self.latest=self.remoteSnapshots[invite.hostID]!;self.panels.forEach{$0.canvas.update(self.latest)};self.resolveProcessRoute()} }
    peer.onHistory={ [weak self] h in presentation.history(h);if self?.selectedHost==invite.hostID{self?.panels.forEach{$0.canvas.needsDisplay=true}} }
    peer.onState={ [weak self] text in self?.remoteStates[invite.hostID]=text }
    peer.start();peer.subscribe(selection:nil,active:false,core:nil)
@@ -27,5 +27,14 @@ extension AppDelegate {
  @objc func importPairing(){let panel=NSOpenPanel();panel.canChooseDirectories=false;panel.allowsMultipleSelection=false;guard panel.runModal() == .OK,let url=panel.url else{return};do{let data=try WidgetFiles.boundedRead(url);let invite=try JSONDecoder().decode(PeerInvite.self,from:data);try invite.validate();config=try share.importPeer(invite);widgetCache.setPeers(config.peers);setupPeers();refreshHosts();selectHost(invite.hostID)}catch{showError("Soubor párování není platný")}}
  @objc func revokePairing(){let alert=NSAlert();alert.messageText="Odvolat všechna párování?";alert.informativeText="Ostatní Macy ztratí přístup ke sdílení tohoto Macu. Pro nové připojení bude potřeba nové párování.";alert.addButton(withTitle:"Odvolat");alert.addButton(withTitle:"Zrušit");guard alert.runModal()==NSApplication.ModalResponse.alertFirstButtonReturn else{return};share.revokeAll();config.clients=[:]}
  func showError(_ message:String){let a=NSAlert();a.messageText=message;a.runModal()}
- func application(_ application:NSApplication,open urls:[URL]){for url in urls{guard url.scheme=="thermo",url.host=="host",url.query==nil,url.fragment==nil,url.pathComponents.count==2,UUID(uuidString:url.lastPathComponent) != nil else{continue};selectHost(url.lastPathComponent);showMain()}}
+ func application(_ application:NSApplication,open urls:[URL]){for url in urls{
+  guard let route=ThermoRoute(url:url),route.hostID==config.hostID || config.peers.contains(where:{$0.hostID==route.hostID}) else{continue}
+  selectHost(route.hostID);showMain()
+  if route.view=="power"{openPowerDetail()}
+  if route.view=="process",let pid=route.pid,let birth=route.birth{
+   if selectedHost==config.hostID{state.seconds=30;telemetry.setWindow(seconds:30);updateControls()}
+   pendingProcessRoute=(OwnerKey(pid:pid,task:birth,kind:"application"),route.hostID,ContinuousTime.now+3);resolveProcessRoute()
+   DispatchQueue.main.asyncAfter(deadline:.now()+3.1){[weak self] in self?.resolveProcessRoute()}
+  }
+ }}
 }

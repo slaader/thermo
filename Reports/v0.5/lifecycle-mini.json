@@ -1,0 +1,8 @@
+{
+  "second_client_busy": true,
+  "heartbeat_deadline_seconds": 8.064116292,
+  "agent_sigkill_reaped_child": true,
+  "unknown_control_rejected": true,
+  "disconnect_reaped_child": true,
+  "gui_and_power_restored": true
+}

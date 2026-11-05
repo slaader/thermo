@@ -31,6 +31,7 @@ import Foundation
   precondition(!store.ingest(frame(0)) && store.acceptedFrames==count)
   let bounded=RollingStore()
   for i in 0..<240 {precondition(bounded.ingest(frame(i,pid:100+i)))}
+  bounded.setWindow(5);let thirty=bounded.ledger(seconds:30);precondition(thirty.span==30_000_000_000 && thirty.covered==30_000_000_000 && thirty.rows.allSatisfy{$0.reduce(UInt64(0)){$0+$1.ns}==30_000_000_000})
   precondition(bounded.retainedFrames==120 && bounded.retainedOwners<=122)
   let rows=r.processes
   var order=ProcessOrder();let first=order.rows(rows,sort:.rolling,ascending:false,now:10_000_000_000,frozen:false)

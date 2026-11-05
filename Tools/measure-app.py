@@ -10,7 +10,7 @@ def sample():
  for line in lines:
   parts=line.split(maxsplit=3)
   if len(parts)<4:continue
-  if (parts[3].endswith('/Thermo') and int(parts[0])==main_pid) or parts[3].endswith('/thermo-trace'):
+  if (parts[3].endswith('/Thermo') and int(parts[0])==main_pid) or parts[3].endswith(('/thermo-trace','/thermo-agent','/powermetrics')):
    stamp=parts[1]; bits=stamp.split(':');seconds=sum(float(x)*60**i for i,x in enumerate(reversed(bits)))
    out[int(parts[0])]={'name':parts[3].rsplit('/',1)[-1],'cpu_seconds':seconds,'rss_bytes':int(parts[2])*1024}
  return {'time':time.monotonic(),'processes':out}
@@ -24,7 +24,7 @@ summary={}
 for pid,v in last['processes'].items():
  origin=first if pid in first['processes'] else next((x for x in samples if pid in x['processes']),None)
  if origin and last['time']>origin['time']:
-  a=sorted(intervals.get(pid,[]));summary[v['name']]={'pid':pid,'observed_seconds':last['time']-origin['time'],'average_cpu_percent_one_core':(v['cpu_seconds']-origin['processes'][pid]['cpu_seconds'])/(last['time']-origin['time'])*100,'p50_cpu_percent_one_core':statistics.median(a) if a else None,'p95_cpu_percent_one_core':a[int((len(a)-1)*.95)] if a else None,'rss_start_bytes':origin['processes'][pid]['rss_bytes'],'rss_end_bytes':v['rss_bytes'],'rss_max_bytes':max(s['processes'].get(pid,{}).get('rss_bytes',0) for s in samples)}
+  a=sorted(intervals.get(pid,[]));summary[v['name']+'-'+str(pid)]={'pid':pid,'observed_seconds':last['time']-origin['time'],'average_cpu_percent_one_core':(v['cpu_seconds']-origin['processes'][pid]['cpu_seconds'])/(last['time']-origin['time'])*100,'p50_cpu_percent_one_core':statistics.median(a) if a else None,'p95_cpu_percent_one_core':a[int((len(a)-1)*.95)] if a else None,'rss_start_bytes':origin['processes'][pid]['rss_bytes'],'rss_end_bytes':v['rss_bytes'],'rss_max_bytes':max(s['processes'].get(pid,{}).get('rss_bytes',0) for s in samples)}
 
 state=Path.home()/'Library/Application Support/Thermo/Diagnostics/state.json'
 result={'wall_seconds':last['time']-first['time'],'processes':summary,'app_diagnostics':json.loads(state.read_text()) if state.exists() else None}

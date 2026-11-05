@@ -96,6 +96,6 @@ struct WidgetView:View {
  }.id((entry.hostID ?? "local")+":"+entry.metric.rawValue).containerBackground(.fill.tertiary,for:.widget).widgetURL(URL(string:"thermo://host/"+(sample?.host.id ?? entry.hostID ?? ""))) }
  func stat(_ name:String,_ value:String,_ color:Color)->some View{VStack(alignment:.leading,spacing:2){Text(name).font(.caption2).foregroundStyle(.secondary);Text(value).font(family == .systemSmall ? .headline:.title2).fontWeight(.semibold).foregroundStyle(color).monospacedDigit()}}
 }
-@main struct ThermoWidgets:Widget {
+struct ThermoWidgets:Widget {
  var body:some WidgetConfiguration{AppIntentConfiguration(kind:"ThermoMonitor",intent:ThermoConfiguration.self,provider:Provider()){entry in WidgetView(entry:entry)}.configurationDisplayName("Thermo").description("CPU, GPU a teplota vybraného Macu. Obnovování řídí macOS.").supportedFamilies([.systemSmall,.systemMedium,.systemLarge])}
 }

@@ -6,6 +6,8 @@ import CThermo
 import ThermoCore
 
 struct Snapshot {
+    var topProcesses30:ProcessWindow?
+    var power:PowerSnapshot?
     var hostName=""
     var remoteAge:Double?
     var sourceStatus=""
@@ -44,6 +46,12 @@ final class Telemetry {
     let queue = DispatchQueue(label: "cz.thermo.collector", qos: .userInitiated, autoreleaseFrequency: .workItem)
     var onSnapshot: ((Snapshot) -> Void)?
     var onShared:((SharedSnapshot)->Void)?
+    var onWidgetSnapshot:((SharedSnapshot)->Void)?
+    private let powerSampler=PowerSampler()
+    private var powerAccumulator=PowerAccumulator()
+    private var top30:ProcessWindow?
+    private var top30EndContinuous=0.0
+    private var lastTop30=0.0
     private var counterWindow=CounterWindow()
     private var temperatureWindow=ScalarRolling()
     private var host=HostInfo()
@@ -119,6 +127,8 @@ final class Telemetry {
         diagnosticURL = root.appendingPathComponent("state.json")
     }
     func start() {
+        powerSampler.onReading={ [weak self] reading,end in self?.queue.async{[weak self] in self?.powerAccumulator.ingest(reading,end:end)}}
+        powerSampler.start()
         queue.async { [self] in
             hardwareQueue.async { [weak self] in
                 guard let self else{return};self.sensors = thermo_sensors_create()
@@ -169,9 +179,10 @@ final class Telemetry {
     func wake() { queue.async { [self] in
         sleeping = false; previousTime = thermo_now_ns()
         _ = thermo_read_cpus(&previous, previous.count, &count)
-        previousProcesses.removeAll(); cadence.resetBaseline(); bins.removeAll();historySummaries.removeAll();dirtyHistory.removeAll();lastPrunedHistory=nil; rolling.reset(); counterWindow=CounterWindow();temperatureWindow=ScalarRolling();continuousPrevious=ContinuousTime.now;session=UUID().uuidString;gpuWindow = ScalarRolling(); snapshot.history = []; lastTraceEnd = 0; previousSensorTime = 0; previousHot = nil; previousGPU = nil; startTrace()
+        previousProcesses.removeAll(); cadence.resetBaseline(); bins.removeAll();top30=nil;lastTop30=0;powerAccumulator=PowerAccumulator();historySummaries.removeAll();dirtyHistory.removeAll();lastPrunedHistory=nil; rolling.reset(); counterWindow=CounterWindow();temperatureWindow=ScalarRolling();continuousPrevious=ContinuousTime.now;session=UUID().uuidString;gpuWindow = ScalarRolling(); snapshot.history = []; lastTraceEnd = 0; previousSensorTime = 0; previousHot = nil; previousGPU = nil; startTrace()
     } }
     func stop() {
+        powerSampler.stop()
         queue.sync { stopping = true; timer?.cancel(); timer = nil; stopTrace() }
         hardwareQueue.sync { thermo_sensors_destroy(sensors);sensors = nil }
     }
@@ -390,7 +401,9 @@ final class Telemetry {
         snapshot.rolling = rolling.render(selectedProcess:selectedProcess,selectedCore:selectedCore,includeProcesses:dashboardVisible)
         snapshot.gpuRolling = gpuWindow.average(end:sensorMidpoint,seconds:windowSeconds) ?? .nan
         if now >= nextDiagnostics { nextDiagnostics = now+30_000_000_000; writeDiagnostics() }
-        if shareEnabled && (shareFast || snapshot.sequence<=24 || ContinuousTime.now-lastSharedContinuous>=30){lastSharedContinuous=ContinuousTime.now;publishShared()}
+        snapshot.power=powerAccumulator.snapshot(now:ContinuousTime.now)
+        updateTop30()
+        if shareFast || snapshot.sequence % 4 == 0 {publishShared()}
         deliver(snapshot)
     }
     private func requestHardware() {
@@ -436,7 +449,7 @@ final class Telemetry {
         let processDiagnostics:[[String:Any]]
         if snapshot.traceAvailable {processDiagnostics=snapshot.rolling.processes.sorted{$0.rollingCores>$1.rollingCores}.prefix(10).map{["name":$0.name,"pid":$0.key.pid,"core_equivalents":$0.rollingCores]}}
         else {processDiagnostics=snapshot.processes.prefix(10).map{["name":$0.name,"pid":$0.pid,"core_equivalents":$0.cores]}}
-        let object: [String: Any] = ["shared_validation_errors":sharedErrors,"pid": ProcessInfo.processInfo.processIdentifier, "sequence":snapshot.sequence,"cores":snapshot.cores.count,"cpu_percent":snapshot.cpu,"hottest_core_percent":snapshot.cores.max() ?? -1,"cpu_temp": snapshot.hardware.cpu_temp.isFinite ? snapshot.hardware.cpu_temp : NSNull(),"gpu_temp":snapshot.hardware.gpu_temp.isFinite ? snapshot.hardware.gpu_temp : NSNull(),"gpu_percent":snapshot.hardware.gpu_percent.isFinite ? snapshot.hardware.gpu_percent : NSNull(),"sensor_ms":snapshot.sensorMS,"hardware_missed":hardwareMissed,"hardware_age_seconds":snapshot.hardwareAge.isFinite ? snapshot.hardwareAge : NSNull(),"rolling_seconds":windowSeconds,"rolling_coverage":snapshot.rolling.coverage,"rolling_retained_frames":rolling.retainedFrames,"rolling_retained_owners":rolling.retainedOwners,"topology":snapshot.topology.groups.map { ["name":$0.name,"ids":$0.cores.map(\.id)] as [String:Any] },"sensor_midpoint_ns":sensorMidpoint,"trace_generation":generation,"session_frames":restartPolicy.sessionFrames,"restart_delay_seconds":restartPolicy.delay,"smc_thread_cpu_ms":snapshot.hardware.smc_cpu_ms,"gpu_thread_cpu_ms":snapshot.hardware.gpu_cpu_ms,"system_thread_cpu_ms":snapshot.hardware.system_cpu_ms,"sample_thread_cpu_ms":sampleCPUms,"decode_cpu_ms_total":Double(decodeCPU)/1e6,"ingest_cpu_ms_total":Double(ingestCPU)/1e6,"trace_bytes_total":traceBytes,"draw_cpu_ms":drawCPUms,"cadence_p95_ms":snapshot.cadenceP95,"cadence_max_ms":cadence.maximumMS,"missed":snapshot.missed,"trace_frames":snapshot.traceFrames,"trace_errors":snapshot.traceErrors,"trace_available":snapshot.traceAvailable,"trace_status":snapshot.traceStatus,"history_bins":snapshot.history.count,"attribution_sum_max_error_ns":rolling.accountingErrorNS,"rolling_attribution_coverage":snapshot.rolling.attributionCoverage,"processes":processDiagnostics,"timestamp":Date().timeIntervalSince1970,"ui":uiState]
+        let object: [String: Any] = ["power":powerSampler.diagnostics(),"shared_validation_errors":sharedErrors,"pid": ProcessInfo.processInfo.processIdentifier, "sequence":snapshot.sequence,"cores":snapshot.cores.count,"cpu_percent":snapshot.cpu,"hottest_core_percent":snapshot.cores.max() ?? -1,"cpu_temp": snapshot.hardware.cpu_temp.isFinite ? snapshot.hardware.cpu_temp : NSNull(),"gpu_temp":snapshot.hardware.gpu_temp.isFinite ? snapshot.hardware.gpu_temp : NSNull(),"gpu_percent":snapshot.hardware.gpu_percent.isFinite ? snapshot.hardware.gpu_percent : NSNull(),"sensor_ms":snapshot.sensorMS,"hardware_missed":hardwareMissed,"hardware_age_seconds":snapshot.hardwareAge.isFinite ? snapshot.hardwareAge : NSNull(),"rolling_seconds":windowSeconds,"rolling_coverage":snapshot.rolling.coverage,"rolling_retained_frames":rolling.retainedFrames,"rolling_retained_owners":rolling.retainedOwners,"topology":snapshot.topology.groups.map { ["name":$0.name,"ids":$0.cores.map(\.id)] as [String:Any] },"sensor_midpoint_ns":sensorMidpoint,"trace_generation":generation,"session_frames":restartPolicy.sessionFrames,"restart_delay_seconds":restartPolicy.delay,"smc_thread_cpu_ms":snapshot.hardware.smc_cpu_ms,"gpu_thread_cpu_ms":snapshot.hardware.gpu_cpu_ms,"system_thread_cpu_ms":snapshot.hardware.system_cpu_ms,"sample_thread_cpu_ms":sampleCPUms,"decode_cpu_ms_total":Double(decodeCPU)/1e6,"ingest_cpu_ms_total":Double(ingestCPU)/1e6,"trace_bytes_total":traceBytes,"draw_cpu_ms":drawCPUms,"cadence_p95_ms":snapshot.cadenceP95,"cadence_max_ms":cadence.maximumMS,"missed":snapshot.missed,"trace_frames":snapshot.traceFrames,"trace_errors":snapshot.traceErrors,"trace_available":snapshot.traceAvailable,"trace_status":snapshot.traceStatus,"history_bins":snapshot.history.count,"attribution_sum_max_error_ns":rolling.accountingErrorNS,"rolling_attribution_coverage":snapshot.rolling.attributionCoverage,"processes":processDiagnostics,"timestamp":Date().timeIntervalSince1970,"ui":uiState]
         if let data = try? JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]) { try? data.write(to:diagnosticURL,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:diagnosticURL.path) }
     }
     private func configureHost(){
@@ -444,9 +457,29 @@ final class Telemetry {
         var size=0;sysctlbyname("hw.model",nil,&size,nil,0);if size>0 && size<256{var bytes=[CChar](repeating:0,count:size);if sysctlbyname("hw.model",&bytes,&size,nil,0)==0{host.model=String(cString:bytes)}}
         host.cores=Int(count);host.gpuCores=snapshot.topology.gpuCores;host.groups=snapshot.topology.groups.map{CoreGroupInfo(name:$0.name,ids:$0.cores.map(\.id))};snapshot.hostName=host.name
     }
+    private func updateTop30(){
+        let now=continuousPrevious
+        if snapshot.traceAvailable,now-lastTop30>=1 {
+            let window=rolling.ledger(seconds:30)
+            var totals:[OwnerKey:(String,UInt64)]=[:],unknown:UInt64=0
+            for core in window.rows {
+                for row in core {
+                    if row.kind=="unattributed" || (row.kind=="application" && row.id.task==0){unknown+=row.ns}
+                    if row.kind=="application" && row.pid>0 && row.id.task>0{let old=totals[row.id]?.1 ?? 0;totals[row.id]=(row.name,old+row.ns)}
+                }
+            }
+            var value=ProcessWindow();value.spanNS=window.span;value.coveredNS=window.covered;value.unattributedNS=unknown
+            value.rows=totals.sorted{$0.value.1==$1.value.1 ? $0.key.pid<$1.key.pid:$0.value.1>$1.value.1}.prefix(5).map{WidgetProcess(owner:OwnerInfo(identity:$0.key.identity,name:$0.value.0),cpuNS:$0.value.1,color:processColor($0.key,name:$0.value.0))}
+            top30=value;lastTop30=now;top30EndContinuous=now-Double(snapshot.time>=rolling.latestEnd ? snapshot.time-rolling.latestEnd:0)/1e9
+        }
+        if !snapshot.traceAvailable && now-top30EndContinuous>60{top30=nil;snapshot.topProcesses30=nil}
+        if var value=top30{value.ageSeconds=min(86400,max(0,now-top30EndContinuous));snapshot.topProcesses30=value}
+    }
     private func publishShared(){
         let now=continuousPrevious,counters=counterWindow.query(end:UInt64(now*1e9),seconds:5),ledger=rolling.ledger(seconds:5)
         var result=SharedSnapshot();result.host=host;result.host.traceCapability=snapshot.traceAvailable ? "schedulerEvents":"noSource";result.session=session;result.sequence=UInt64(snapshot.sequence);result.sampleContinuous=now;result.sampleUnix=Date().timeIntervalSince1970;result.spanNS=snapshot.traceAvailable ? ledger.span:counters.spanNS;result.traceCoveredNS=snapshot.traceAvailable ? ledger.covered:0;result.traceAvailable=snapshot.traceAvailable;result.attributionIncluded=snapshot.traceAvailable;result.traceEndContinuous=rolling.latestEnd>0 ? now-Double(snapshot.time>=rolling.latestEnd ? snapshot.time-rolling.latestEnd:0)/1e9:nil;result.selections=shareSelections
+        result.power=snapshot.power
+        result.topProcesses30=snapshot.topProcesses30
         var index:[OwnerKey:Int]=[:]
         func owner(_ key:OwnerKey,_ name:String)->Int{if let i=index[key]{return i};let i=result.owners.count;index[key]=i;result.owners.append(OwnerInfo(identity:key.identity,name:name));return i}
         var totals:[OwnerKey:(String,UInt64)]=[:]
@@ -471,7 +504,7 @@ final class Telemetry {
         result.gpu=SharedSnapshot.finite(snapshot.hardware.gpu_percent);result.gpuRolling=gpuWindow.average(end:sensorMidpoint,seconds:5)
         result.cpuTemperature=SharedSnapshot.finite(snapshot.hardware.cpu_temp,min:-30,max:150);result.gpuTemperature=SharedSnapshot.finite(snapshot.hardware.gpu_temp,min:-30,max:150);result.temperatureRolling=temperatureWindow.average(end:sensorMidpoint,seconds:5);result.sensorAge=snapshot.hardwareAge.isFinite ? min(86400,snapshot.hardwareAge):nil;result.sensorCoverage=snapshot.hardwareAge<1 ? 1:0;result.thermal=snapshot.thermal
         result.history=snapshot.history.map{HistoryReading(id:$0.id,cpu:$0.load(nil),gpu:$0.gpuAverage,temperature:$0.temp)}
-        if (try? result.validate(expectedHost:host.id)) != nil{onShared?(result)}else{sharedErrors+=1;if sharedErrors==1 || sharedErrors%240==0{os_log("Thermo: source snapshot validation failed; see shared_validation_errors in diagnostics",type:.error)}}
+        if (try? result.validate(expectedHost:host.id)) != nil{onWidgetSnapshot?(result);if shareEnabled && (shareFast || snapshot.sequence<=24 || now-lastSharedContinuous>=30){lastSharedContinuous=now;onShared?(result)}}else{sharedErrors+=1;if sharedErrors==1 || sharedErrors%240==0{os_log("Thermo: source snapshot validation failed; see shared_validation_errors in diagnostics",type:.error)}}
     }
 
 }

@@ -1,0 +1,221 @@
+{
+  "studio": {
+    "wall_seconds": 60.06218458399999,
+    "cpu_percent_one_core_total": 30.16873283165095,
+    "cpu_percent_whole_machine_estimate": 0.8380203564347486,
+    "physical_mib_total": 158.7373275756836,
+    "processes": {
+      "thermo-agent-83527": {
+        "pid": 83527,
+        "observed_seconds": 60.06218458399999,
+        "average_cpu_percent_one_core": 0.0,
+        "p50_cpu_percent_one_core": 0.0,
+        "p95_cpu_percent_one_core": 0.0,
+        "rss_start_bytes": 2359296,
+        "rss_end_bytes": 2359296,
+        "rss_max_bytes": 2359296
+      },
+      "thermo-agent-83540": {
+        "pid": 83540,
+        "observed_seconds": 60.06218458399999,
+        "average_cpu_percent_one_core": 0.016649411054995008,
+        "p50_cpu_percent_one_core": 0.0,
+        "p95_cpu_percent_one_core": 0.0,
+        "rss_start_bytes": 2342912,
+        "rss_end_bytes": 2342912,
+        "rss_max_bytes": 2342912
+      },
+      "Thermo-86078": {
+        "pid": 86078,
+        "observed_seconds": 60.06218458399999,
+        "average_cpu_percent_one_core": 9.623359589787114,
+        "p50_cpu_percent_one_core": 9.317252962175193,
+        "p95_cpu_percent_one_core": 11.862846713110082,
+        "rss_start_bytes": 96763904,
+        "rss_end_bytes": 102219776,
+        "rss_max_bytes": 105021440
+      },
+      "powermetrics-86100": {
+        "pid": 86100,
+        "observed_seconds": 60.06218458399999,
+        "average_cpu_percent_one_core": 6.077035035073177,
+        "p50_cpu_percent_one_core": 6.038912186283367,
+        "p95_cpu_percent_one_core": 8.064447711298449,
+        "rss_start_bytes": 6193152,
+        "rss_end_bytes": 6193152,
+        "rss_max_bytes": 6209536
+      },
+      "thermo-trace-86101": {
+        "pid": 86101,
+        "observed_seconds": 60.06218458399999,
+        "average_cpu_percent_one_core": 14.451688795735663,
+        "p50_cpu_percent_one_core": 14.03088965278599,
+        "p95_cpu_percent_one_core": 18.8416811910907,
+        "rss_start_bytes": 53723136,
+        "rss_end_bytes": 123502592,
+        "rss_max_bytes": 123502592
+      }
+    },
+    "physical_mib_processes": [
+      {
+        "name": "thermo-trace",
+        "pid": 86101,
+        "physical_mib": 112.59443664550781
+      },
+      {
+        "name": "Thermo",
+        "pid": 86078,
+        "physical_mib": 37.07929229736328
+      },
+      {
+        "name": "powermetrics",
+        "pid": 86100,
+        "physical_mib": 5.7659454345703125
+      },
+      {
+        "name": "thermo-agent",
+        "pid": 83540,
+        "physical_mib": 1.7347640991210938
+      },
+      {
+        "name": "thermo-agent",
+        "pid": 83527,
+        "physical_mib": 1.7347640991210938
+      }
+    ],
+    "cadence_p95_ms": 252.181083,
+    "trace_errors": 0,
+    "shared_validation_errors": 0,
+    "background_ui_state": {
+      "app_active": false,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": false,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 0,
+      "widgets": []
+    },
+    "power": {
+      "age_seconds": 0.9248792916623643,
+      "coalesced_readings": 0,
+      "connected": true,
+      "decode_failures": 0,
+      "missing_service": false,
+      "readings": 51,
+      "reconnects": 2
+    }
+  },
+  "mini": {
+    "wall_seconds": 60.084095958,
+    "cpu_percent_one_core_total": 20.870747574808675,
+    "cpu_percent_whole_machine_estimate": 1.4907676839149053,
+    "physical_mib_total": 111.29950714111328,
+    "processes": {
+      "thermo-agent-85194": {
+        "pid": 85194,
+        "observed_seconds": 60.084095958,
+        "average_cpu_percent_one_core": 0.016643339373850607,
+        "p50_cpu_percent_one_core": 0.0,
+        "p95_cpu_percent_one_core": 0.0,
+        "rss_start_bytes": 1720320,
+        "rss_end_bytes": 1540096,
+        "rss_max_bytes": 1720320
+      },
+      "thermo-agent-85207": {
+        "pid": 85207,
+        "observed_seconds": 60.084095958,
+        "average_cpu_percent_one_core": 0.0,
+        "p50_cpu_percent_one_core": 0.0,
+        "p95_cpu_percent_one_core": 0.0,
+        "rss_start_bytes": 1703936,
+        "rss_end_bytes": 1523712,
+        "rss_max_bytes": 1703936
+      },
+      "Thermo-86867": {
+        "pid": 86867,
+        "observed_seconds": 60.084095958,
+        "average_cpu_percent_one_core": 10.45201712677819,
+        "p50_cpu_percent_one_core": 10.925891391727724,
+        "p95_cpu_percent_one_core": 12.990799811646909,
+        "rss_start_bytes": 93650944,
+        "rss_end_bytes": 86818816,
+        "rss_max_bytes": 95469568
+      },
+      "powermetrics-86875": {
+        "pid": 86875,
+        "observed_seconds": 60.084095958,
+        "average_cpu_percent_one_core": 2.8959410510500074,
+        "p50_cpu_percent_one_core": 3.0070304030421684,
+        "p95_cpu_percent_one_core": 4.015101632380527,
+        "rss_start_bytes": 4931584,
+        "rss_end_bytes": 2277376,
+        "rss_max_bytes": 4931584
+      },
+      "thermo-trace-86876": {
+        "pid": 86876,
+        "observed_seconds": 60.084095958,
+        "average_cpu_percent_one_core": 7.50614605760663,
+        "p50_cpu_percent_one_core": 6.528640727313428,
+        "p95_cpu_percent_one_core": 13.86979097102548,
+        "rss_start_bytes": 77807616,
+        "rss_end_bytes": 60096512,
+        "rss_max_bytes": 80871424
+      }
+    },
+    "physical_mib_processes": [
+      {
+        "name": "thermo-trace",
+        "pid": 86876,
+        "physical_mib": 69.93807220458984
+      },
+      {
+        "name": "Thermo",
+        "pid": 86867,
+        "physical_mib": 35.03230285644531
+      },
+      {
+        "name": "powermetrics",
+        "pid": 86875,
+        "physical_mib": 4.078399658203125
+      },
+      {
+        "name": "thermo-agent",
+        "pid": 85207,
+        "physical_mib": 1.2191162109375
+      },
+      {
+        "name": "thermo-agent",
+        "pid": 85194,
+        "physical_mib": 1.2191162109375
+      }
+    ],
+    "cadence_p95_ms": 257.589917,
+    "trace_errors": 0,
+    "shared_validation_errors": 0,
+    "background_ui_state": {
+      "app_active": false,
+      "frozen": false,
+      "main_hides_on_deactivate": false,
+      "main_level": 0,
+      "main_pinned": false,
+      "main_visible": false,
+      "selected_pid": -1,
+      "sort": "rolling",
+      "widget_count": 0,
+      "widgets": []
+    },
+    "power": {
+      "age_seconds": 0.6965854583340843,
+      "coalesced_readings": 0,
+      "connected": true,
+      "decode_failures": 0,
+      "missing_service": false,
+      "readings": 231,
+      "reconnects": 2
+    }
+  },
+  "studio_widget_extension_physical_mib": 13.328926086425781
+}

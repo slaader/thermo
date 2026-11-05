@@ -107,6 +107,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var widgets:[WidgetKind:PanelController]=[:]
  var core:PanelController?
  var gpuDetail:PanelController?
+ var powerDetail:PanelController?
+ var pendingProcessRoute:(OwnerKey,String,Double)?
  var status:[NSStatusItem]=[]
  var icons:[StatusIcon]=[]
  var latest=Snapshot()
@@ -126,7 +128,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   share=ShareHub(config:config);share.onDemand={ [weak self] in self?.telemetry.setShareDemand($0) };share.onSelection={ [weak self] in self?.telemetry.setShareSelections($0) };share.history={ [weak self] core,done in self?.telemetry.coreHistory(core,completion:done) };share.onStatus={ [weak self] in self?.shareStatus=$0;self?.sharingStatusItem?.title=$0 };share.start()
   telemetry.setSharing(true)
   _ = widgetCache
-  telemetry.onShared={ [weak self] value in self?.share.publish(value);self?.widgetCache.accept(value) }
+  telemetry.onShared={ [weak self] value in self?.share.publish(value) }
+  telemetry.onWidgetSnapshot={ [weak self] value in self?.widgetCache.accept(value) }
   setupPeers()
   ageTimer=Timer.scheduledTimer(withTimeInterval:1,repeats:true){[weak self] _ in self?.refreshAge()}
   state.seconds=[1,5,10,30].contains(defaults.integer(forKey:"windowSeconds")) ? defaults.integer(forKey:"windowSeconds") : 10
@@ -143,7 +146,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   if !CommandLine.arguments.contains("--background"){showMain()}
   updateVisibility()
  }
- var panels:[PanelController] {Array(widgets.values)+(main.map{[$0]} ?? [])+(core.map{[$0]} ?? [])+(gpuDetail.map{[$0]} ?? [])}
+ var panels:[PanelController] {Array(widgets.values)+(main.map{[$0]} ?? [])+(core.map{[$0]} ?? [])+(gpuDetail.map{[$0]} ?? [])+(powerDetail.map{[$0]} ?? [])}
  func bind(_ panel:PanelController){
   panel.canvas.onCore={ [weak self] id in self?.showCore(id) }
   panel.onVisibility={ [weak self] in self?.updateVisibility() }
@@ -180,6 +183,17 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  @objc func openGPUDetail(){
   if gpuDetail==nil{let p=PanelController(identity:"gpu-detail",title:"Thermo · detail GPU",kind:.gpu,size:NSSize(width:600,height:350),state:state,widget:false);gpuDetail=p;bind(p);p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.gpuDetail===p else{return};self.gpuDetail?.window.delegate=nil;self.gpuDetail?.window.contentView=nil;self.gpuDetail=nil;self.updateVisibility()} };p.canvas.update(latest)}
   gpuDetail?.show(activate:true);updateVisibility()
+ }
+ func openPowerDetail(){
+  if powerDetail==nil{let p=PanelController(identity:"power-detail",title:L.language=="en" ? "Thermo · chip power":"Thermo · příkon čipu",kind:.power,size:NSSize(width:600,height:390),state:state,widget:false);powerDetail=p;bind(p);p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.powerDetail===p else{return};self.powerDetail?.window.delegate=nil;self.powerDetail?.window.contentView=nil;self.powerDetail=nil;self.updateVisibility()} };p.canvas.update(latest)}
+  powerDetail?.show(activate:true);updateVisibility()
+ }
+ func resolveProcessRoute(){
+  guard let (key,host,deadline)=pendingProcessRoute else{return}
+  guard host==selectedHost else{pendingProcessRoute=nil;return}
+  let found=latest.rolling.processes.contains{$0.key==key} || latest.topProcesses30?.rows.contains{$0.owner.identity==key.identity}==true
+  if found{pendingProcessRoute=nil;state.process=key;processChanged();updateControls()}
+  else if ContinuousTime.now>=deadline{pendingProcessRoute=nil;let a=NSAlert();a.messageText=L.language=="en" ? "This process is no longer in the current window.":"Proces ze snímku již není v aktuálním intervalu.";a.informativeText=L.language=="en" ? "The PID and creation time did not match current telemetry.":"PID a čas vzniku neodpovídají aktuálně dostupnému procesu.";a.addButton(withTitle:L.text("Hotovo"));if let w=main?.window{a.beginSheetModal(for:w)}}
  }
  func showCore(_ id:Int){
   if core==nil {
@@ -238,6 +252,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   status[1].button?.toolTip="CPU nyní \(pct(value.cpu)) · GPU \(pct(value.hardware.gpu_percent))"
   status[2].button?.toolTip=state.process.map{"PID \($0.pid) · rolling \(state.seconds) s"} ?? "Každý sloupec = jedno CPU jádro · nyní 250 ms"
   if selectedHost==config.hostID{latest=value;for panel in panels{panel.canvas.update(value)}}
+  resolveProcessRoute()
   if value.sequence%8==0 {telemetry.setDrawCPU(Double(thermo_thread_cpu_ns()-begin)/1e6+panels.filter{$0.window.occlusionState.contains(.visible)}.reduce(0){$0+$1.canvas.lastCPUms})}
   if value.sequence%8==0 {telemetry.setUIState(["main_pinned":state.pinned,"main_level":main?.window.level.rawValue ?? 0,"main_visible":main?.window.isVisible ?? false,"main_hides_on_deactivate":main?.window.hidesOnDeactivate ?? false,"app_active":NSApp.isActive,"widget_count":widgets.count,"widgets":widgets.map { ["kind":$0.key.rawValue,"level":$0.value.window.level.rawValue,"pinned":$0.value.pinned,"visible":$0.value.window.isVisible,"frame":NSStringFromRect($0.value.window.frame)] as [String:Any] },"sort":state.sort.rawValue,"frozen":state.freeze,"selected_pid":state.process?.pid ?? -1])}
   if CommandLine.arguments.contains("--smoke-test"),value.sequence>=80,!smokeDone{smokeDone=true;smokeTest()}

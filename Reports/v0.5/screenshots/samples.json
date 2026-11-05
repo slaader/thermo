@@ -1,0 +1,22 @@
+[
+  {
+    "cpu" : 9.0825934157191615,
+    "host" : "studio",
+    "id" : "FD4E8D33-F145-4F22-B390-29F0FBBDA878",
+    "power_coverage" : 4.8990262480219826,
+    "power_w" : 10.58533351131873,
+    "process_coverage_ns" : 30000000000,
+    "process_rows" : 5,
+    "temperature" : 43.8642854709625
+  },
+  {
+    "cpu" : 6.0338462616695434,
+    "host" : "mini",
+    "id" : "64BE5816-A035-42A4-9DD7-908721EFC9D4",
+    "power_coverage" : 4.9942564149987447,
+    "power_w" : 0.41687173203311118,
+    "process_coverage_ns" : 30000000000,
+    "process_rows" : 5,
+    "temperature" : 46.815809150412498
+  }
+]

@@ -1,0 +1,38 @@
+{
+  "Thermo-new-configurations.json": [
+    {
+      "family": "systemLarge",
+      "kind": "ThermoFleet",
+      "option": "default",
+      "sourceID": "default-local"
+    },
+    {
+      "family": "systemMedium",
+      "kind": "ThermoBigNumbers",
+      "option": "default",
+      "sourceID": "64BE5816-A035-42A4-9DD7-908721EFC9D4"
+    },
+    {
+      "family": "systemMedium",
+      "kind": "ThermoPower",
+      "option": "default",
+      "sourceID": "default-local"
+    }
+  ],
+  "Thermo-new-selection-FD4E8D33-F145-4F22-B390-29F0FBBDA878.json": {
+    "option": "none",
+    "renderedHostID": "FD4E8D33-F145-4F22-B390-29F0FBBDA878",
+    "renderedHostName": "studio",
+    "resolvedHostID": "FD4E8D33-F145-4F22-B390-29F0FBBDA878",
+    "sourceID": "none",
+    "timestamp": 1793916632.9042668
+  },
+  "Thermo-new-selection-64BE5816-A035-42A4-9DD7-908721EFC9D4.json": {
+    "option": "none",
+    "renderedHostID": "64BE5816-A035-42A4-9DD7-908721EFC9D4",
+    "renderedHostName": "mini",
+    "resolvedHostID": "64BE5816-A035-42A4-9DD7-908721EFC9D4",
+    "sourceID": "64BE5816-A035-42A4-9DD7-908721EFC9D4",
+    "timestamp": 1793916632.8620749
+  }
+}

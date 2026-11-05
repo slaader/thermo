@@ -1,9 +1,10 @@
-# Thermo 0.4.0 · build 58
+# Thermo 0.5.0 · build 70
 
 Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4× za sekundu**; přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače.
 
+- [Čtyři nové widgety, příkon a ověření 0.5.0](Reports/v0.5/verification.md)
 - [Oprava volby metriky, build 58](Reports/widget-metrics-build58/verification.md)
-- [Čtyři návrhy dalších widgetů](Docs/WIDGET-VARIANTS-DRAFT.md)
+- [Schválený návrh čtyř nových widgetů](Docs/WIDGET-VARIANTS-DRAFT.md)
 - [Ověření a známá omezení](Reports/v0.4/verification.md)
 - [Review Claude Opus 5.5](Reports/v0.4/opus-review2.md)
 - [Specifikace](Docs/SPEC.md)
@@ -22,19 +23,28 @@ Tabulku lze řadit podle procesu, živé nebo rolling hodnoty a PID. Hodnoty se 
 
 ## Nativní widgety
 
+Vedle původního Thermo přibyly samostatné typy:
+
+- **Všechny Macy** (M/L): teploty, CPU, trend a stáří každého hostitele; lze vybrat všechny nebo konkrétní Macy.
+- **Příkon v čase** (M/L): odhad CPU + GPU + ANE ve W, průměr 5 s a historie 5 minut po 10 s. Klik otevře živý detail. Je to příkon čipu, nikoli TDP ani příkon celého Macu ze zásuvky.
+- **Velká čísla** (S/M): jedna velká teplota nebo CPU; ve střední velikosti také dvojice. Hodnoty jsou průměry 5 s.
+- **Procesy za 30 s** (M/L): top 3/5 podle přesného známého CPU času v posledních 30 s **před snímkem**. Přepnutí mezi průměrem jader a CPU sekundami; klik přenáší PID i čas vzniku. Proces, který už skončil, se nezamění za jiný se stejným PID.
+
+První experimentální verze nových widgetů používala výběr Macu přes AppEntity; macOS jej zde neukládal správně. Nové pole Mac ukládá přímo stabilní ID, stejně jako opravený původní widget. Starou volbu je nutné jednou znovu potvrdit.
+
 Pravý klik na plochu → **Upravit widgety → Thermo**. Velikosti S/M/L; každý widget má vlastní Mac a metriku. Výběr Macu potvrď Done. Oprava přepínání studio/mini byla ověřena uživatelem i diagnostikou skutečného timeline malého widgetu.
 
 WidgetKit aktualizuje **snímky**, četnost řídí macOS. Živá aplikace a menu měří 4 Hz; widget tuto četnost neslibuje. Ukazuje stáří a po 40 minutách označí stará data. Kliknutím otevře vybraný Mac v Thermo. Widget neprovádí síťové ani privilegované operace a čte jen vyhrazenou cache. Starý ThermoWidgetProbe je vyřazený.
 
 ## Sběrač, síť a soukromí
 
-Základní čítače a čidla běží bez root. Přesný CPU rozpad poskytuje malý systémový LaunchDaemon pro autorizované UID, který spouští pouze rootem vlastněný a SHA-256 ověřený thermo-trace s pevnými argumenty. Lokální UNIX socket povoluje jen dané UID, není rozhraním ke spouštění příkazů. Globální zámek dovoluje jednu relaci Thermo ktrace; cizí ktrace se neresetuje. Pomocný proces skončí po odpojení aplikace, daemon čeká bez aktivního sběru.
+Základní čítače a čidla běží bez root. Přesný CPU rozpad poskytuje malý systémový LaunchDaemon pro autorizované UID, který spouští pouze rootem vlastněný a SHA-256 ověřený thermo-trace s pevnými argumenty. Lokální UNIX socket povoluje jen dané UID, není rozhraním ke spouštění příkazů. Globální zámek dovoluje jednu relaci Thermo ktrace; cizí ktrace se neresetuje. Pomocný proces skončí po odpojení aplikace, daemon čeká bez aktivního sběru. Příkon má vlastní per-UID daemon `cz.sgdovin.Thermo.power.501` a socket `501-power.sock`; spouští pouze systémový `/usr/bin/powermetrics` s pevnými samplery CPU/GPU/ANE a intervalem 1 s. Má samostatný globální zámek a heartbeat; při pádu aplikace po 5 s bez heartbeat ukončí vlastní podproces (3 s na SIGTERM, potom SIGKILL; s tolerancí řídicí smyčky). Instalátor ověřuje obě služby a při chybě obnoví předchozí instalaci.
 
 Instalace nemění sudoers, SIP, TCC, SSH ani nastavení ventilátorů. Nemusí ukládat heslo ani přidávat NOPASSWD. Heslo se předává v paměti přes jednorázový askpass a šifrované SSH; běžné paměťové kopie nelze garantovaně vynulovat. Po nastavení se používá samostatný odvolatelný přístupový token.
 
 Síťová služba používá TLS 1.3, pin certifikátu a klientský token na portu 49286. Přijímá jen místní/soukromé adresy a autentizované klienty. Aktivní panel dostává 4 Hz; pro vzdálené widgety stačí snímek po 30 s. Párování a soukromé klíče zůstávají v soukromém adresáři uživatele, bez uživatelského export/import dialogu.
 
-Experimentální soukromé ktrace ABI je ověřené a omezené na **Darwin 27.2.0 a 25.6.0**. Jiné systémy mají čítače bez neověřeného rozpadu. Lokální build má podpis ad hoc, bez Developer ID/notarizace; WidgetKit má pouze čtecí výjimku pro vlastní vyhrazenou cache. Teplota a CPU čas vysvětlují souvislosti, neměří přímo watty ani procento produkovaného tepla.
+Experimentální soukromé ktrace ABI je ověřené a omezené na **Darwin 27.2.0 a 25.6.0**. Jiné systémy mají čítače bez neověřeného rozpadu. Lokální build má podpis ad hoc, bez Developer ID/notarizace; WidgetKit má pouze čtecí výjimku pro vlastní vyhrazenou cache. Teplota a CPU čas vysvětlují souvislosti, samy neudávají procento produkovaného tepla. Samostatný zdroj příkonu poskytuje odhad wattů CPU/GPU/ANE.
 
 Aplikace se spouští při přihlášení přes uživatelský LaunchAgent. Rolling zásobník má nejvýše 120 rámců a historie omezené počty vlastníků. Diagnostika 0600 se zapisuje po 30 s. Historie a snímky nejsou dlouhodobým archivem. Dlouhodobý 24hodinový běh a skutečný systémový spánek nebyly součástí tohoto ověření.
 

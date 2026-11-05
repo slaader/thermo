@@ -47,5 +47,5 @@ extension AppDelegate {
   let finish={ [weak self] in guard let self else{return};do{config=try share.removePeer(peer.hostID);let old=remotePeers.removeValue(forKey:peer.hostID);old?.onSnapshot=nil;old?.onState=nil;old?.onHistory=nil;old?.stop();remoteViews.removeValue(forKey:peer.hostID);remoteSnapshots.removeValue(forKey:peer.hostID);remoteStates.removeValue(forKey:peer.hostID);remoteAt.removeValue(forKey:peer.hostID);widgetCache.setPeers(config.peers);selectHost(config.hostID);refreshHosts()}catch{showError(L.text("Hostitele nelze odebrat"))}}
   if let peerClient=remotePeers[peer.hostID]{peerClient.revoke{_ in finish()}}else{finish()}
  }
- @objc func changeLanguage(_ sender:NSPopUpButton){L.set(sender.indexOfSelectedItem==1 ? "en":"cs");WidgetCenter.shared.reloadTimelines(ofKind:"ThermoMonitor");main?.window.delegate=nil;main?.window.orderOut(nil);main?.window.contentView=nil;main=nil;buildMenu();showMain()}
+ @objc func changeLanguage(_ sender:NSPopUpButton){L.set(sender.indexOfSelectedItem==1 ? "en":"cs");WidgetCache.reload();main?.window.delegate=nil;main?.window.orderOut(nil);main?.window.contentView=nil;main=nil;buildMenu();showMain()}
 }

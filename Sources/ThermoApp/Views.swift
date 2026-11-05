@@ -80,7 +80,7 @@ final class ViewState {
 }
 
 final class MonitorCanvas:NSView {
- enum Kind {case dashboard,cpu,gpu,temperature,processes,core}
+ enum Kind {case dashboard,cpu,gpu,temperature,processes,core,power}
  override var isFlipped:Bool {true}
  let kind:Kind
  let state:ViewState
@@ -353,6 +353,18 @@ final class MonitorCanvas:NSView {
    metrics(NSRect(x:0,y:30,width:bounds.width,height:130),type:.temperature)
    sensorHistory(NSRect(x:16,y:170,width:bounds.width-32,height:45),temperature:true)
    label("Teplota 40–100 °C · 10 s / sloupec",16,220,10,t.muted)
+  case .power:
+   box(bounds.insetBy(dx:1,dy:1),t.card);label(L.language=="en" ? "Chip power · estimate":"Příkon čipu · odhad",20,46,18,t.ink,.semibold)
+   if let p=snapshot.power{
+    label(p.values.map{String(format:"%.1f W",$0.total)} ?? "—",20,87,44,t.ink,.semibold)
+    if let v=p.values{label(String(format:"CPU %.1f W     GPU %.1f W     ANE %.1f W",v.cpu,v.gpu,v.ane),20,148,14,t.muted)}
+    let graph=NSRect(x:50,y:207,width:bounds.width-70,height:100),limit=max(10,ceil((p.history.compactMap{$0.values?.total}.max() ?? 10)/10)*10),step=graph.width/30
+    for (index,b) in p.history.suffix(30).enumerated(){guard let v=b.values else{continue};var y=graph.maxY;for (w,c) in [(v.cpu,accent),(v.gpu,gpuColor),(v.ane,processPalette[0])]{let h=graph.height*CGFloat(w/limit);y-=h;box(NSRect(x:graph.minX+CGFloat(index)*step,y:y,width:max(1,step-2),height:h),c,0)}}
+    label(String(format:"%.0f W",limit),10,201,10,t.muted,width:45);label("0",28,294,10,t.muted,width:20);label("−5 min",50,313,10,t.muted);label(L.language=="en" ? "now":"teď",bounds.width-50,313,10,t.muted,width:40)
+    let age=(p.ageSeconds ?? .infinity)+(snapshot.remoteAge ?? 0)
+    label(L.language=="en" ? "CPU + GPU + ANE · 5 s average · 10 s per bar":"CPU + GPU + ANE · průměr 5 s · 10 s / sloupec",20,345,11,t.muted,width:bounds.width-40)
+    label(age.isFinite ? String(format:L.language=="en" ? "Source age %.1f s · %.1f / 5 s coverage":"Stáří zdroje %.1f s · pokrytí %.1f / 5 s",age,p.coveredSeconds) : (L.language=="en" ? "Waiting for the power source":"Čekání na zdroj příkonu"),20,365,10,t.muted,width:bounds.width-40)
+   }else{label(L.language=="en" ? "Power data unavailable on this host.":"Hostitel zatím neposkytuje data příkonu.",20,110,14,t.muted,width:bounds.width-40)}
   case .processes:table(NSRect(x:0,y:30,width:bounds.width,height:bounds.height-30),compact:true)
   case .core:detail(NSRect(x:0,y:30,width:bounds.width,height:bounds.height-30))
   }

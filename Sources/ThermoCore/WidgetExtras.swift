@@ -1,0 +1,105 @@
+import Foundation
+import CoreFoundation
+
+public struct PowerValues:Codable,Sendable,Equatable {
+ public var cpu:Double,gpu:Double,ane:Double
+ public var total:Double{cpu+gpu+ane}
+ public init(cpu:Double,gpu:Double,ane:Double){self.cpu=cpu;self.gpu=gpu;self.ane=ane}
+ public func validate()throws{guard [cpu,gpu,ane,total].allSatisfy({$0.isFinite && (0...2000).contains($0)}) else{throw WireError.invalid}}
+}
+public struct PowerBin:Codable,Sendable {
+ public var id:UInt64
+ public var values:PowerValues?
+ public var coveredSeconds:Double
+ public init(id:UInt64,values:PowerValues?,coveredSeconds:Double){self.id=id;self.values=values;self.coveredSeconds=coveredSeconds}
+}
+public struct PowerSnapshot:Codable,Sendable {
+ public var source="powermetrics",estimated=true
+ public var values:PowerValues?
+ public var ageSeconds:Double?
+ public var coveredSeconds=0.0
+ public var history:[PowerBin]=[]
+ public init(){}
+ public func validate()throws {
+  guard source=="powermetrics",estimated,ageSeconds.map({$0.isFinite && (0...86400).contains($0)}) ?? true,coveredSeconds.isFinite,(0...5.001).contains(coveredSeconds),history.count<=30,Set(history.map(\.id)).count==history.count else{throw WireError.invalid}
+  try values?.validate()
+  for bin in history{guard bin.coveredSeconds.isFinite,(0...10.001).contains(bin.coveredSeconds) else{throw WireError.invalid};try bin.values?.validate()}
+ }
+}
+public struct PowerReading:Sendable {
+ public var values:PowerValues,interval:Double
+ public init(plist:Data)throws {
+  guard plist.count<=262144,let d=try PropertyListSerialization.propertyList(from:plist,format:nil) as? [String:Any],let p=d["processor"] as? [String:Any] else{throw WireError.invalid}
+  func number(_ x:Any?)->Double?{guard let n=x as? NSNumber,CFGetTypeID(n) != CFBooleanGetTypeID(),n.doubleValue.isFinite else{return nil};return n.doubleValue}
+  guard let ns=number(d["elapsed_ns"]),(500_000_000...3_000_000_000).contains(ns),let cpu=number(p["cpu_power"]),let gpu=number(p["gpu_power"]),let ane=number(p["ane_power"]),let combined=number(p["combined_power"]) else{throw WireError.invalid}
+  values=PowerValues(cpu:cpu/1000,gpu:gpu/1000,ane:ane/1000);interval=ns/1e9;try values.validate();guard abs(values.total-combined/1000)<=max(0.02,values.total*0.01) else{throw WireError.invalid}
+ }
+}
+public struct PowerStreamDecoder {
+ private var buffer=Data()
+ public init(){}
+ public mutating func append(_ data:Data)throws->[PowerReading]{
+  guard data.count<=65536,buffer.count+data.count<=327680 else{throw WireError.oversized};buffer.append(data);var result:[PowerReading]=[]
+  while let end=buffer.firstIndex(of:0){let packet=Data(buffer[..<end]);buffer.removeSubrange(...end);if packet.contains(where:{![9,10,13,32].contains($0)}){result.append(try PowerReading(plist:packet))}}
+  guard buffer.count<=262144 else{throw WireError.oversized};return result
+ }
+}
+public struct PowerAccumulator {
+ private struct Sample {var start:Double,end:Double,v:PowerValues}
+ private struct Bin {var sums=PowerValues(cpu:0,gpu:0,ane:0),covered=0.0}
+ private var recent:[Sample]=[],bins:[UInt64:Bin]=[:]
+ private var lastEnd:Double?
+ public init(){}
+ public mutating func ingest(_ reading:PowerReading,end:Double){
+  guard end.isFinite,end>=reading.interval,reading.interval>0,reading.interval<=3,(try? reading.values.validate()) != nil else{return}
+  if let lastEnd,end<=lastEnd{return}
+  let start=max(end-reading.interval,lastEnd ?? (end-reading.interval));guard start<end else{return};lastEnd=end
+  recent.append(Sample(start:start,end:end,v:reading.values));recent.removeAll{$0.end<end-6};if recent.count>16{recent.removeFirst(recent.count-16)}
+  var t=start
+  while t<end{let id=UInt64(t/10),finish=min(end,Double(id+1)*10),dt=finish-t;var b=bins[id] ?? Bin();b.sums.cpu+=reading.values.cpu*dt;b.sums.gpu+=reading.values.gpu*dt;b.sums.ane+=reading.values.ane*dt;b.covered+=dt;bins[id]=b;t=finish}
+  let newest=UInt64(end/10),oldest=newest>29 ? newest-29:0;for id in Array(bins.keys) where id<oldest{bins.removeValue(forKey:id)}
+ }
+ public func snapshot(now:Double)->PowerSnapshot {
+  var result=PowerSnapshot();guard let end=lastEnd,now.isFinite else{return result};result.ageSeconds=min(86400,max(0,now-end))
+  var sums=PowerValues(cpu:0,gpu:0,ane:0),covered=0.0
+  for s in recent{let dt=max(0,min(end,s.end)-max(end-5,s.start));covered+=dt;sums.cpu+=s.v.cpu*dt;sums.gpu+=s.v.gpu*dt;sums.ane+=s.v.ane*dt}
+  result.coveredSeconds=min(5,covered)
+  if covered>=4.5,result.ageSeconds!<=3{result.values=PowerValues(cpu:sums.cpu/covered,gpu:sums.gpu/covered,ane:sums.ane/covered)}
+  let last=UInt64(max(end,now)/10),first=last>29 ? last-29:0
+  result.history=(first...last).map{id in guard let b=bins[id],b.covered>0 else{return PowerBin(id:id,values:nil,coveredSeconds:0)};return PowerBin(id:id,values:PowerValues(cpu:b.sums.cpu/b.covered,gpu:b.sums.gpu/b.covered,ane:b.sums.ane/b.covered),coveredSeconds:min(10,b.covered))}
+  return result
+ }
+}
+public struct WidgetProcess:Codable,Sendable {
+ public var owner:OwnerInfo
+ public var cpuNS:UInt64
+ public var color:Int
+ public init(owner:OwnerInfo,cpuNS:UInt64,color:Int){self.owner=owner;self.cpuNS=cpuNS;self.color=color}
+}
+public struct ProcessWindow:Codable,Sendable {
+ public var windowSeconds=30
+ public var spanNS:UInt64=0,coveredNS:UInt64=0,unattributedNS:UInt64=0
+ public var ageSeconds=0.0
+ public var rows:[WidgetProcess]=[]
+ public init(){}
+ public var knownMinimum:Bool{coveredNS<30_000_000_000 || unattributedNS>0}
+ public func validate(cores:Int)throws {
+  guard (1...64).contains(cores),windowSeconds==30,spanNS<=30_000_000_000,coveredNS<=spanNS,ageSeconds.isFinite,(0...86400).contains(ageSeconds),rows.count<=5,Set(rows.map{ $0.owner.identity }).count==rows.count else{throw WireError.invalid}
+  var total:UInt64=0;let maximum=UInt64(cores)*coveredNS;guard unattributedNS<=UInt64(cores)*spanNS else{throw WireError.invalid}
+  for r in rows{guard r.owner.identity.kind=="application",r.owner.identity.birth>0,(1...Int(Int32.max)).contains(r.owner.identity.pid),r.owner.name.utf8.count<=256,!r.owner.name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains),(0..<8).contains(r.color),r.cpuNS<=maximum,total<=maximum-r.cpuNS else{throw WireError.invalid};total+=r.cpuNS}
+  guard total<=UInt64(cores)*spanNS-unattributedNS else{throw WireError.invalid}
+ }
+}
+public struct ThermoRoute:Sendable {
+ public var hostID:String,view:String,pid:Int?,birth:UInt64?
+ public init?(url:URL){
+  guard url.scheme=="thermo",url.host=="host",url.fragment==nil,url.user==nil,url.password==nil,url.port==nil,url.pathComponents.count==2,let id=UUID(uuidString:url.lastPathComponent)?.uuidString,let c=URLComponents(url:url,resolvingAgainstBaseURL:false) else{return nil}
+  let q=c.queryItems ?? [];guard Set(q.map(\.name)).count==q.count,q.allSatisfy({["view","pid","birth"].contains($0.name)}) else{return nil}
+  let values=Dictionary(uniqueKeysWithValues:q.map{($0.name,$0.value ?? "")});let v=values["view"] ?? "overview"
+  guard ["overview","cpu","temperature","power","process"].contains(v) else{return nil};hostID=id;view=v
+  if v=="process"{guard let p=values["pid"].flatMap(Int.init),(1...Int(Int32.max)).contains(p),let b=values["birth"].flatMap(UInt64.init),b>0 else{return nil};pid=p;birth=b}else{guard values["pid"]==nil,values["birth"]==nil else{return nil}}
+ }
+ public static func url(host:String,view:String="overview",owner:OwnerIdentity?=nil)->URL?{
+  var c=URLComponents();c.scheme="thermo";c.host="host";c.path="/"+host;c.queryItems=[URLQueryItem(name:"view",value:view)];if let owner{c.queryItems! += [URLQueryItem(name:"pid",value:String(owner.pid)),URLQueryItem(name:"birth",value:String(owner.birth))]};return c.url.flatMap{ThermoRoute(url:$0)==nil ? nil:$0}
+ }
+}

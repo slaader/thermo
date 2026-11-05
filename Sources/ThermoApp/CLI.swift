@@ -12,7 +12,7 @@ enum ThermoCLI {
   if mutating{try? PrivateFiles.prepare();mutationLock=open(PrivateFiles.root.appendingPathComponent("instance.lock").path,O_CREAT|O_RDWR,0o600);guard mutationLock>=0,flock(mutationLock,LOCK_EX|LOCK_NB)==0 else{fputs("Thermo: před změnou párování přes CLI ukončete běžící aplikaci.\n",stderr);exit(2)}}
   defer{if mutationLock>=0{close(mutationLock)}}
   do{
-   if args.contains("--reload-widgets"){WidgetCenter.shared.reloadTimelines(ofKind:"ThermoMonitor");RunLoop.current.run(until:Date().addingTimeInterval(1));return true}
+   if args.contains("--reload-widgets"){WidgetCache.reload();RunLoop.current.run(until:Date().addingTimeInterval(1));return true}
    if args.contains("--askpass-self-test"){
     var template=Array("/tmp/thermo-askpass-test-XXXXXXXX".utf8CString);guard let path=mkdtemp(&template) else{throw SetupError.install};let directory=URL(fileURLWithPath:String(cString:path));defer{try? FileManager.default.removeItem(at:directory)}
     let secret=Data("test-only-credential".utf8),broker=try AskpassBroker(directory:directory,password:secret);defer{broker.stop()}

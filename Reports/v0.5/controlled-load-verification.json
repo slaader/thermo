@@ -1,0 +1,24 @@
+{
+  "studio": {
+    "worker_pid": 85457,
+    "rusage_average_cores": 0.7694409092643039,
+    "top30_average_cores": 0.7640989715,
+    "top30_cpu_seconds": 22.922969145,
+    "coverage_seconds": 30.0,
+    "cores_observed_last5s": 23,
+    "per_core_matches_process_rolling": true,
+    "cpu_power_w": 24.42272273592566,
+    "gpu_power_w": 0.2982624842806791
+  },
+  "mini": {
+    "worker_pid": 86924,
+    "rusage_average_cores": 0.7290212937789337,
+    "top30_average_cores": 0.7255807287,
+    "top30_cpu_seconds": 21.767421861,
+    "coverage_seconds": 30.0,
+    "cores_observed_last5s": 7,
+    "per_core_matches_process_rolling": true,
+    "cpu_power_w": 3.4859131718108674,
+    "gpu_power_w": 0.5605022307029706
+  }
+}
