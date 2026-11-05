@@ -1,13 +1,14 @@
 {
   "studio": {
-    "wall_seconds": 60.06218458399999,
-    "cpu_percent_one_core_total": 30.16873283165095,
-    "cpu_percent_whole_machine_estimate": 0.8380203564347486,
-    "physical_mib_total": 158.7373275756836,
+    "build": 72,
+    "wall_seconds": 60.055094209,
+    "cpu_percent_one_core_total": 34.98454257166313,
+    "cpu_percent_whole_machine_estimate": 0.9717928492128647,
+    "physical_mib_total": 147.5186004638672,
     "processes": {
       "thermo-agent-83527": {
         "pid": 83527,
-        "observed_seconds": 60.06218458399999,
+        "observed_seconds": 60.055094209,
         "average_cpu_percent_one_core": 0.0,
         "p50_cpu_percent_one_core": 0.0,
         "p95_cpu_percent_one_core": 0.0,
@@ -17,60 +18,60 @@
       },
       "thermo-agent-83540": {
         "pid": 83540,
-        "observed_seconds": 60.06218458399999,
-        "average_cpu_percent_one_core": 0.016649411054995008,
+        "observed_seconds": 60.055094209,
+        "average_cpu_percent_one_core": 0.01665137675947794,
         "p50_cpu_percent_one_core": 0.0,
         "p95_cpu_percent_one_core": 0.0,
         "rss_start_bytes": 2342912,
         "rss_end_bytes": 2342912,
         "rss_max_bytes": 2342912
       },
-      "Thermo-86078": {
-        "pid": 86078,
-        "observed_seconds": 60.06218458399999,
-        "average_cpu_percent_one_core": 9.623359589787114,
-        "p50_cpu_percent_one_core": 9.317252962175193,
-        "p95_cpu_percent_one_core": 11.862846713110082,
-        "rss_start_bytes": 96763904,
-        "rss_end_bytes": 102219776,
-        "rss_max_bytes": 105021440
+      "Thermo-89567": {
+        "pid": 89567,
+        "observed_seconds": 60.055094209,
+        "average_cpu_percent_one_core": 10.856697647179606,
+        "p50_cpu_percent_one_core": 10.936720026687961,
+        "p95_cpu_percent_one_core": 13.11965508531735,
+        "rss_start_bytes": 87130112,
+        "rss_end_bytes": 107692032,
+        "rss_max_bytes": 107692032
       },
-      "powermetrics-86100": {
-        "pid": 86100,
-        "observed_seconds": 60.06218458399999,
-        "average_cpu_percent_one_core": 6.077035035073177,
-        "p50_cpu_percent_one_core": 6.038912186283367,
-        "p95_cpu_percent_one_core": 8.064447711298449,
-        "rss_start_bytes": 6193152,
-        "rss_end_bytes": 6193152,
-        "rss_max_bytes": 6209536
+      "powermetrics-89570": {
+        "pid": 89570,
+        "observed_seconds": 60.055094209,
+        "average_cpu_percent_one_core": 6.360825922120568,
+        "p50_cpu_percent_one_core": 6.982052009893723,
+        "p95_cpu_percent_one_core": 8.106199317255362,
+        "rss_start_bytes": 5095424,
+        "rss_end_bytes": 5636096,
+        "rss_max_bytes": 5636096
       },
-      "thermo-trace-86101": {
-        "pid": 86101,
-        "observed_seconds": 60.06218458399999,
-        "average_cpu_percent_one_core": 14.451688795735663,
-        "p50_cpu_percent_one_core": 14.03088965278599,
-        "p95_cpu_percent_one_core": 18.8416811910907,
-        "rss_start_bytes": 53723136,
-        "rss_end_bytes": 123502592,
-        "rss_max_bytes": 123502592
+      "thermo-trace-89571": {
+        "pid": 89571,
+        "observed_seconds": 60.055094209,
+        "average_cpu_percent_one_core": 17.75036762560347,
+        "p50_cpu_percent_one_core": 17.808835452242576,
+        "p95_cpu_percent_one_core": 23.028448769899164,
+        "rss_start_bytes": 34521088,
+        "rss_end_bytes": 80248832,
+        "rss_max_bytes": 80248832
       }
     },
     "physical_mib_processes": [
       {
         "name": "thermo-trace",
-        "pid": 86101,
-        "physical_mib": 112.59443664550781
+        "pid": 89571,
+        "physical_mib": 99.20381164550781
       },
       {
         "name": "Thermo",
-        "pid": 86078,
-        "physical_mib": 37.07929229736328
+        "pid": 89567,
+        "physical_mib": 39.78246307373047
       },
       {
         "name": "powermetrics",
-        "pid": 86100,
-        "physical_mib": 5.7659454345703125
+        "pid": 89570,
+        "physical_mib": 5.250297546386719
       },
       {
         "name": "thermo-agent",
@@ -83,7 +84,7 @@
         "physical_mib": 1.7347640991210938
       }
     ],
-    "cadence_p95_ms": 252.181083,
+    "cadence_p95_ms": 251.921416,
     "trace_errors": 0,
     "shared_validation_errors": 0,
     "background_ui_state": {
@@ -99,87 +100,88 @@
       "widgets": []
     },
     "power": {
-      "age_seconds": 0.9248792916623643,
+      "age_seconds": 0.2763884166633943,
       "coalesced_readings": 0,
       "connected": true,
       "decode_failures": 0,
       "missing_service": false,
-      "readings": 51,
+      "readings": 52,
       "reconnects": 2
     }
   },
   "mini": {
-    "wall_seconds": 60.084095958,
-    "cpu_percent_one_core_total": 20.870747574808675,
-    "cpu_percent_whole_machine_estimate": 1.4907676839149053,
-    "physical_mib_total": 111.29950714111328,
+    "build": 72,
+    "wall_seconds": 60.085229,
+    "cpu_percent_one_core_total": 20.1380608868113,
+    "cpu_percent_whole_machine_estimate": 1.4384329204865214,
+    "physical_mib_total": 97.83080291748047,
     "processes": {
       "thermo-agent-85194": {
         "pid": 85194,
-        "observed_seconds": 60.084095958,
-        "average_cpu_percent_one_core": 0.016643339373850607,
+        "observed_seconds": 60.085229,
+        "average_cpu_percent_one_core": 0.0166430255262903,
         "p50_cpu_percent_one_core": 0.0,
         "p95_cpu_percent_one_core": 0.0,
-        "rss_start_bytes": 1720320,
-        "rss_end_bytes": 1540096,
-        "rss_max_bytes": 1720320
+        "rss_start_bytes": 1736704,
+        "rss_end_bytes": 1736704,
+        "rss_max_bytes": 1736704
       },
       "thermo-agent-85207": {
         "pid": 85207,
-        "observed_seconds": 60.084095958,
+        "observed_seconds": 60.085229,
         "average_cpu_percent_one_core": 0.0,
         "p50_cpu_percent_one_core": 0.0,
         "p95_cpu_percent_one_core": 0.0,
-        "rss_start_bytes": 1703936,
-        "rss_end_bytes": 1523712,
-        "rss_max_bytes": 1703936
+        "rss_start_bytes": 1720320,
+        "rss_end_bytes": 1720320,
+        "rss_max_bytes": 1720320
       },
-      "Thermo-86867": {
-        "pid": 86867,
-        "observed_seconds": 60.084095958,
-        "average_cpu_percent_one_core": 10.45201712677819,
-        "p50_cpu_percent_one_core": 10.925891391727724,
-        "p95_cpu_percent_one_core": 12.990799811646909,
-        "rss_start_bytes": 93650944,
-        "rss_end_bytes": 86818816,
-        "rss_max_bytes": 95469568
+      "Thermo-91494": {
+        "pid": 91494,
+        "observed_seconds": 60.085229,
+        "average_cpu_percent_one_core": 9.736169932879843,
+        "p50_cpu_percent_one_core": 10.021222999429384,
+        "p95_cpu_percent_one_core": 12.042553373921239,
+        "rss_start_bytes": 79282176,
+        "rss_end_bytes": 89292800,
+        "rss_max_bytes": 89292800
       },
-      "powermetrics-86875": {
-        "pid": 86875,
-        "observed_seconds": 60.084095958,
-        "average_cpu_percent_one_core": 2.8959410510500074,
-        "p50_cpu_percent_one_core": 3.0070304030421684,
-        "p95_cpu_percent_one_core": 4.015101632380527,
-        "rss_start_bytes": 4931584,
-        "rss_end_bytes": 2277376,
-        "rss_max_bytes": 4931584
+      "powermetrics-91497": {
+        "pid": 91497,
+        "observed_seconds": 60.085229,
+        "average_cpu_percent_one_core": 2.812671313943066,
+        "p50_cpu_percent_one_core": 3.010452933148115,
+        "p95_cpu_percent_one_core": 4.036866685000772,
+        "rss_start_bytes": 4423680,
+        "rss_end_bytes": 4767744,
+        "rss_max_bytes": 4767744
       },
-      "thermo-trace-86876": {
-        "pid": 86876,
-        "observed_seconds": 60.084095958,
-        "average_cpu_percent_one_core": 7.50614605760663,
-        "p50_cpu_percent_one_core": 6.528640727313428,
-        "p95_cpu_percent_one_core": 13.86979097102548,
-        "rss_start_bytes": 77807616,
-        "rss_end_bytes": 60096512,
-        "rss_max_bytes": 80871424
+      "thermo-trace-91498": {
+        "pid": 91498,
+        "observed_seconds": 60.085229,
+        "average_cpu_percent_one_core": 7.5725766144621,
+        "p50_cpu_percent_one_core": 6.514910451471138,
+        "p95_cpu_percent_one_core": 14.10757613679472,
+        "rss_start_bytes": 21528576,
+        "rss_end_bytes": 70598656,
+        "rss_max_bytes": 70598656
       }
     },
     "physical_mib_processes": [
       {
         "name": "thermo-trace",
-        "pid": 86876,
-        "physical_mib": 69.93807220458984
+        "pid": 91498,
+        "physical_mib": 64.40682220458984
       },
       {
         "name": "Thermo",
-        "pid": 86867,
-        "physical_mib": 35.03230285644531
+        "pid": 91494,
+        "physical_mib": 26.8135986328125
       },
       {
         "name": "powermetrics",
-        "pid": 86875,
-        "physical_mib": 4.078399658203125
+        "pid": 91497,
+        "physical_mib": 4.359649658203125
       },
       {
         "name": "thermo-agent",
@@ -192,7 +194,7 @@
         "physical_mib": 1.2191162109375
       }
     ],
-    "cadence_p95_ms": 257.589917,
+    "cadence_p95_ms": 256.883833,
     "trace_errors": 0,
     "shared_validation_errors": 0,
     "background_ui_state": {
@@ -208,14 +210,14 @@
       "widgets": []
     },
     "power": {
-      "age_seconds": 0.6965854583340843,
+      "age_seconds": 0.565306166665323,
       "coalesced_readings": 0,
       "connected": true,
       "decode_failures": 0,
       "missing_service": false,
-      "readings": 231,
+      "readings": 49,
       "reconnects": 2
     }
   },
-  "studio_widget_extension_physical_mib": 13.328926086425781
+  "studio_widget_extension_physical_mib_build70": 13.328926086425781
 }

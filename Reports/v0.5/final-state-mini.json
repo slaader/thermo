@@ -1,0 +1,19 @@
+{
+  "sequence": 2169,
+  "trace_available": true,
+  "trace_frames": 2163,
+  "trace_errors": 0,
+  "shared_validation_errors": 0,
+  "cadence_p95_ms": 257.36725,
+  "attribution_sum_max_error_ns": 0,
+  "last_trace_failure": {},
+  "power": {
+    "age_seconds": 0.9300367499999993,
+    "coalesced_readings": 0,
+    "connected": true,
+    "decode_failures": 0,
+    "missing_service": false,
+    "readings": 461,
+    "reconnects": 2
+  }
+}

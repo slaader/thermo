@@ -46,6 +46,13 @@ import Foundation
         }
         policy.beginSession();for _ in 0..<240 { policy.acceptedFrame() }
         precondition(policy.afterExit(failed:true)==1 && policy.afterExit(failed:false)==0.2)
+        var percent=HistoryBin(id:0)
+        for ns in [247984767,259885729,258261302]{let weight=Double(ns)/1e9;percent.gpu+=100*weight;percent.gpuWeight+=weight}
+        precondition(percent.gpu/percent.gpuWeight>100)
+        percent.cpu=[percent.gpu];percent.cpuWeight=[percent.gpuWeight]
+        precondition(percent.gpuAverage==100 && percent.load(nil)==100 && percent.load(0)==100)
+        precondition(boundedPercentMean(100.1)==nil && boundedPercentMean(Double.nan)==nil)
+        print("PASS: bounded percent roundoff preserves strict wire limits")
         print("PASS: late-frame compaction retains exact sums; restart backoff survives short sessions and resets after 60s")
         print("PASS: actual binary decoder 80/20, task metadata, truncation, version, flags, counts, indices and exact sums")
     }

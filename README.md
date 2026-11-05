@@ -1,4 +1,4 @@
-# Thermo 0.5.0 · build 70
+# Thermo 0.5.0 · build 72
 
 Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4× za sekundu**; přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače.
 
@@ -46,7 +46,7 @@ Síťová služba používá TLS 1.3, pin certifikátu a klientský token na por
 
 Experimentální soukromé ktrace ABI je ověřené a omezené na **Darwin 27.2.0 a 25.6.0**. Jiné systémy mají čítače bez neověřeného rozpadu. Lokální build má podpis ad hoc, bez Developer ID/notarizace; WidgetKit má pouze čtecí výjimku pro vlastní vyhrazenou cache. Teplota a CPU čas vysvětlují souvislosti, samy neudávají procento produkovaného tepla. Samostatný zdroj příkonu poskytuje odhad wattů CPU/GPU/ANE.
 
-Aplikace se spouští při přihlášení přes uživatelský LaunchAgent. Rolling zásobník má nejvýše 120 rámců a historie omezené počty vlastníků. Diagnostika 0600 se zapisuje po 30 s. Historie a snímky nejsou dlouhodobým archivem. Dlouhodobý 24hodinový běh a skutečný systémový spánek nebyly součástí tohoto ověření.
+Po odmítnutí opožděného nebo neplatného rámce se rozpad automaticky znovu připojí s omezeným backoffem. Watchdog odpojí odmlčený zdroj; chybějící čas zůstává nepřiřazený. Aplikace se spouští při přihlášení přes uživatelský LaunchAgent. Rolling zásobník má nejvýše 120 rámců a historie omezené počty vlastníků. Diagnostika 0600 se zapisuje po 30 s. Historie a snímky nejsou dlouhodobým archivem. Dlouhodobý 24hodinový běh a skutečný systémový spánek nebyly součástí tohoto ověření.
 
 ## Build a ověření
 

@@ -21,6 +21,12 @@ struct TraceFrame: Decodable {
 }
 struct ProcessRow { let id: OwnerKey; let pid: Int; let name: String; var cores: Double; var valid = true }
 struct BreakdownRow { let id: OwnerKey; let pid: Int; let name: String; let kind: String; var ns: UInt64 }
+// Time-weighted percentages can round just above100 when second weights are
+// accumulated. Keep wire validation strict, rounding only floating-point dust.
+func boundedPercentMean(_ value:Double?)->Double? {
+ guard let value,value.isFinite,value>=(-1e-7),value<=100+1e-7 else{return nil}
+ return max(0,min(100,value))
+}
 struct HistoryBin {
     let id: UInt64
     var duration: Double = 0
@@ -36,11 +42,11 @@ struct HistoryBin {
     var traceCovered: Double = 0
     var compacted = false
     var temp: Double? { tempWeight > 0 ? temperature / tempWeight : nil }
-    var gpuAverage: Double? { gpuWeight > 0 ? gpu / gpuWeight : nil }
+    var gpuAverage: Double? { boundedPercentMean(gpuWeight > 0 ? gpu / gpuWeight : nil) }
     func load(_ core: Int?) -> Double? {
-        if let core { return cpu.indices.contains(core) && cpuWeight[core] > 0 ? cpu[core]/cpuWeight[core] : nil }
+        if let core { return boundedPercentMean(cpu.indices.contains(core) && cpuWeight[core] > 0 ? cpu[core]/cpuWeight[core] : nil) }
         let valid = cpu.indices.filter { cpuWeight[$0] > 0 }
-        return valid.isEmpty ? nil : valid.reduce(0) { $0 + cpu[$1]/cpuWeight[$1] } / Double(valid.count)
+        return boundedPercentMean(valid.isEmpty ? nil : valid.reduce(0) { $0 + cpu[$1]/cpuWeight[$1] } / Double(valid.count))
     }
 }
 

@@ -1,0 +1,26 @@
+{
+  "stale_frames_recovered": {
+    "trace_generation": 5,
+    "trace_errors": 1,
+    "last_trace_failure": {
+      "frame_age_ms": 1520.547666,
+      "gap_ns": 0,
+      "reason": "Rozpad zastaven: star\u00e1 nebo nesouvisl\u00e1 data",
+      "sequence": 122,
+      "timestamp": 1793917449.762168
+    },
+    "shared_validation_errors": 0,
+    "attribution_sum_max_error_ns": 0
+  },
+  "silent_source_recovered": {
+    "trace_generation": 7,
+    "trace_errors": 2,
+    "last_trace_failure": {
+      "reason": "Rozpad p\u0159eru\u0161en: zdroj se odml\u010del",
+      "sequence": 244,
+      "timestamp": 1793917480.242372
+    },
+    "shared_validation_errors": 0,
+    "attribution_sum_max_error_ns": 0
+  }
+}

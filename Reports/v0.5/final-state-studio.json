@@ -1,0 +1,25 @@
+{
+  "sequence": 2170,
+  "trace_available": true,
+  "trace_frames": 2153,
+  "trace_errors": 1,
+  "shared_validation_errors": 0,
+  "cadence_p95_ms": 251.30875,
+  "attribution_sum_max_error_ns": 0,
+  "last_trace_failure": {
+    "frame_age_ms": 1061.448625,
+    "gap_ns": 0,
+    "reason": "Rozpad zastaven: star\u00e1 nebo nesouvisl\u00e1 data",
+    "sequence": 976,
+    "timestamp": 1793917803.052825
+  },
+  "power": {
+    "age_seconds": 0.7564144583448069,
+    "coalesced_readings": 0,
+    "connected": true,
+    "decode_failures": 0,
+    "missing_service": false,
+    "readings": 487,
+    "reconnects": 2
+  }
+}

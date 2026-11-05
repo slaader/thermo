@@ -104,6 +104,9 @@ final class Telemetry {
     private var lastTraceEnd: UInt64 = 0
     private var requestedStop = false
     private var acceptingTrace = false
+    private let devTrace=ProcessInfo.processInfo.environment["THERMO_DEV_SUDO_TRACE"] == "1"
+    private var traceConnectionStarted:UInt64=0
+    private var lastTraceFailure:[String:Any]=[:]
     private var generation = 0
     private var restartPolicy = TraceRestartPolicy()
     private var stoppedOnError = false
@@ -123,7 +126,8 @@ final class Telemetry {
     private let diagnosticURL: URL
     init() {
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Thermo/Diagnostics", isDirectory: true)
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,attributes:[.posixPermissions:0o700])
+        try? FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:root.path)
         diagnosticURL = root.appendingPathComponent("state.json")
     }
     func start() {
@@ -188,7 +192,7 @@ final class Telemetry {
     }
     private func stopTrace() {
         requestedStop = true; acceptingTrace = false
-        if let socketTrace{socketTrace.readabilityHandler=nil;_ = Darwin.shutdown(socketTrace.fileDescriptor,SHUT_RDWR);self.socketTrace=nil}
+        if let socketTrace{generation+=1;socketTrace.readabilityHandler=nil;_ = Darwin.shutdown(socketTrace.fileDescriptor,SHUT_RDWR);self.socketTrace=nil}
         // Closing our control pipe asks the root child to finish and release ktrace.
         try? traceInput?.fileHandleForWriting.close()
         traceInput = nil
@@ -196,7 +200,7 @@ final class Telemetry {
     }
     private func startTrace() {
         guard trace == nil, socketTrace == nil, !stopping, !sleeping, wantsTrace else { return }
-        if ProcessInfo.processInfo.environment["THERMO_DEV_SUDO_TRACE"] != "1" {startSocketTrace();return}
+        if !devTrace {startSocketTrace();return}
         let executable = URL(fileURLWithPath:"/Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-trace")
         guard Self.trustedHelper(executable.path) else {snapshot.traceStatus="Rozpad: nainstalujte důvěryhodný sběrač";return}
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { snapshot.traceStatus = "Chybí sběrač rozpadu"; return }
@@ -238,7 +242,7 @@ final class Telemetry {
 
         } }
         do {
-            try p.run(); acceptingTrace = true; trace = p; traceInput = input; traceOutput = output; traceError = errors
+            try p.run(); traceConnectionStarted=thermo_now_ns(); acceptingTrace = true; trace = p; traceInput = input; traceOutput = output; traceError = errors
             snapshot.traceStatus = "Připojování k plánovači…"
         } catch {
             output.fileHandleForReading.readabilityHandler = nil; errors.fileHandleForReading.readabilityHandler = nil
@@ -259,6 +263,7 @@ final class Telemetry {
         var uid:uid_t=999,gid:gid_t=999
         guard result==0,getpeereid(fd,&uid,&gid)==0,uid==0 else{close(fd);snapshot.traceStatus="Systémový sběrač není dostupný; čítače CPU běží";scheduleSocketRetry();return}
         generation+=1;let token=generation;restartPolicy.beginSession();requestedStop=false;stoppedOnError=false;acceptingTrace=true;socketReady=false;socketHello=Data();traceBuffer.removeAll(keepingCapacity:true);lastTraceEnd=0
+        traceConnectionStarted=thermo_now_ns()
         let handle=FileHandle(fileDescriptor:fd,closeOnDealloc:true);socketTrace=handle;snapshot.traceStatus="Připojování k systémovému sběrači…"
         handle.readabilityHandler={ [weak self] file in let data=file.availableData;let received=thermo_now_ns();if data.isEmpty{file.readabilityHandler=nil};self?.queue.async{[weak self] in guard let self,generation==token else{return};if data.isEmpty{socketEnded(token);return};if !socketReady{socketHello.append(data);guard socketHello.count>=8 else{return};let hello=String(data:socketHello.prefix(8),encoding:.utf8) ?? "";let remainder=Data(socketHello.dropFirst(8));socketHello.removeAll();switch hello{case "THRMT001":socketReady=true
           case "THRMBUSY":snapshot.traceStatus="Sběrač používá jiný uživatel nebo nástroj";stopTrace();scheduleSocketRetry();return
@@ -269,12 +274,21 @@ final class Telemetry {
         guard generation==token else{return};socketTrace?.readabilityHandler=nil;socketTrace=nil;acceptingTrace=false;snapshot.traceAvailable=false;lastTrace=0
         if !stopping,!sleeping,wantsTrace{snapshot.traceStatus="Obnovování systémového sběrače…";scheduleSocketRetry()}
     }
+    private func failTrace(_ reason:String,frame:TraceFrame?=nil,received:UInt64?=nil){
+        stoppedOnError=true;snapshot.traceErrors+=1
+        lastTraceFailure=["reason":reason,"timestamp":Date().timeIntervalSince1970,"sequence":snapshot.sequence]
+        if let frame,let received{lastTraceFailure["frame_age_ms"]=(Double(received)-Double(frame.end_ns))/1e6;lastTraceFailure["gap_ns"]=Double(frame.start_ns)-Double(lastTraceEnd)}
+        stopTrace();snapshot.traceStatus=reason
+        // Error paths close our FileHandle and disable its EOF callback. Unlike
+        // normal EOF they must schedule the socket retry explicitly.
+        if !devTrace{scheduleSocketRetry()}
+    }
     private func readTrace(_ data: Data, token: Int, received: UInt64) {
         guard acceptingTrace, generation == token, wantsTrace, !sleeping, !stopping, !data.isEmpty else { return }
         let cpuStart = thermo_thread_cpu_ns();defer { decodeCPU += thermo_thread_cpu_ns()-cpuStart }
         traceBytes += UInt64(data.count)
         traceBuffer.append(data)
-        guard traceBuffer.count < 4_000_000 else { stoppedOnError = true; snapshot.traceErrors += 1; stopTrace(); traceBuffer.removeAll(); return }
+        guard traceBuffer.count < 4_000_000 else { failTrace("Rozpad přerušen: překročen limit dat");traceBuffer.removeAll();return }
         var consumed=0
         defer {if consumed>0{traceBuffer.removeFirst(consumed)}}
         while consumed<traceBuffer.count {
@@ -285,18 +299,18 @@ final class Telemetry {
                 frame = try Wire.decode(remaining.prefix(size),cores:Int(count))
                 consumed+=size
             } catch {
-                stoppedOnError = true; snapshot.traceErrors += 1; stopTrace(); traceBuffer.removeAll(); consumed=0; snapshot.traceStatus = "Rozpad přerušen: neplatná data"; return
+                failTrace("Rozpad přerušen: neplatná data");traceBuffer.removeAll();consumed=0;return
             }
             guard frame.type == "attribution", frame.end_ns > frame.start_ns,
                   frame.end_ns - frame.start_ns == 250_000_000,
                   frame.dropped_notifications == 0, frame.discontinuities == 0,
                   frame.cores.count == Int(count),
                   frame.cores.enumerated().allSatisfy({ index, core in core.core_id == index && core.shares.reduce(UInt64(0)) { $0 + $1.time_ns } == 250_000_000 }) else {
-                stoppedOnError = true; snapshot.traceErrors += 1; stopTrace(); snapshot.traceStatus = "Rozpad přerušen: neúplná časová osa"; return
+                failTrace("Rozpad přerušen: neúplná časová osa",frame:frame,received:received);return
             }
             guard (lastTraceEnd == 0 || frame.start_ns == lastTraceEnd), frame.end_ns <= received+250_000_000,
                   received <= frame.end_ns+1_000_000_000 else {
-                stoppedOnError = true; snapshot.traceErrors += 1; stopTrace(); snapshot.traceStatus = "Rozpad zastaven: stará nebo nesouvislá data"; return
+                failTrace("Rozpad zastaven: stará nebo nesouvislá data",frame:frame,received:received);return
             }
             restartPolicy.acceptedFrame()
             lastTraceEnd = frame.end_ns
@@ -322,9 +336,9 @@ final class Telemetry {
         let id = frame.start_ns/10_000_000_000
         guard frame.start_ns%250_000_000 == 0,
               (frame.end_ns-1)/10_000_000_000 == id else {
-            stoppedOnError = true; snapshot.traceErrors += 1; stopTrace(); snapshot.traceStatus = "Rozpad přerušen: nesouhlasí hranice intervalu"; return
+            failTrace("Rozpad přerušen: nesouhlasí hranice intervalu");return
         }
-        guard rolling.ingest(frame) else { stoppedOnError=true;snapshot.traceErrors += 1;stopTrace();return }
+        guard rolling.ingest(frame) else { failTrace("Rozpad přerušen: nesouhlasí účetnictví");return }
         if frame.end_ns%10_000_000_000==0 {
             let closed=rolling.closedHistory(id:id);var b=bin(id)
             b.attribution=closed.rows;b.traceDuration=10;b.traceCovered=closed.covered;b.compacted=true;bins[id]=b
@@ -356,6 +370,7 @@ final class Telemetry {
         if valid{counterWindow.add(start:UInt64(continuousPrevious*1e9),end:UInt64(continuousNow*1e9),loads:snapshot.cores.map{SharedSnapshot.finite($0)})}
         continuousPrevious=continuousNow
         previousTime = now
+        if acceptingTrace,traceConnectionStarted>0,((lastTrace>0 && now-lastTrace>2_000_000_000) || (lastTrace==0 && now-traceConnectionStarted>5_000_000_000)){failTrace("Rozpad přerušen: zdroj se odmlčel")}
         if lastTrace > 0 && now-lastTrace > 1_000_000_000 { if snapshot.traceAvailable{previousProcesses.removeAll();snapshot.processes=[]};snapshot.traceAvailable = false; snapshot.traceStatus = "Čekání na aktuální rozpad…" }
         // Finalize a stopped or interrupted partial interval once its wall
         // boundary has passed. Active streams get time for their last frame.
@@ -449,7 +464,7 @@ final class Telemetry {
         let processDiagnostics:[[String:Any]]
         if snapshot.traceAvailable {processDiagnostics=snapshot.rolling.processes.sorted{$0.rollingCores>$1.rollingCores}.prefix(10).map{["name":$0.name,"pid":$0.key.pid,"core_equivalents":$0.rollingCores]}}
         else {processDiagnostics=snapshot.processes.prefix(10).map{["name":$0.name,"pid":$0.pid,"core_equivalents":$0.cores]}}
-        let object: [String: Any] = ["power":powerSampler.diagnostics(),"shared_validation_errors":sharedErrors,"pid": ProcessInfo.processInfo.processIdentifier, "sequence":snapshot.sequence,"cores":snapshot.cores.count,"cpu_percent":snapshot.cpu,"hottest_core_percent":snapshot.cores.max() ?? -1,"cpu_temp": snapshot.hardware.cpu_temp.isFinite ? snapshot.hardware.cpu_temp : NSNull(),"gpu_temp":snapshot.hardware.gpu_temp.isFinite ? snapshot.hardware.gpu_temp : NSNull(),"gpu_percent":snapshot.hardware.gpu_percent.isFinite ? snapshot.hardware.gpu_percent : NSNull(),"sensor_ms":snapshot.sensorMS,"hardware_missed":hardwareMissed,"hardware_age_seconds":snapshot.hardwareAge.isFinite ? snapshot.hardwareAge : NSNull(),"rolling_seconds":windowSeconds,"rolling_coverage":snapshot.rolling.coverage,"rolling_retained_frames":rolling.retainedFrames,"rolling_retained_owners":rolling.retainedOwners,"topology":snapshot.topology.groups.map { ["name":$0.name,"ids":$0.cores.map(\.id)] as [String:Any] },"sensor_midpoint_ns":sensorMidpoint,"trace_generation":generation,"session_frames":restartPolicy.sessionFrames,"restart_delay_seconds":restartPolicy.delay,"smc_thread_cpu_ms":snapshot.hardware.smc_cpu_ms,"gpu_thread_cpu_ms":snapshot.hardware.gpu_cpu_ms,"system_thread_cpu_ms":snapshot.hardware.system_cpu_ms,"sample_thread_cpu_ms":sampleCPUms,"decode_cpu_ms_total":Double(decodeCPU)/1e6,"ingest_cpu_ms_total":Double(ingestCPU)/1e6,"trace_bytes_total":traceBytes,"draw_cpu_ms":drawCPUms,"cadence_p95_ms":snapshot.cadenceP95,"cadence_max_ms":cadence.maximumMS,"missed":snapshot.missed,"trace_frames":snapshot.traceFrames,"trace_errors":snapshot.traceErrors,"trace_available":snapshot.traceAvailable,"trace_status":snapshot.traceStatus,"history_bins":snapshot.history.count,"attribution_sum_max_error_ns":rolling.accountingErrorNS,"rolling_attribution_coverage":snapshot.rolling.attributionCoverage,"processes":processDiagnostics,"timestamp":Date().timeIntervalSince1970,"ui":uiState]
+        let object: [String: Any] = ["last_trace_failure":lastTraceFailure,"power":powerSampler.diagnostics(),"shared_validation_errors":sharedErrors,"pid": ProcessInfo.processInfo.processIdentifier, "sequence":snapshot.sequence,"cores":snapshot.cores.count,"cpu_percent":snapshot.cpu,"hottest_core_percent":snapshot.cores.max() ?? -1,"cpu_temp": snapshot.hardware.cpu_temp.isFinite ? snapshot.hardware.cpu_temp : NSNull(),"gpu_temp":snapshot.hardware.gpu_temp.isFinite ? snapshot.hardware.gpu_temp : NSNull(),"gpu_percent":snapshot.hardware.gpu_percent.isFinite ? snapshot.hardware.gpu_percent : NSNull(),"sensor_ms":snapshot.sensorMS,"hardware_missed":hardwareMissed,"hardware_age_seconds":snapshot.hardwareAge.isFinite ? snapshot.hardwareAge : NSNull(),"rolling_seconds":windowSeconds,"rolling_coverage":snapshot.rolling.coverage,"rolling_retained_frames":rolling.retainedFrames,"rolling_retained_owners":rolling.retainedOwners,"topology":snapshot.topology.groups.map { ["name":$0.name,"ids":$0.cores.map(\.id)] as [String:Any] },"sensor_midpoint_ns":sensorMidpoint,"trace_generation":generation,"session_frames":restartPolicy.sessionFrames,"restart_delay_seconds":restartPolicy.delay,"smc_thread_cpu_ms":snapshot.hardware.smc_cpu_ms,"gpu_thread_cpu_ms":snapshot.hardware.gpu_cpu_ms,"system_thread_cpu_ms":snapshot.hardware.system_cpu_ms,"sample_thread_cpu_ms":sampleCPUms,"decode_cpu_ms_total":Double(decodeCPU)/1e6,"ingest_cpu_ms_total":Double(ingestCPU)/1e6,"trace_bytes_total":traceBytes,"draw_cpu_ms":drawCPUms,"cadence_p95_ms":snapshot.cadenceP95,"cadence_max_ms":cadence.maximumMS,"missed":snapshot.missed,"trace_frames":snapshot.traceFrames,"trace_errors":snapshot.traceErrors,"trace_available":snapshot.traceAvailable,"trace_status":snapshot.traceStatus,"history_bins":snapshot.history.count,"attribution_sum_max_error_ns":rolling.accountingErrorNS,"rolling_attribution_coverage":snapshot.rolling.attributionCoverage,"processes":processDiagnostics,"timestamp":Date().timeIntervalSince1970,"ui":uiState]
         if let data = try? JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]) { try? data.write(to:diagnosticURL,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:diagnosticURL.path) }
     }
     private func configureHost(){
@@ -504,7 +519,7 @@ final class Telemetry {
         result.gpu=SharedSnapshot.finite(snapshot.hardware.gpu_percent);result.gpuRolling=gpuWindow.average(end:sensorMidpoint,seconds:5)
         result.cpuTemperature=SharedSnapshot.finite(snapshot.hardware.cpu_temp,min:-30,max:150);result.gpuTemperature=SharedSnapshot.finite(snapshot.hardware.gpu_temp,min:-30,max:150);result.temperatureRolling=temperatureWindow.average(end:sensorMidpoint,seconds:5);result.sensorAge=snapshot.hardwareAge.isFinite ? min(86400,snapshot.hardwareAge):nil;result.sensorCoverage=snapshot.hardwareAge<1 ? 1:0;result.thermal=snapshot.thermal
         result.history=snapshot.history.map{HistoryReading(id:$0.id,cpu:$0.load(nil),gpu:$0.gpuAverage,temperature:$0.temp)}
-        if (try? result.validate(expectedHost:host.id)) != nil{onWidgetSnapshot?(result);if shareEnabled && (shareFast || snapshot.sequence<=24 || now-lastSharedContinuous>=30){lastSharedContinuous=now;onShared?(result)}}else{sharedErrors+=1;if sharedErrors==1 || sharedErrors%240==0{os_log("Thermo: source snapshot validation failed; see shared_validation_errors in diagnostics",type:.error)}}
+        if (try? result.validate(expectedHost:host.id)) != nil{onWidgetSnapshot?(result);if shareEnabled && (shareFast || snapshot.sequence<=24 || now-lastSharedContinuous>=30){lastSharedContinuous=now;onShared?(result)}}else{sharedErrors+=1;if sharedErrors==1 || sharedErrors%240==0{if let data=try? JSONEncoder().encode(result),data.count<=65536{let file=diagnosticURL.deletingLastPathComponent().appendingPathComponent("last-invalid-shared.json");try? data.write(to:file,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)};os_log("Thermo: source snapshot validation failed; see shared_validation_errors in diagnostics",type:.error)}}
     }
 
 }
