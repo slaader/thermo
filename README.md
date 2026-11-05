@@ -1,7 +1,9 @@
-# Thermo 0.4.0 · build 54
+# Thermo 0.4.0 · build 58
 
 Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4× za sekundu**; přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače.
 
+- [Oprava volby metriky, build 58](Reports/widget-metrics-build58/verification.md)
+- [Čtyři návrhy dalších widgetů](Docs/WIDGET-VARIANTS-DRAFT.md)
 - [Ověření a známá omezení](Reports/v0.4/verification.md)
 - [Review Claude Opus 5.5](Reports/v0.4/opus-review2.md)
 - [Specifikace](Docs/SPEC.md)

@@ -26,14 +26,19 @@ enum Metric:String,AppEnum {
  var title:String{switch self{case .overview:return "Přehled";case .cpu:return "CPU";case .gpu:return "GPU";case .temperature:return "Teplota"}}
  var color:Color{switch self{case .temperature:return .pink;case .gpu:return .cyan;default:return .purple}}
 }
+struct MetricOptions:DynamicOptionsProvider {
+ func results()async throws->[String]{["Přehled","CPU jádra","GPU","Teplota"]}
+ func defaultResult()async->String?{nil}
+}
 struct ThermoConfiguration:WidgetConfigurationIntent {
  static var title:LocalizedStringResource="Thermo"
  static var description=IntentDescription("Vyber Mac a metriku. Data aktualizuje systém podle rozpočtu WidgetKit.")
  // Retained only to read configurations created by the first local build.
  @Parameter(title:"Legacy Mac") var host:ThermoHost?
  @Parameter(title:"Mac",optionsProvider:HostOptions()) var machineID:String?
- @Parameter(title:"Metrika",default:.overview) var metric:Metric
- static var parameterSummary:some ParameterSummary {Summary {\.$machineID;\.$metric}}
+ @Parameter(title:"Legacy metric",default:.overview) var metric:Metric
+ @Parameter(title:"Metrika",optionsProvider:MetricOptions()) var display:String?
+ static var parameterSummary:some ParameterSummary {Summary {\.$machineID;\.$display}}
 }
 struct Entry:TimelineEntry {
  var date:Date;var sample:WidgetSample?;var hostID:String?;var hostName:String;var metric:Metric;var expired=false;var language="cs"
@@ -44,13 +49,21 @@ struct Provider:AppIntentTimelineProvider {
  func timeline(for configuration:ThermoConfiguration,in context:Context)async->Timeline<Entry>{let current=entry(configuration,context:context,phase:"timeline");var stale=current;stale.date=max(Date().addingTimeInterval(1),(current.sample?.updatedAt ?? Date()).addingTimeInterval(2400));stale.expired=true;return Timeline(entries:[current,stale],policy:.after(Date().addingTimeInterval(1800)))}
  private func entry(_ c:ThermoConfiguration,context:Context,phase:String)->Entry{
   let language=(try? WidgetFiles.boundedRead(WidgetFiles.directory.appendingPathComponent("language.json"))).flatMap{try? JSONDecoder().decode(String.self,from:$0)} ?? "cs"
+  let metric=Metric(rawValue:WidgetMetricID.resolve(choice:c.display,legacy:c.metric.rawValue).rawValue) ?? .overview
   let selected=c.machineID ?? c.host?.id
   let id=WidgetFiles.resolvedHostID(configured:selected,local:WidgetFiles.localHostID()),sample=id.flatMap{WidgetFiles.sample(id:$0)}
   let name=sample?.host.name ?? WidgetFiles.hosts().first{$0.id==id}?.name ?? c.host?.name ?? "Thermo"
-  let report:[String:Any]=["machineID":c.machineID ?? "none","configuredHostID":selected ?? "default-local","resolvedHostID":id ?? "none","renderedHostID":sample?.host.id ?? "none","renderedHostName":name,"metric":c.metric.rawValue,"phase":phase,"isPreview":context.isPreview,"family":String(describing:context.family),"timestamp":Date().timeIntervalSince1970]
+  let report:[String:Any]=["machineID":c.machineID ?? "none","configuredHostID":selected ?? "default-local","resolvedHostID":id ?? "none","renderedHostID":sample?.host.id ?? "none","renderedHostName":name,"metric":metric.rawValue,"legacyMetric":c.metric.rawValue,"display":c.display ?? "none","phase":phase,"isPreview":context.isPreview,"family":String(describing:context.family),"timestamp":Date().timeIntervalSince1970]
   if UserDefaults.standard.bool(forKey:"widgetDiagnostics"),let data=try? JSONSerialization.data(withJSONObject:report,options:[.sortedKeys]),let directory=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first{try? FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true);let safeID=id ?? "default";for suffix in [String(describing:context.family),String(describing:context.family)+"-"+phase+"-"+safeID]{let path=directory.appendingPathComponent("Thermo-selection-"+suffix+".json");try? data.write(to:path,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:path.path)}}
+  if UserDefaults.standard.bool(forKey:"widgetDiagnostics"){WidgetCenter.shared.getCurrentConfigurations{result in
+   let rows: [[String:String]]
+   switch result {case .success(let widgets):rows=widgets.filter{$0.kind=="ThermoMonitor"}.map{w in let intent=w.widgetConfigurationIntent(of:ThermoConfiguration.self);return ["family":String(describing:w.family),"machineID":intent?.machineID ?? "none","metric":intent?.metric.rawValue ?? "none","display":intent?.display ?? "none"]}
+   case .failure: rows=[["error":"configuration-query-failed"]]}
+   if let data=try? JSONSerialization.data(withJSONObject:rows,options:[.sortedKeys]),let dir=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first{try? data.write(to:dir.appendingPathComponent("Thermo-configurations.json"),options:.atomic)}
+  }
+  }
   // Freeze plain resolved values in the timeline; never retain intent parameter wrappers.
-  return Entry(date:Date(),sample:sample,hostID:id,hostName:name,metric:c.metric,expired:sample.map{Date().timeIntervalSince($0.updatedAt)>2400 || $0.updatedAt.timeIntervalSinceNow>5} ?? true,language:language)
+  return Entry(date:Date(),sample:sample,hostID:id,hostName:name,metric:metric,expired:sample.map{Date().timeIntervalSince($0.updatedAt)>2400 || $0.updatedAt.timeIntervalSinceNow>5} ?? true,language:language)
  }
 }
 struct Bars:View {
@@ -64,7 +77,7 @@ struct WidgetView:View {
  func t(_ cs:String,_ en:String)->String{entry.language=="en" ? en:cs}
  func formatted(_ value:Double?,temperature:Bool=false)->String{value.map{String(format:temperature ? "%.0f°":"%.1f%%",$0)} ?? "—"}
  var body:some View{VStack(alignment:.leading,spacing:8){
-  HStack{Image(systemName:"waveform.path").foregroundStyle(entry.metric.color);Text(sample?.host.name ?? entry.hostName).font(.caption.weight(.semibold)).lineLimit(1);Spacer();if entry.expired{Image(systemName:"clock.badge.exclamationmark").foregroundStyle(.secondary)}}
+  HStack{Image(systemName:"waveform.path").foregroundStyle(entry.metric.color);Text(sample?.host.name ?? entry.hostName).font(.caption.weight(.semibold)).lineLimit(1);Spacer();Text(entry.language=="en" ? (entry.metric == .temperature ? "Temperature":entry.metric == .overview ? "Overview":entry.metric.title):entry.metric.title).font(.caption2).foregroundStyle(.secondary);if entry.expired{Image(systemName:"clock.badge.exclamationmark").foregroundStyle(.secondary)}}
   if let sample{
    if entry.metric == .overview{
     HStack(alignment:.firstTextBaseline){stat("CPU",formatted(sample.cpu),.purple);Spacer();stat("GPU",formatted(sample.gpu),.cyan);if family != .systemSmall{Spacer();stat(t("Čip","Chip"),formatted(sample.temperature,temperature:true),.pink)}}

@@ -1,0 +1,35 @@
+{
+  "source": "powermetrics",
+  "estimated": true,
+  "whole_system_power": false,
+  "samples": [
+    {
+      "elapsed_ms": 298.736166,
+      "cpu_mW": 1449.44,
+      "gpu_mW": 384.955,
+      "ane_mW": 0.0,
+      "combined_mW": 1834.39
+    },
+    {
+      "elapsed_ms": 321.101,
+      "cpu_mW": 1784.49,
+      "gpu_mW": 386.171,
+      "ane_mW": 0.0,
+      "combined_mW": 2170.66
+    },
+    {
+      "elapsed_ms": 308.773666,
+      "cpu_mW": 1735.9,
+      "gpu_mW": 375.68,
+      "ane_mW": 0.0,
+      "combined_mW": 2111.58
+    },
+    {
+      "elapsed_ms": 321.064333,
+      "cpu_mW": 1460.77,
+      "gpu_mW": 386.215,
+      "ane_mW": 0.0,
+      "combined_mW": 1846.98
+    }
+  ]
+}

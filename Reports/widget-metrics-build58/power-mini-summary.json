@@ -1,0 +1,21 @@
+{
+  "source": "powermetrics",
+  "estimated": true,
+  "whole_system_power": false,
+  "samples": [
+    {
+      "elapsed_ms": 1016.564124,
+      "cpu_mW": 450.537,
+      "gpu_mW": 3.93482,
+      "ane_mW": 0.0,
+      "combined_mW": 454.472
+    },
+    {
+      "elapsed_ms": 1037.951958,
+      "cpu_mW": 424.875,
+      "gpu_mW": 0.963436,
+      "ane_mW": 0.0,
+      "combined_mW": 425.839
+    }
+  ]
+}

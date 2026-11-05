@@ -1,0 +1,12 @@
+{
+  "studio-thermo": {
+    "version": "0.4.0 build 58",
+    "published": true,
+    "services_verified": true
+  },
+  "mini-thermo": {
+    "version": "0.4.0 build 58",
+    "published": true,
+    "services_verified": true
+  }
+}

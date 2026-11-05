@@ -52,4 +52,13 @@ final class CoreTests:XCTestCase {
   XCTAssertNil(WidgetFiles.resolvedHostID(configured:nil,local:nil))
  }
 
+ func testWidgetMetricSelectionOverridesLegacyDefault(){
+  for (choice,expected) in [("Přehled",WidgetMetricID.overview),("CPU jádra",.cpu),("GPU",.gpu),("Teplota",.temperature)] {
+   XCTAssertEqual(WidgetMetricID.resolve(choice:choice,legacy:"overview"),expected)
+  }
+  XCTAssertEqual(WidgetMetricID.resolve(choice:nil,legacy:"gpu"),.gpu)
+  XCTAssertEqual(WidgetMetricID.resolve(choice:"unknown",legacy:"cpu"),.cpu)
+  XCTAssertEqual(WidgetMetricID.resolve(choice:nil,legacy:"invalid"),.overview)
+ }
+
 }

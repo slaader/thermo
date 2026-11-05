@@ -1,0 +1,42 @@
+Building for production...
+[Planning 121 / 328]
+[Constructing 331 / 660]
+[7 / 30]
+[17 / 26] thermo-askpass-product
+[25 / 33] ThermoCore
+[32 / 38] ThermoCoreTests-product
+[35 / 40] ThermoCoreTests-product
+[39 / 41] ThermoCoreTests-product
+[42 / 43] Thermo-product
+[45 / 47] Thermo-product
+[46 / 47] Thermo-product
+Build complete! (10,65 secs)
+Test Suite 'All tests' started at 2026-11-05 22:05:20.430.
+Test Suite 'ThermoCoreTests.xctest' started at 2026-11-05 22:05:20.431.
+Test Suite 'CoreTests' started at 2026-11-05 22:05:20.431.
+Test Case '-[ThermoCoreTests.CoreTests testCounterGapNotInventedIdle]' started.
+Test Case '-[ThermoCoreTests.CoreTests testCounterGapNotInventedIdle]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testFramingFragmentationAndLimits]' started.
+Test Case '-[ThermoCoreTests.CoreTests testFramingFragmentationAndLimits]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testIndependentClockEpochAndBufferedFrameAge]' started.
+Test Case '-[ThermoCoreTests.CoreTests testIndependentClockEpochAndBufferedFrameAge]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testJitteredFiveSecondCounterWindow]' started.
+Test Case '-[ThermoCoreTests.CoreTests testJitteredFiveSecondCounterWindow]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testMissingSensorsAndProtocolVersion]' started.
+Test Case '-[ThermoCoreTests.CoreTests testMissingSensorsAndProtocolVersion]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testSequenceAndInviteValidation]' started.
+Test Case '-[ThermoCoreTests.CoreTests testSequenceAndInviteValidation]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testWidgetHostSelectionDoesNotFollowCacheOrder]' started.
+Test Case '-[ThermoCoreTests.CoreTests testWidgetHostSelectionDoesNotFollowCacheOrder]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testWidgetMetricSelectionOverridesLegacyDefault]' started.
+Test Case '-[ThermoCoreTests.CoreTests testWidgetMetricSelectionOverridesLegacyDefault]' passed (0.000 seconds).
+Test Suite 'CoreTests' passed at 2026-11-05 22:05:20.433.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+Test Suite 'ThermoCoreTests.xctest' passed at 2026-11-05 22:05:20.433.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+Test Suite 'All tests' passed at 2026-11-05 22:05:20.433.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+◇ Test run started.
+↳ Testing Library Version: 2403
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.
