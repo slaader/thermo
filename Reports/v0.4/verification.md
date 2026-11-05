@@ -26,7 +26,7 @@ Minutové měření obou Maců s ukrytým panelem, běžícími ikonami, čidly 
 | P95 intervalu čítačů | 251,37 ms | 257,47 ms |
 | Chyby trace / zmeškané čítače / neplatné sdílené snímky | 0 / 0 / 0 | 0 / 0 / 0 |
 
-Footprint zahrnuje grafické prostředky; RSS je odlišná metrika a je v přiložených JSON. Čísla jsou bodové/minutové pozorování při daném zatížení systému, nikoli zaručený limit. Otevřený panel má další grafickou paměť a CPU. [Studio výkon](performance-studio-final.json), [mini výkon](performance-mini-final.json), [Studio footprint](footprint-studio-final.json), [mini footprint](footprint-mini-final.json).
+Footprint zahrnuje grafické prostředky; RSS je odlišná metrika a je v přiložených JSON. Čísla jsou bodové/minutové pozorování při daném zatížení systému, nikoli zaručený limit. Otevřený panel má další grafickou paměť a CPU. Bodová kontrola nainstalovaného buildu 54 s otevřeným panelem na Studiu: GUI **78,6 MiB**, všechny tři procesy **168,0 MiB** ([záznam](footprint-studio-open-panel-build54.json)); jde o přímější srovnání s původně hlášeným otevřeným GUI kolem 417 MB. [Studio výkon](performance-studio-final.json), [mini výkon](performance-mini-final.json), [Studio footprint](footprint-studio-final.json), [mini footprint](footprint-mini-final.json).
 
 Optimalizace zachovávají 4 Hz: uzavřená historie se používá z cache, obnovují se jen změněné intervaly, staré položky se odstraňují jednou za 10 s, dekodér neprovádí dvojí kopii rámců, ukrytý panel nesestavuje nepotřebné procesové grafy. Rolling zásobník je omezený na 120 rámců.
 
