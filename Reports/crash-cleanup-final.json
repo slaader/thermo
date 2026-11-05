@@ -1,0 +1,10 @@
+{
+  "tested_pids": [
+    33972,
+    34007,
+    34008
+  ],
+  "remaining": [],
+  "seconds": 0.3119408749999977,
+  "test": "FinalGUI SIGKILL -> controlEOF -> helperexit"
+}

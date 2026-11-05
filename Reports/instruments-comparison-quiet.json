@@ -1,0 +1,30 @@
+{
+  "same_capture": true,
+  "window_start_seconds": 1.0,
+  "window_end_seconds": 9.0,
+  "core_process_pair_count": 855,
+  "significant_pair_count": 2,
+  "reference_running_rows": 23269,
+  "maximum_error_pp": 2.625000001810207e-07,
+  "mean_error_pp": 1.5625000004959588e-07,
+  "tolerance_pp": 3,
+  "passed": true,
+  "worst_pairs": [
+    {
+      "core_id": 12,
+      "pid": 438,
+      "name": "WindowServer",
+      "thermo_percent": 1.10050905,
+      "instruments_percent": 1.1005087875,
+      "absolute_error_pp": 2.625000001810207e-07
+    },
+    {
+      "core_id": 0,
+      "pid": 29036,
+      "name": "ktrace",
+      "thermo_percent": 1.341790625,
+      "instruments_percent": 1.341790575,
+      "absolute_error_pp": 4.9999999918171056e-08
+    }
+  ]
+}

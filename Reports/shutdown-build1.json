@@ -1,0 +1,7 @@
+{
+  "app_pid": 30788,
+  "helper_pid": 30793,
+  "remaining_pids": [],
+  "shutdown_seconds": 0.210556625,
+  "method": "GUI SIGTERM -> control pipe EOF -> ktrace release"
+}

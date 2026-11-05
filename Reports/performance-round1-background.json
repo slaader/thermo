@@ -1,0 +1,102 @@
+{
+  "wall_seconds": 180.056591833,
+  "processes": {
+    "Thermo": {
+      "pid": 32010,
+      "average_cpu_percent_one_core": 7.936393694074681,
+      "p50_cpu_percent_one_core": 7.9893768528632005,
+      "p95_cpu_percent_one_core": 9.024972848945946,
+      "rss_start_bytes": 131678208,
+      "rss_end_bytes": 139935744,
+      "rss_max_bytes": 139935744
+    },
+    "thermo-trace": {
+      "pid": 32025,
+      "average_cpu_percent_one_core": 8.725034634983432,
+      "p50_cpu_percent_one_core": 8.966690182831641,
+      "p95_cpu_percent_one_core": 10.051362462181537,
+      "rss_start_bytes": 54460416,
+      "rss_end_bytes": 56033280,
+      "rss_max_bytes": 56033280
+    }
+  },
+  "app_diagnostics": {
+    "attribution_sum_max_error_ns": 0,
+    "cadence_p95_ms": 251.90525,
+    "cores": 36,
+    "cpu_percent": 4.473120277468103,
+    "cpu_temp": 33.5,
+    "decode_cpu_ms_total": 210.497865,
+    "draw_cpu_ms": 2.955375,
+    "gpu_percent": 0,
+    "gpu_temp": 31.953125,
+    "gpu_thread_cpu_ms": 0.135333,
+    "history_bins": 30,
+    "ingest_cpu_ms_total": 128.930466,
+    "missed": 0,
+    "pid": 32010,
+    "processes": [
+      {
+        "core_equivalents": 0.42012646899999995,
+        "name": "WindowServer",
+        "pid": 438
+      },
+      {
+        "core_equivalents": 0.159500415,
+        "name": "Zen GPU Helper",
+        "pid": 3639
+      },
+      {
+        "core_equivalents": 0.096759505,
+        "name": "plugin-container",
+        "pid": 23077
+      },
+      {
+        "core_equivalents": 0.08772141150000001,
+        "name": "thermo-trace",
+        "pid": 32025
+      },
+      {
+        "core_equivalents": 0.0799680885,
+        "name": "zen",
+        "pid": 3636
+      },
+      {
+        "core_equivalents": 0.07725001599999999,
+        "name": "Thermo",
+        "pid": 32010
+      },
+      {
+        "core_equivalents": 0.050544553000000006,
+        "name": "SkyComputerUseService",
+        "pid": 1497
+      },
+      {
+        "core_equivalents": 0.0460690405,
+        "name": "VTDecoderXPCService",
+        "pid": 3645
+      },
+      {
+        "core_equivalents": 0.044537255,
+        "name": "coreaudiod",
+        "pid": 549
+      },
+      {
+        "core_equivalents": 0.03884341299999999,
+        "name": "sysmond",
+        "pid": 638
+      }
+    ],
+    "sample_thread_cpu_ms": 7.843,
+    "sensor_ms": 65.113083,
+    "sequence": 1808,
+    "smc_thread_cpu_ms": 6.976792,
+    "system_thread_cpu_ms": 0.0315,
+    "timestamp": 1793878713.373722,
+    "trace_available": true,
+    "trace_bytes_total": 19598464,
+    "trace_errors": 0,
+    "trace_frames": 1806,
+    "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed"
+  }
+}

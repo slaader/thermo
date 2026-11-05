@@ -1,0 +1,83 @@
+{
+  "attribution_sum_max_error_ns" : 0,
+  "cadence_p95_ms" : 250.59970899999999,
+  "cores" : 36,
+  "cpu_percent" : 4.3806980056980054,
+  "cpu_temp" : 32.71875,
+  "decode_cpu_ms_total" : 70.147289000000001,
+  "draw_cpu_ms" : 3.2400409999999997,
+  "gpu_percent" : 0,
+  "gpu_temp" : 31.28125,
+  "gpu_thread_cpu_ms" : 0.11795799999999999,
+  "history_bins" : 17,
+  "ingest_cpu_ms_total" : 42.869171000000001,
+  "missed" : 0,
+  "pid" : 32788,
+  "processes" : [
+    {
+      "core_equivalents" : 0.14556292285714287,
+      "name" : "Zen GPU Helper",
+      "pid" : 3639
+    },
+    {
+      "core_equivalents" : 0.14093676952380957,
+      "name" : "WindowServer",
+      "pid" : 438
+    },
+    {
+      "core_equivalents" : 0.088039292761904753,
+      "name" : "plugin-container",
+      "pid" : 23077
+    },
+    {
+      "core_equivalents" : 0.071522696000000024,
+      "name" : "thermo-trace",
+      "pid" : 33134
+    },
+    {
+      "core_equivalents" : 0.06565107142857142,
+      "name" : "Thermo",
+      "pid" : 32788
+    },
+    {
+      "core_equivalents" : 0.06345600876190477,
+      "name" : "zen",
+      "pid" : 3636
+    },
+    {
+      "core_equivalents" : 0.047210218476190474,
+      "name" : "VTDecoderXPCService",
+      "pid" : 3645
+    },
+    {
+      "core_equivalents" : 0.042908825714285712,
+      "name" : "coreaudiod",
+      "pid" : 549
+    },
+    {
+      "core_equivalents" : 0.035786704952380947,
+      "name" : "runningboardd",
+      "pid" : 443
+    },
+    {
+      "core_equivalents" : 0.032828776380952378,
+      "name" : "Codex (Renderer)",
+      "pid" : 1142
+    }
+  ],
+  "restart_delay_seconds" : 4,
+  "sample_thread_cpu_ms" : 8.4602500000000003,
+  "sensor_midpoint_ns" : 51837287734708,
+  "sensor_ms" : 69.306334000000007,
+  "sequence" : 722,
+  "session_frames" : 3,
+  "smc_thread_cpu_ms" : 7.8802500000000002,
+  "system_thread_cpu_ms" : 0.018667,
+  "timestamp" : 1793879028.4213209,
+  "trace_available" : true,
+  "trace_bytes_total" : 6305988,
+  "trace_errors" : 0,
+  "trace_frames" : 579,
+  "trace_generation" : 23,
+  "trace_status" : "Rozpad: události plánovače · experimentální"
+}

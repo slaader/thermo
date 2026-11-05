@@ -1,0 +1,107 @@
+{
+  "wall_seconds": 38.063557374999995,
+  "processes": {
+    "Thermo": {
+      "pid": 33268,
+      "average_cpu_percent_one_core": 4.439942339992598,
+      "p50_cpu_percent_one_core": 4.00174704807614,
+      "p95_cpu_percent_one_core": 6.992699621595086,
+      "rss_start_bytes": 110051328,
+      "rss_end_bytes": 116948992,
+      "rss_max_bytes": 122044416
+    },
+    "thermo-trace": {
+      "pid": 33354,
+      "average_cpu_percent_one_core": 5.963709533599525,
+      "p50_cpu_percent_one_core": 5.953758896976891,
+      "p95_cpu_percent_one_core": 7.815905788580118,
+      "rss_start_bytes": 44335104,
+      "rss_end_bytes": 45318144,
+      "rss_max_bytes": 45318144
+    }
+  },
+  "app_diagnostics": {
+    "attribution_sum_max_error_ns": 0,
+    "cadence_p95_ms": 250.590042,
+    "cores": 36,
+    "cpu_percent": 99.8931623931624,
+    "cpu_temp": 47.8125,
+    "decode_cpu_ms_total": 21.040921,
+    "draw_cpu_ms": 1.724833,
+    "gpu_percent": 0,
+    "gpu_temp": 35.109375,
+    "gpu_thread_cpu_ms": 0.050583,
+    "history_bins": 4,
+    "hottest_core_percent": 100,
+    "ingest_cpu_ms_total": 15.188165,
+    "missed": 0,
+    "pid": 33268,
+    "processes": [
+      {
+        "core_equivalents": 0.9879274080000001,
+        "name": "thermo-load",
+        "pid": 33379
+      },
+      {
+        "core_equivalents": 0.9872678450909089,
+        "name": "thermo-load",
+        "pid": 33383
+      },
+      {
+        "core_equivalents": 0.9871318952727273,
+        "name": "thermo-load",
+        "pid": 33382
+      },
+      {
+        "core_equivalents": 0.9870201810909094,
+        "name": "thermo-load",
+        "pid": 33364
+      },
+      {
+        "core_equivalents": 0.9869114163636367,
+        "name": "thermo-load",
+        "pid": 33365
+      },
+      {
+        "core_equivalents": 0.9863122334545454,
+        "name": "thermo-load",
+        "pid": 33385
+      },
+      {
+        "core_equivalents": 0.9860154429090909,
+        "name": "thermo-load",
+        "pid": 33388
+      },
+      {
+        "core_equivalents": 0.9859536454545454,
+        "name": "thermo-load",
+        "pid": 33373
+      },
+      {
+        "core_equivalents": 0.9859102021818185,
+        "name": "thermo-load",
+        "pid": 33386
+      },
+      {
+        "core_equivalents": 0.9853655512727275,
+        "name": "thermo-load",
+        "pid": 33384
+      }
+    ],
+    "restart_delay_seconds": 1,
+    "sample_thread_cpu_ms": 4.913833,
+    "sensor_midpoint_ns": 52053029219312,
+    "sensor_ms": 52.958125,
+    "sequence": 122,
+    "session_frames": 119,
+    "smc_thread_cpu_ms": 4.471333,
+    "system_thread_cpu_ms": 0.010667,
+    "timestamp": 1793879244.155377,
+    "trace_available": true,
+    "trace_bytes_total": 2266652,
+    "trace_errors": 0,
+    "trace_frames": 119,
+    "trace_generation": 1,
+    "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed"
+  }
+}

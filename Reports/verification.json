@@ -1,0 +1,178 @@
+{
+  "probe": {
+    "type": "summary",
+    "samples": 240,
+    "duration_seconds": 60.007764,
+    "observed_hz": 3.999482,
+    "interval_p50_ms": 249.9975,
+    "interval_p95_ms": 254.1865,
+    "interval_max_ms": 255.069333,
+    "within_200_350_ms_percent": 100.0,
+    "missed_deadlines": 0,
+    "self_cpu_average_percent_one_core": 2.34502,
+    "self_cpu_p50_percent_one_core": 2.385221,
+    "self_cpu_p95_percent_one_core": 2.602176,
+    "max_rss_bytes": 2588672
+  },
+  "trace": {
+    "type": "summary",
+    "frames": 120,
+    "source_seconds": 30.0,
+    "events": 3012725,
+    "dropped_notifications": 0,
+    "discontinuities": 0,
+    "abi_errors": 0,
+    "table_overflows": 0,
+    "publication_hz": 3.999594,
+    "publication_p50_ms": 234.54125,
+    "publication_p95_ms": 284.2975,
+    "self_cpu_average_percent_one_core": 5.120013,
+    "self_cpu_p50_percent_one_core": 2.9132,
+    "max_rss_bytes": 45137920
+  },
+  "frame_count": 120,
+  "core_count": 36,
+  "invalid_core_frame_sums": [],
+  "ten_second_complete_buckets": 3,
+  "publication_intervals_in_200_350_ms_percent": 100.0,
+  "publication_max_ms": 291.023292,
+  "steady_state_percent_by_kind": {
+    "idle": 94.7573414190613,
+    "interrupt": 0.05095506867816092,
+    "system": 0.22333855344827586,
+    "application": 4.96836495881226
+  },
+  "control_validation": {
+    "pid": 28653,
+    "window_seconds": 28.75,
+    "attributed_seconds": 20.937620235,
+    "counter_seconds": 21.029463042,
+    "error_percentage_points": -0.3194532417391304,
+    "reference": "independent libproc process CPU counter; not an independent per-core profiler"
+  },
+  "core_only_probe": {
+    "type": "summary",
+    "samples": 240,
+    "duration_seconds": 60.005238,
+    "observed_hz": 3.999651,
+    "interval_p50_ms": 249.999291,
+    "interval_p95_ms": 254.583375,
+    "interval_max_ms": 260.063792,
+    "within_200_350_ms_percent": 100.0,
+    "missed_deadlines": 0,
+    "self_cpu_average_percent_one_core": 0.069687,
+    "self_cpu_p50_percent_one_core": 0.068952,
+    "self_cpu_p95_percent_one_core": 0.093762,
+    "max_rss_bytes": 2375680
+  },
+  "updated_live_trace": {
+    "type": "summary",
+    "frames": 40,
+    "source_seconds": 10.0,
+    "events": 345626,
+    "dropped_notifications": 0,
+    "discontinuities": 0,
+    "abi_errors": 0,
+    "table_overflows": 0,
+    "publication_hz": 4.008556,
+    "publication_p50_ms": 233.861792,
+    "publication_p95_ms": 293.059334,
+    "self_cpu_average_percent_one_core": 6.99005,
+    "self_cpu_p50_percent_one_core": 3.6004,
+    "max_rss_bytes": 35831808
+  },
+  "instruments_comparison": {
+    "same_capture": true,
+    "window_start_seconds": 1.0,
+    "window_end_seconds": 9.0,
+    "core_process_pair_count": 1422,
+    "significant_pair_count": 22,
+    "reference_running_rows": 29722,
+    "maximum_error_pp": 1.62500000122634e-07,
+    "mean_error_pp": 6.534090917826257e-08,
+    "tolerance_pp": 3,
+    "passed": true,
+    "worst_pairs": [
+      {
+        "core_id": 35,
+        "pid": 29315,
+        "name": "thermo-load",
+        "thermo_percent": 5.116675575,
+        "instruments_percent": 5.1166754125,
+        "absolute_error_pp": 1.62500000122634e-07
+      },
+      {
+        "core_id": 12,
+        "pid": 29315,
+        "name": "thermo-load",
+        "thermo_percent": 14.81400005,
+        "instruments_percent": 14.813999887500001,
+        "absolute_error_pp": 1.6249999923445557e-07
+      },
+      {
+        "core_id": 15,
+        "pid": 29315,
+        "name": "thermo-load",
+        "thermo_percent": 7.116499449999999,
+        "instruments_percent": 7.1164995875,
+        "absolute_error_pp": 1.3750000071865998e-07
+      },
+      {
+        "core_id": 32,
+        "pid": 29316,
+        "name": "thermo-load",
+        "thermo_percent": 1.247781175,
+        "instruments_percent": 1.2477813125000001,
+        "absolute_error_pp": 1.3750000005252616e-07
+      },
+      {
+        "core_id": 34,
+        "pid": 29315,
+        "name": "thermo-load",
+        "thermo_percent": 5.4033583125,
+        "instruments_percent": 5.4033584,
+        "absolute_error_pp": 8.75000001343551e-08
+      },
+      {
+        "core_id": 34,
+        "pid": 29316,
+        "name": "thermo-load",
+        "thermo_percent": 1.12409735,
+        "instruments_percent": 1.1240974375000001,
+        "absolute_error_pp": 8.75000001343551e-08
+      },
+      {
+        "core_id": 33,
+        "pid": 29315,
+        "name": "thermo-load",
+        "thermo_percent": 5.11685735,
+        "instruments_percent": 5.1168572625,
+        "absolute_error_pp": 8.75000001343551e-08
+      },
+      {
+        "core_id": 32,
+        "pid": 29315,
+        "name": "thermo-load",
+        "thermo_percent": 5.2377176875,
+        "instruments_percent": 5.2377177625,
+        "absolute_error_pp": 7.499999998827889e-08
+      },
+      {
+        "core_id": 13,
+        "pid": 29316,
+        "name": "thermo-load",
+        "thermo_percent": 1.0532344,
+        "instruments_percent": 1.053234325,
+        "absolute_error_pp": 7.499999998827889e-08
+      },
+      {
+        "core_id": 14,
+        "pid": 29315,
+        "name": "thermo-load",
+        "thermo_percent": 4.6160141,
+        "instruments_percent": 4.6160140375,
+        "absolute_error_pp": 6.249999984220267e-08
+      }
+    ]
+  }
+}

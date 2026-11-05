@@ -1,0 +1,10 @@
+{
+  "method": "GUI SIGKILL -> owned pipe EOF",
+  "tested_pids": [
+    32788,
+    33151,
+    33152
+  ],
+  "remaining_pids": [],
+  "shutdown_seconds": 0.330180875
+}

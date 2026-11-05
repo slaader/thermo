@@ -1,0 +1,270 @@
+{
+  "kind": "gpu",
+  "wall_seconds": 35.57903675,
+  "worker_count": 1,
+  "workers": [
+    {
+      "commands": 30118,
+      "wall_seconds": 35.00027904166927
+    }
+  ],
+  "observations": [
+    {
+      "attribution_sum_max_error_ns": 0,
+      "cadence_p95_ms": 250.607041,
+      "cores": 36,
+      "cpu_percent": 3.103276353276353,
+      "cpu_temp": 36.703125,
+      "decode_cpu_ms_total": 59.048592,
+      "draw_cpu_ms": 1.264083,
+      "gpu_percent": 79,
+      "gpu_temp": 43.125,
+      "gpu_thread_cpu_ms": 0.056625,
+      "history_bins": 10,
+      "hottest_core_percent": 32,
+      "ingest_cpu_ms_total": 41.849699,
+      "missed": 0,
+      "pid": 33268,
+      "processes": [
+        {
+          "core_equivalents": 0.21301571233333333,
+          "name": "Codex (Renderer)",
+          "pid": 1142
+        },
+        {
+          "core_equivalents": 0.11913844999999999,
+          "name": "WindowServer",
+          "pid": 438
+        },
+        {
+          "core_equivalents": 0.05860197133333333,
+          "name": "thermo-gpu-load",
+          "pid": 33483
+        },
+        {
+          "core_equivalents": 0.05718389066666666,
+          "name": "Zen GPU Helper",
+          "pid": 3639
+        },
+        {
+          "core_equivalents": 0.054088170333333345,
+          "name": "plugin-container",
+          "pid": 23077
+        },
+        {
+          "core_equivalents": 0.04906269433333334,
+          "name": "Thermo",
+          "pid": 33268
+        },
+        {
+          "core_equivalents": 0.04590084766666667,
+          "name": "thermo-trace",
+          "pid": 33354
+        },
+        {
+          "core_equivalents": 0.03787339166666667,
+          "name": "Activity Monitor",
+          "pid": 729
+        },
+        {
+          "core_equivalents": 0.037350459333333336,
+          "name": "VTDecoderXPCService",
+          "pid": 3645
+        },
+        {
+          "core_equivalents": 0.032148193000000005,
+          "name": "coreaudiod",
+          "pid": 549
+        }
+      ],
+      "restart_delay_seconds": 1,
+      "sample_thread_cpu_ms": 4.850083,
+      "sensor_midpoint_ns": 52113284741291,
+      "sensor_ms": 63.90025,
+      "sequence": 363,
+      "session_frames": 360,
+      "smc_thread_cpu_ms": 4.890708,
+      "system_thread_cpu_ms": 0.009459,
+      "timestamp": 1793879304.4164891,
+      "trace_available": true,
+      "trace_bytes_total": 6324216,
+      "trace_errors": 0,
+      "trace_frames": 360,
+      "trace_generation": 1,
+      "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed"
+    },
+    {
+      "attribution_sum_max_error_ns": 0,
+      "cadence_p95_ms": 250.607791,
+      "cores": 36,
+      "cpu_percent": 2.459401709401709,
+      "cpu_temp": 43.40625,
+      "decode_cpu_ms_total": 66.529842,
+      "draw_cpu_ms": 1.103542,
+      "gpu_percent": 77,
+      "gpu_temp": 51.15625,
+      "gpu_thread_cpu_ms": 0.054167,
+      "history_bins": 13,
+      "hottest_core_percent": 20,
+      "ingest_cpu_ms_total": 46.246244,
+      "missed": 0,
+      "pid": 33268,
+      "processes": [
+        {
+          "core_equivalents": 0.125813609,
+          "name": "WindowServer",
+          "pid": 438
+        },
+        {
+          "core_equivalents": 0.06282113066666667,
+          "name": "thermo-gpu-load",
+          "pid": 33483
+        },
+        {
+          "core_equivalents": 0.054418195333333336,
+          "name": "Zen GPU Helper",
+          "pid": 3639
+        },
+        {
+          "core_equivalents": 0.051830333666666666,
+          "name": "plugin-container",
+          "pid": 23077
+        },
+        {
+          "core_equivalents": 0.040908902999999996,
+          "name": "Thermo",
+          "pid": 33268
+        },
+        {
+          "core_equivalents": 0.040115625333333335,
+          "name": "thermo-trace",
+          "pid": 33354
+        },
+        {
+          "core_equivalents": 0.034986872999999995,
+          "name": "VTDecoderXPCService",
+          "pid": 3645
+        },
+        {
+          "core_equivalents": 0.03170357333333333,
+          "name": "Activity Monitor",
+          "pid": 729
+        },
+        {
+          "core_equivalents": 0.031118466999999997,
+          "name": "zen",
+          "pid": 3636
+        },
+        {
+          "core_equivalents": 0.028358889333333335,
+          "name": "coreaudiod",
+          "pid": 549
+        }
+      ],
+      "restart_delay_seconds": 1,
+      "sample_thread_cpu_ms": 4.131625,
+      "sensor_midpoint_ns": 52143282309749,
+      "sensor_ms": 58.965917,
+      "sequence": 483,
+      "session_frames": 480,
+      "smc_thread_cpu_ms": 3.955166,
+      "system_thread_cpu_ms": 0.007958,
+      "timestamp": 1793879334.411673,
+      "trace_available": true,
+      "trace_bytes_total": 7556300,
+      "trace_errors": 0,
+      "trace_frames": 480,
+      "trace_generation": 1,
+      "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed"
+    },
+    {
+      "attribution_sum_max_error_ns": 0,
+      "cadence_p95_ms": 250.607791,
+      "cores": 36,
+      "cpu_percent": 2.459401709401709,
+      "cpu_temp": 43.40625,
+      "decode_cpu_ms_total": 66.529842,
+      "draw_cpu_ms": 1.103542,
+      "gpu_percent": 77,
+      "gpu_temp": 51.15625,
+      "gpu_thread_cpu_ms": 0.054167,
+      "history_bins": 13,
+      "hottest_core_percent": 20,
+      "ingest_cpu_ms_total": 46.246244,
+      "missed": 0,
+      "pid": 33268,
+      "processes": [
+        {
+          "core_equivalents": 0.125813609,
+          "name": "WindowServer",
+          "pid": 438
+        },
+        {
+          "core_equivalents": 0.06282113066666667,
+          "name": "thermo-gpu-load",
+          "pid": 33483
+        },
+        {
+          "core_equivalents": 0.054418195333333336,
+          "name": "Zen GPU Helper",
+          "pid": 3639
+        },
+        {
+          "core_equivalents": 0.051830333666666666,
+          "name": "plugin-container",
+          "pid": 23077
+        },
+        {
+          "core_equivalents": 0.040908902999999996,
+          "name": "Thermo",
+          "pid": 33268
+        },
+        {
+          "core_equivalents": 0.040115625333333335,
+          "name": "thermo-trace",
+          "pid": 33354
+        },
+        {
+          "core_equivalents": 0.034986872999999995,
+          "name": "VTDecoderXPCService",
+          "pid": 3645
+        },
+        {
+          "core_equivalents": 0.03170357333333333,
+          "name": "Activity Monitor",
+          "pid": 729
+        },
+        {
+          "core_equivalents": 0.031118466999999997,
+          "name": "zen",
+          "pid": 3636
+        },
+        {
+          "core_equivalents": 0.028358889333333335,
+          "name": "coreaudiod",
+          "pid": 549
+        }
+      ],
+      "restart_delay_seconds": 1,
+      "sample_thread_cpu_ms": 4.131625,
+      "sensor_midpoint_ns": 52143282309749,
+      "sensor_ms": 58.965917,
+      "sequence": 483,
+      "session_frames": 480,
+      "smc_thread_cpu_ms": 3.955166,
+      "system_thread_cpu_ms": 0.007958,
+      "timestamp": 1793879334.411673,
+      "trace_available": true,
+      "trace_bytes_total": 7556300,
+      "trace_errors": 0,
+      "trace_frames": 480,
+      "trace_generation": 1,
+      "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed"
+    }
+  ],
+  "maximum_cpu_percent": 3.103276353276353,
+  "maximum_gpu_percent": 79,
+  "maximum_single_core_percent": 32,
+  "trace_errors_added": 0,
+  "missed_added": 0
+}

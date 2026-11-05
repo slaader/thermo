@@ -1,0 +1,107 @@
+{
+  "wall_seconds": 60.045764791,
+  "processes": {
+    "Thermo": {
+      "pid": 33729,
+      "average_cpu_percent_one_core": 7.277782230288123,
+      "p50_cpu_percent_one_core": 7.0067009596744505,
+      "p95_cpu_percent_one_core": 8.060981323713957,
+      "rss_start_bytes": 127467520,
+      "rss_end_bytes": 129499136,
+      "rss_max_bytes": 129499136
+    },
+    "thermo-trace": {
+      "pid": 33811,
+      "average_cpu_percent_one_core": 6.761509348963335,
+      "p50_cpu_percent_one_core": 6.974049348946849,
+      "p95_cpu_percent_one_core": 8.044217389794408,
+      "rss_start_bytes": 38666240,
+      "rss_end_bytes": 39698432,
+      "rss_max_bytes": 39698432
+    }
+  },
+  "app_diagnostics": {
+    "attribution_sum_max_error_ns": 0,
+    "cadence_p95_ms": 250.117458,
+    "cores": 36,
+    "cpu_percent": 2.4586894586894585,
+    "cpu_temp": 34.5625,
+    "decode_cpu_ms_total": 27.928664,
+    "draw_cpu_ms": 2.369624,
+    "gpu_percent": 0,
+    "gpu_temp": 33.40625,
+    "gpu_thread_cpu_ms": 0.13125,
+    "history_bins": 7,
+    "hottest_core_percent": 20,
+    "ingest_cpu_ms_total": 17.198631,
+    "missed": 0,
+    "pid": 33729,
+    "processes": [
+      {
+        "core_equivalents": 0.15371890672727273,
+        "name": "WindowServer",
+        "pid": 438
+      },
+      {
+        "core_equivalents": 0.12233336690909091,
+        "name": "Zen GPU Helper",
+        "pid": 3639
+      },
+      {
+        "core_equivalents": 0.07836944290909091,
+        "name": "plugin-container",
+        "pid": 23077
+      },
+      {
+        "core_equivalents": 0.0731646449090909,
+        "name": "Thermo",
+        "pid": 33729
+      },
+      {
+        "core_equivalents": 0.07026659709090909,
+        "name": "thermo-trace",
+        "pid": 33811
+      },
+      {
+        "core_equivalents": 0.05364748345454545,
+        "name": "zen",
+        "pid": 3636
+      },
+      {
+        "core_equivalents": 0.044652324,
+        "name": "VTDecoderXPCService",
+        "pid": 3645
+      },
+      {
+        "core_equivalents": 0.04282476290909091,
+        "name": "coreaudiod",
+        "pid": 549
+      },
+      {
+        "core_equivalents": 0.030711069272727275,
+        "name": "Codex (Renderer)",
+        "pid": 1142
+      },
+      {
+        "core_equivalents": 0.022584173454545456,
+        "name": "Activity Monitor",
+        "pid": 729
+      }
+    ],
+    "restart_delay_seconds": 1,
+    "sample_thread_cpu_ms": 9.110209,
+    "sensor_midpoint_ns": 52565787452603,
+    "sensor_ms": 69.325625,
+    "sequence": 242,
+    "session_frames": 240,
+    "smc_thread_cpu_ms": 7.546916,
+    "system_thread_cpu_ms": 0.02075,
+    "timestamp": 1793879756.923887,
+    "trace_available": true,
+    "trace_bytes_total": 2607196,
+    "trace_errors": 0,
+    "trace_frames": 240,
+    "trace_generation": 1,
+    "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed"
+  }
+}

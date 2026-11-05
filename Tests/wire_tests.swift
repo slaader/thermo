@@ -1,0 +1,48 @@
+import Foundation
+@main struct WireTests {
+    static func main() throws {
+        func packet() -> Data {
+            var d = Data(repeating:0,count:248)
+            func set<T:FixedWidthInteger>(_ v:T,_ n:Int) { var x = v.littleEndian;withUnsafeBytes(of:&x) { d.replaceSubrange(n..<(n+$0.count),with:$0) } }
+            set(UInt32(0x54484d31),0);set(UInt16(1),4);set(UInt32(248),8);set(UInt32(1),12)
+            set(UInt64(0),16);set(UInt64(1_000_000_000),24);set(UInt64(1_250_000_000),32);set(UInt32(2),40);set(UInt32(2),44)
+            for (i,pid) in [10,20].enumerated() {
+                let o = 48+i*84;set(UInt32(i),o);set(UInt32(pid),o+4);set(UInt64(pid*100),o+8);set(UInt32(1),o+16)
+                d.replaceSubrange((o+20)..<(o+21),with:[UInt8(65+i)])
+                let v = 216+i*16;set(UInt32(0),v);set(UInt32(i),v+4);set(UInt64(i==0 ? 200_000_000 : 50_000_000),v+8)
+            }
+            return d
+        }
+        let d = packet();let size = try Wire.frameSize(d);precondition(size==248)
+        let f = try Wire.decode(d,cores:1)
+        precondition(f.cores[0].shares[0].time_ns==200_000_000 && f.cores[0].shares[1].time_ns==50_000_000)
+        precondition(f.cores[0].shares[0].pid==10 && f.cores[0].shares[1].name=="B")
+        func rejected(_ data:Data, cores:Int = 1) {
+            do { _ = try Wire.decode(data,cores:cores);fatalError("Malformed frame accepted") } catch {}
+        }
+        rejected(d.dropLast());rejected(d,cores:2)
+        for (offset,value) in [(0,UInt8(0)),(4,2),(6,1),(40,255),(216,255),(220,255),(224,255)] {
+            var broken = d;broken[offset] = value;rejected(broken)
+        }
+        for count in 0..<48 { let size = try Wire.frameSize(Data(d.prefix(count)));precondition(size == nil) }
+        var bin = HistoryBin(id:0,cpu:[0],cpuWeight:[0],attribution:[[:]])
+        bin.merge(f);precondition(bin.attribution[0].count==2 && bin.traceDuration==0.25)
+        bin.compacted = true
+        let late = TraceFrame(type:"attribution",sequence:1,start_ns:1_250_000_000,end_ns:1_500_000_000,cores:[CoreShares(core_id:0,shares:[Share(kind:"application",pid:30,task_id:3000,name:"Late",time_ns:250_000_000)])],dropped_notifications:0,discontinuities:0)
+        bin.merge(late)
+        precondition(bin.attribution[0].values.filter { $0.kind=="application" }.count==2)
+        precondition(bin.attribution[0].values.first { $0.kind=="other" }?.ns==250_000_000)
+        precondition(bin.attribution[0].values.reduce(UInt64(0)) { $0+$1.ns }==500_000_000)
+        var cadence = CadenceStats();cadence.record(250_000_000);cadence.record(500_000_000);cadence.record(2_000_000_000)
+        precondition(cadence.missed==8 && cadence.maximumMS==2000)
+        var policy = TraceRestartPolicy()
+        for expected in [1.0,2,4,8,16,32,60,60] {
+            policy.beginSession();policy.acceptedFrame()
+            precondition(policy.afterExit(failed:true)==expected)
+        }
+        policy.beginSession();for _ in 0..<240 { policy.acceptedFrame() }
+        precondition(policy.afterExit(failed:true)==1 && policy.afterExit(failed:false)==0.2)
+        print("PASS: late-frame compaction retains exact sums; restart backoff survives short sessions and resets after 60s")
+        print("PASS: actual binary decoder 80/20, task metadata, truncation, version, flags, counts, indices and exact sums")
+    }
+}

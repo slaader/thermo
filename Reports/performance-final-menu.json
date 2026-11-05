@@ -1,0 +1,110 @@
+{
+  "wall_seconds": 60.049012542,
+  "processes": {
+    "Thermo": {
+      "pid": 34412,
+      "observed_seconds": 60.049012542,
+      "average_cpu_percent_one_core": 6.111674188535732,
+      "p50_cpu_percent_one_core": 5.996289463294229,
+      "p95_cpu_percent_one_core": 7.9999440003920075,
+      "rss_start_bytes": 103120896,
+      "rss_end_bytes": 108265472,
+      "rss_max_bytes": 108281856
+    },
+    "thermo-trace": {
+      "pid": 34416,
+      "observed_seconds": 60.049012542,
+      "average_cpu_percent_one_core": 9.94187872086058,
+      "p50_cpu_percent_one_core": 9.999038260965566,
+      "p95_cpu_percent_one_core": 15.929024916248514,
+      "rss_start_bytes": 52822016,
+      "rss_end_bytes": 62210048,
+      "rss_max_bytes": 62210048
+    }
+  },
+  "app_diagnostics": {
+    "attribution_sum_max_error_ns": 0,
+    "cadence_max_ms": 251.320417,
+    "cadence_p95_ms": 250.069375,
+    "cores": 36,
+    "cpu_percent": 3.0484330484330484,
+    "cpu_temp": 36.703125,
+    "decode_cpu_ms_total": 120.65595,
+    "draw_cpu_ms": 0.444125,
+    "gpu_percent": 0,
+    "gpu_temp": 33.484375,
+    "gpu_thread_cpu_ms": 0.144375,
+    "history_bins": 30,
+    "hottest_core_percent": 25,
+    "ingest_cpu_ms_total": 77.319551,
+    "missed": 0,
+    "pid": 34412,
+    "processes": [
+      {
+        "core_equivalents": 0.22348746000000003,
+        "name": "WindowServer",
+        "pid": 438
+      },
+      {
+        "core_equivalents": 0.217981025,
+        "name": "Zen GPU Helper",
+        "pid": 3639
+      },
+      {
+        "core_equivalents": 0.1033479435,
+        "name": "thermo-trace",
+        "pid": 34416
+      },
+      {
+        "core_equivalents": 0.0931784515,
+        "name": "plugin-container",
+        "pid": 8605
+      },
+      {
+        "core_equivalents": 0.054115003499999995,
+        "name": "Thermo",
+        "pid": 34412
+      },
+      {
+        "core_equivalents": 0.052439235,
+        "name": "zen",
+        "pid": 3636
+      },
+      {
+        "core_equivalents": 0.049907332,
+        "name": "VTDecoderXPCService",
+        "pid": 3645
+      },
+      {
+        "core_equivalents": 0.020750768499999996,
+        "name": "SkyComputerUseService",
+        "pid": 1497
+      },
+      {
+        "core_equivalents": 0.020749667000000003,
+        "name": "Codex (Renderer)",
+        "pid": 1142
+      },
+      {
+        "core_equivalents": 0.019403127,
+        "name": "ps",
+        "pid": 34826
+      }
+    ],
+    "restart_delay_seconds": 1,
+    "sample_thread_cpu_ms": 7.510833,
+    "sensor_midpoint_ns": 53252287204166,
+    "sensor_ms": 68.516583,
+    "sequence": 1205,
+    "session_frames": 1203,
+    "smc_thread_cpu_ms": 7.168125,
+    "system_thread_cpu_ms": 0.009917,
+    "timestamp": 1793880443.425819,
+    "trace_available": true,
+    "trace_bytes_total": 13681180,
+    "trace_errors": 0,
+    "trace_frames": 1203,
+    "trace_generation": 1,
+    "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed"
+  }
+}

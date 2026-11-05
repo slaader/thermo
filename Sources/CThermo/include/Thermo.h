@@ -1,0 +1,30 @@
+#ifndef THERMO_H
+#define THERMO_H
+#include <stdint.h>
+#include <stddef.h>
+
+#define THERMO_MAX_CORES 1024
+typedef struct { uint32_t user, system, idle, nice; } thermo_cpu_ticks;
+typedef struct {
+    int32_t pid;
+    uint64_t start_sec, start_usec, cpu_ns, observed_ns;
+    char name[64];
+} thermo_process;
+
+uint64_t thermo_now_ns(void);
+uint64_t thermo_thread_cpu_ns(void);
+uint64_t thermo_mach_to_ns(uint64_t ticks);
+int thermo_read_cpus(thermo_cpu_ticks *out, size_t capacity, uint32_t *count);
+int thermo_read_processes(thermo_process *out, size_t capacity);
+double thermo_cpu_fraction(thermo_cpu_ticks previous, thermo_cpu_ticks current);
+typedef struct thermo_sensors thermo_sensors;
+typedef struct {
+    double cpu_temp, gpu_temp, memory_temp, ssd_temp, fan0, fan1, gpu_percent;
+    uint32_t cpu_sensors, gpu_sensors;
+    uint64_t memory_used, memory_total, swap_used;
+    double smc_cpu_ms, gpu_cpu_ms, system_cpu_ms;
+} thermo_hardware;
+thermo_sensors *thermo_sensors_create(void);
+void thermo_sensors_destroy(thermo_sensors *);
+void thermo_sensors_read(thermo_sensors *, thermo_hardware *);
+#endif

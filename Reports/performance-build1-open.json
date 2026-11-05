@@ -1,0 +1,93 @@
+{
+  "wall_seconds": 30.047318125,
+  "processes": {
+    "Thermo": {
+      "pid": 30788,
+      "average_cpu_percent_one_core": 16.840105259810112,
+      "p50_cpu_percent_one_core": 15.992395840179782,
+      "p95_cpu_percent_one_core": 21.942850744891686,
+      "rss_start_bytes": 160251904,
+      "rss_end_bytes": 162971648,
+      "rss_max_bytes": 162971648
+    },
+    "thermo-trace": {
+      "pid": 30793,
+      "average_cpu_percent_one_core": 15.442309961564998,
+      "p50_cpu_percent_one_core": 14.96527691890665,
+      "p95_cpu_percent_one_core": 18.006780309071136,
+      "rss_start_bytes": 72105984,
+      "rss_end_bytes": 72433664,
+      "rss_max_bytes": 72433664
+    }
+  },
+  "app_diagnostics": {
+    "cadence_p95_ms": 252.135458,
+    "cores": 36,
+    "cpu_percent": 8.089495850365417,
+    "cpu_temp": 33.578125,
+    "gpu_percent": 0,
+    "gpu_temp": 31.703125,
+    "history_bins": 31,
+    "missed": 0,
+    "pid": 30788,
+    "processes": [
+      {
+        "core_equivalents": 0.22346595297369726,
+        "name": "WindowServer",
+        "pid": 438
+      },
+      {
+        "core_equivalents": 0.1638338213734116,
+        "name": "Thermo",
+        "pid": 30788
+      },
+      {
+        "core_equivalents": 0.14723549191440333,
+        "name": "thermo-trace",
+        "pid": 30793
+      },
+      {
+        "core_equivalents": 0.14326122737656619,
+        "name": "mediaanalysisd",
+        "pid": 765
+      },
+      {
+        "core_equivalents": 0.10502747858460981,
+        "name": "Zen GPU Helper",
+        "pid": 3639
+      },
+      {
+        "core_equivalents": 0.08389018902250577,
+        "name": "plugin-container",
+        "pid": 23077
+      },
+      {
+        "core_equivalents": 0.07858232240839212,
+        "name": "sample",
+        "pid": 31178
+      },
+      {
+        "core_equivalents": 0.05345156349495318,
+        "name": "VTDecoderXPCService",
+        "pid": 3645
+      },
+      {
+        "core_equivalents": 0.04590964009210901,
+        "name": "zen",
+        "pid": 3636
+      },
+      {
+        "core_equivalents": 0.04503355406828023,
+        "name": "SkyComputerUseService",
+        "pid": 1497
+      }
+    ],
+    "sensor_ms": 56.389625,
+    "sequence": 1219,
+    "timestamp": 1793877468.741605,
+    "trace_available": true,
+    "trace_errors": 0,
+    "trace_frames": 1217,
+    "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed"
+  }
+}

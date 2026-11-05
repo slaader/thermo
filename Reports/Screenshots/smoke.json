@@ -1,0 +1,15 @@
+{
+  "core_count" : 36,
+  "pin_action_passed" : true,
+  "rendered_attribution_max_sum_error_seconds" : 0,
+  "rendered_states" : [
+    "overview",
+    "core",
+    "history",
+    "application"
+  ],
+  "sequence" : 120,
+  "trace_available" : true,
+  "trace_errors" : 0,
+  "trace_frames" : 118
+}

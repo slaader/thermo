@@ -1,0 +1,85 @@
+{
+  "attribution_sum_max_error_ns": 0,
+  "cadence_max_ms": 250.29825,
+  "cadence_p95_ms": 250.0655,
+  "cores": 36,
+  "cpu_percent": 4.9497863247863245,
+  "cpu_temp": 34.84375,
+  "decode_cpu_ms_total": 77.977783,
+  "draw_cpu_ms": 0.546125,
+  "gpu_percent": 18,
+  "gpu_temp": 32.953125,
+  "gpu_thread_cpu_ms": 0.070625,
+  "history_bins": 22,
+  "hottest_core_percent": 29.166666666666668,
+  "ingest_cpu_ms_total": 49.182635,
+  "missed": 0,
+  "pid": 34412,
+  "processes": [
+    {
+      "core_equivalents": 0.21617344700000007,
+      "name": "WindowServer",
+      "pid": 438
+    },
+    {
+      "core_equivalents": 0.09185469449999999,
+      "name": "thermo-trace",
+      "pid": 34416
+    },
+    {
+      "core_equivalents": 0.06724534549999998,
+      "name": "Zen GPU Helper",
+      "pid": 3639
+    },
+    {
+      "core_equivalents": 0.06460618,
+      "name": "plugin-container",
+      "pid": 23077
+    },
+    {
+      "core_equivalents": 0.0588516835,
+      "name": "Codex (Renderer)",
+      "pid": 1142
+    },
+    {
+      "core_equivalents": 0.0555725945,
+      "name": "Thermo",
+      "pid": 34412
+    },
+    {
+      "core_equivalents": 0.0511052055,
+      "name": "Codex (Service)",
+      "pid": 977
+    },
+    {
+      "core_equivalents": 0.037860896000000005,
+      "name": "zen",
+      "pid": 3636
+    },
+    {
+      "core_equivalents": 0.037544926,
+      "name": "VTDecoderXPCService",
+      "pid": 3645
+    },
+    {
+      "core_equivalents": 0.03681656399999999,
+      "name": "coreaudiod",
+      "pid": 549
+    }
+  ],
+  "restart_delay_seconds": 1,
+  "sample_thread_cpu_ms": 7.069292,
+  "sensor_midpoint_ns": 53162284383895,
+  "sensor_ms": 63.117541,
+  "sequence": 845,
+  "session_frames": 843,
+  "smc_thread_cpu_ms": 5.280667,
+  "system_thread_cpu_ms": 0.01575,
+  "timestamp": 1793880353.4200048,
+  "trace_available": true,
+  "trace_bytes_total": 8981976,
+  "trace_errors": 0,
+  "trace_frames": 843,
+  "trace_generation": 1,
+  "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed"
+}

@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+*.trace/
+*.ktrace
+*.ndjson
+Reports/raw/
+
+Build/

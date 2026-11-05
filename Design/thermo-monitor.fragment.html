@@ -1,0 +1,404 @@
+<style>
+  #thermo-proposal { color-scheme: light dark; }
+  #thermo-proposal .tm-product {
+    --tm-bg: light-dark(#e9eaf0,#17181d); --tm-surface: light-dark(#ffffff,#222329);
+    --tm-tile: light-dark(#f2f3f7,#2b2c34); --tm-track: light-dark(#e2e3ed,#373847);
+    --tm-text: light-dark(#20212a,#f5f5f8); --tm-muted: light-dark(#616373,#a6a8b7);
+    --tm-line: light-dark(#d9dae3,#3b3c47); --tm-purple: light-dark(#6249db,#9b88ff);
+    --tm-cyan: light-dark(#007fa0,#54d5e5); --tm-pink: light-dark(#c43187,#ee70bb);
+    --tm-warm: light-dark(#9b5c06,#f5c06f); --tm-green: light-dark(#277454,#79c9a4);
+    font: 400 14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    color: var(--tm-text); background: var(--tm-bg); border-radius: 20px;
+    overflow: clip; min-width: 0; min-height: 830px; padding-bottom: 22px;
+  }
+  #thermo-proposal .tm-product * { box-sizing: border-box; }
+  #thermo-proposal .tm-product button, #thermo-proposal .tm-product select { font: inherit; }
+  #thermo-proposal .tm-product button { color: inherit; cursor: inherit; }
+  #thermo-proposal .tm-product [hidden] { display: none !important; }
+  #thermo-proposal .tm-osbar { height: 48px; display: flex; align-items: center; gap: 15px; padding: 0 20px; border-bottom: 1px solid var(--tm-line); background: var(--tm-surface); }
+  #thermo-proposal .tm-brand { font-size: 15px; font-weight: 500; letter-spacing: -.3px; display:flex; align-items:center; gap:8px; }
+  #thermo-proposal .tm-brand svg { width:17px; height:17px; }
+  #thermo-proposal .tm-demolabel { font-size: 11px; color: var(--tm-muted); }
+  #thermo-proposal .tm-tray { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  #thermo-proposal .tm-menubutton { display: flex; align-items: center; justify-content: center; gap:7px; background: transparent; border: 0; border-radius: 7px; padding: 5px 8px; min-height: 34px; }
+  #thermo-proposal .tm-menubutton:hover, #thermo-proposal .tm-menubutton[aria-pressed="true"] { background: var(--tm-track); }
+  #thermo-proposal .tm-menu-bars { height: 22px; display:flex; align-items:end; gap:2px; width:30px; }
+  #thermo-proposal .tm-menu-bars span { width:4px; background:var(--tm-text); border-radius:1px; }
+  #thermo-proposal .tm-menu-bars span:last-child { background:var(--tm-pink); }
+  #thermo-proposal .tm-tray-ring { width:25px; height:25px; display:block; }
+  #thermo-proposal .tm-menu-cores { display:flex; align-items:end; gap:1px; height:22px; width:143px; }
+  #thermo-proposal .tm-menu-cores span { flex:1; min-width:1px; background:var(--tm-purple); border-radius:1px; }
+  #thermo-proposal .tm-clock { margin-left:10px; padding-right:92px; font-size:12px; white-space:nowrap; }
+  #thermo-proposal .tm-panel { width: min(780px,calc(100% - 32px)); margin:18px auto 0; background:var(--tm-surface); border-radius:22px; padding:20px; box-shadow:0 12px 32px #00000018; }
+  #thermo-proposal .tm-header { display:flex; align-items:center; gap:12px; margin-bottom:18px; }
+  #thermo-proposal .tm-heading { font-size:18px; font-weight:500; letter-spacing:-.4px; margin:0; }
+  #thermo-proposal .tm-subtitle { color:var(--tm-muted); font-size:12px; margin-top:1px; }
+  #thermo-proposal .tm-header-actions { display:flex; align-items:center; gap:5px; margin-left:auto; }
+  #thermo-proposal .tm-iconbutton { background:transparent; border:0; border-radius:7px; width:32px; height:32px; padding:7px; display:grid; place-items:center; }
+  #thermo-proposal .tm-iconbutton svg { width:17px; height:17px; }
+  #thermo-proposal .tm-iconbutton:hover, #thermo-proposal .tm-iconbutton[aria-pressed="true"] { background:var(--tm-track); }
+  #thermo-proposal .tm-metrics { display:grid; grid-template-columns:1.2fr 1fr; gap:12px; }
+  #thermo-proposal .tm-widget { border:0; background:var(--tm-tile); border-radius:18px; padding:17px; min-width:0; text-align:left; }
+  #thermo-proposal button.tm-widget { width:100%; transition:background .15s ease; }
+  #thermo-proposal button.tm-widget:hover { background:color-mix(in srgb,var(--tm-track) 70%,var(--tm-tile)); }
+  #thermo-proposal .tm-widget-title { display:flex; align-items:center; gap:7px; color:var(--tm-muted); font-size:13px; margin:0 0 9px; }
+  #thermo-proposal .tm-widget-title svg { width:16px; height:16px; }
+  #thermo-proposal .tm-value-row { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; }
+  #thermo-proposal .tm-value { font-size:34px; line-height:1.08; font-weight:500; letter-spacing:-1.5px; font-variant-numeric:tabular-nums; }
+  #thermo-proposal .tm-value .tm-unit { font-size:22px; letter-spacing:-.3px; color:var(--tm-muted); }
+  #thermo-proposal .tm-state { color:var(--tm-warm); font-size:12px; display:flex; align-items:center; gap:5px; }
+  #thermo-proposal .tm-state-dot { width:6px; height:6px; border-radius:50%; background:var(--tm-warm); display:inline-block; }
+  #thermo-proposal .tm-caption { color:var(--tm-muted); font-size:12px; }
+  #thermo-proposal .tm-history { display:flex; align-items:end; height:71px; gap:3px; margin-top:16px; position:relative; }
+  #thermo-proposal .tm-history span { border-radius:2px; flex:1; background:var(--tm-pink); min-height:2px; z-index:1; }
+  #thermo-proposal .tm-history::before { content:""; position:absolute; inset:0; background:repeating-linear-gradient(to top,transparent,transparent calc(20% - 1px),var(--tm-line) calc(20% - 1px),var(--tm-line) 20%); opacity:.4; }
+  #thermo-proposal .tm-axis { display:flex; justify-content:space-between; font-size:11px; color:var(--tm-muted); margin-top:6px; }
+  #thermo-proposal .tm-load-layout { display:flex; align-items:center; justify-content:space-between; gap:15px; margin-top:13px; }
+  #thermo-proposal .tm-big-ring { width:108px; height:108px; flex:none; }
+  #thermo-proposal .tm-load-legend { display:grid; gap:13px; flex:1; }
+  #thermo-proposal .tm-load-legend > div { display:grid; grid-template-columns:10px 1fr auto; align-items:center; column-gap:7px; }
+  #thermo-proposal .tm-swatch { width:7px; height:7px; border-radius:50%; background:var(--tm-purple); }
+  #thermo-proposal .tm-swatch.tm-gpu { background:var(--tm-cyan); }
+  #thermo-proposal .tm-load-number { font-size:21px; font-weight:500; font-variant-numeric:tabular-nums; }
+  #thermo-proposal .tm-load-foot { margin-top:14px; display:flex; gap:10px; flex-wrap:wrap; font-size:12px; color:var(--tm-muted); }
+  #thermo-proposal .tm-core-summary { margin-top:8px; font-size:12px; color:var(--tm-muted); }
+  #thermo-proposal .tm-core-summary strong { font-weight:500; color:var(--tm-text); }
+  #thermo-proposal .tm-core-heading { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; margin:14px 0 9px; font-size:12px; }
+  #thermo-proposal .tm-core-heading span { color:var(--tm-muted); }
+  #thermo-proposal .tm-core-grid { display:grid; grid-template-columns:repeat(18,minmax(0,1fr)); gap:6px; margin-bottom:10px; }
+  #thermo-proposal .tm-core { min-width:0; text-align:center; border:0; padding:0; background:transparent; }
+  #thermo-proposal .tm-core:hover .tm-core-track { background:var(--tm-line); }
+  #thermo-proposal .tm-core-track { height:42px; display:flex; align-items:end; background:var(--tm-track); border-radius:3px; overflow:hidden; }
+  #thermo-proposal .tm-core-track span { width:100%; background:var(--tm-purple); }
+  #thermo-proposal .tm-core-number { display:block; font-size:11px; color:var(--tm-muted); margin-top:3px; }
+  #thermo-proposal .tm-thread-rows { display:grid; gap:7px; margin:9px 0 12px; }
+  #thermo-proposal .tm-thread-row { display:grid; grid-template-columns:70px minmax(0,1fr) 42px; gap:10px; align-items:center; font-size:12px; font-variant-numeric:tabular-nums; }
+  #thermo-proposal .tm-thread-row > span:last-child { text-align:right; }
+  #thermo-proposal .tm-thread-track { height:6px; background:var(--tm-track); border-radius:4px; overflow:hidden; }
+  #thermo-proposal .tm-thread-track span { display:block; height:100%; background:var(--tm-purple); }
+  #thermo-proposal .tm-core-history span { background:var(--tm-purple); }
+  #thermo-proposal .tm-attribution-row { display:grid; grid-template-columns:minmax(100px,1fr) minmax(30px,1fr) 40px 42px; gap:10px; align-items:center; font-size:12px; padding:9px 0; border:0; background:transparent; width:100%; text-align:left; }
+  #thermo-proposal .tm-attribution-row > span:nth-last-child(-n+2) { text-align:right; font-variant-numeric:tabular-nums; }
+  #thermo-proposal .tm-attribution-row .tm-thread-track span { background:var(--tm-purple); }
+  #thermo-proposal .tm-attribution-row[data-process="zen"] .tm-thread-track span { background:var(--tm-cyan); }
+  #thermo-proposal .tm-small-metrics { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:12px; }
+  #thermo-proposal .tm-small-metrics .tm-widget { padding:13px 15px; }
+  #thermo-proposal .tm-small-value { font-size:19px; font-weight:500; font-variant-numeric:tabular-nums; letter-spacing:-.3px; }
+  #thermo-proposal .tm-small-metrics .tm-widget-title { margin-bottom:5px; font-size:12px; }
+  #thermo-proposal .tm-sectiontitle { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin:22px 0 7px; }
+  #thermo-proposal .tm-sectiontitle h3 { font-size:14px; font-weight:500; margin:0; }
+  #thermo-proposal .tm-process { display:grid; grid-template-columns:32px minmax(0,1fr) auto 16px; align-items:center; gap:10px; background:transparent; border:0; border-radius:10px; width:100%; padding:10px 8px; text-align:left; }
+  #thermo-proposal .tm-process:hover, #thermo-proposal .tm-process[aria-pressed="true"] { background:var(--tm-tile); }
+  #thermo-proposal .tm-appglyph { width:30px; height:30px; border-radius:8px; background:var(--tm-track); display:grid; place-items:center; }
+  #thermo-proposal .tm-appglyph svg { width:17px; height:17px; }
+  #thermo-proposal .tm-process-name { font-weight:500; }
+  #thermo-proposal .tm-process-context { color:var(--tm-muted); font-size:12px; }
+  #thermo-proposal .tm-process-stat { text-align:right; font-variant-numeric:tabular-nums; }
+  #thermo-proposal .tm-process-stat strong { font-weight:500; }
+  #thermo-proposal .tm-chevron { width:14px; height:14px; color:var(--tm-muted); }
+  #thermo-proposal .tm-detail { margin-top:12px; border-top:1px solid var(--tm-line); padding-top:16px; }
+  #thermo-proposal .tm-detail-head { display:flex; gap:10px; align-items:center; margin-bottom:10px; }
+  #thermo-proposal .tm-detail-head h3 { font-size:15px; font-weight:500; margin:0; }
+  #thermo-proposal .tm-detail .tm-detail-close { margin-left:auto; }
+  #thermo-proposal .tm-detail p { margin:0; color:var(--tm-muted); font-size:13px; }
+  #thermo-proposal .tm-evidence { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:12px 0; }
+  #thermo-proposal .tm-evidence > div { background:var(--tm-tile); border-radius:12px; padding:11px 13px; }
+  #thermo-proposal .tm-evidence-label { font-size:11px; color:var(--tm-muted); }
+  #thermo-proposal .tm-evidence-value { font-size:15px; margin-top:2px; font-variant-numeric:tabular-nums; }
+  #thermo-proposal .tm-action { border:0; border-radius:8px; padding:7px 10px; background:var(--tm-track); color:var(--tm-text); font-size:12px; display:inline-flex; align-items:center; gap:6px; }
+  #thermo-proposal .tm-action svg { width:14px; height:14px; }
+  #thermo-proposal .tm-suggestion { margin-top:10px !important; }
+  #thermo-proposal .tm-footer { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; margin-top:17px; padding-top:12px; border-top:1px solid var(--tm-line); font-size:11px; color:var(--tm-muted); }
+  #thermo-proposal .tm-settings { margin-bottom:12px; padding:12px; background:var(--tm-tile); border-radius:12px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  #thermo-proposal .tm-settings label { display:flex; align-items:center; gap:7px; font-size:12px; }
+  #thermo-proposal .tm-settings select { background:var(--tm-surface); color:var(--tm-text); border:1px solid var(--tm-line); border-radius:6px; padding:4px; max-width:100%; }
+  #thermo-proposal .tm-inline-note { font-size:12px; color:var(--tm-muted); margin:0 0 11px; }
+  #thermo-proposal .tm-sensor-rows { display:grid; gap:7px; padding:8px 0; }
+  #thermo-proposal .tm-sensor-rows > div { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
+  #thermo-proposal .tm-sensor-rows span { font-size:12px; color:var(--tm-muted); }
+  #thermo-proposal .tm-sensor-rows strong { font-size:13px; font-weight:500; font-variant-numeric:tabular-nums; }
+  #thermo-proposal .tm-hidden-menu-note { padding:32px; text-align:center; color:var(--tm-muted); }
+  #thermo-proposal .tm-desktop { padding:25px; margin-top:0; background:linear-gradient(135deg,light-dark(#dde4f4,#202639),light-dark(#e3e7e7,#243a3c)); min-height:780px; }
+  #thermo-proposal .tm-desktop-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; margin-bottom:20px; }
+  #thermo-proposal .tm-desktop-head h2 { font-size:17px; font-weight:500; margin:0; }
+  #thermo-proposal .tm-board { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:15px; }
+  #thermo-proposal .tm-board .tm-widget { background:var(--tm-surface); border-radius:22px; padding:21px; }
+  #thermo-proposal .tm-wide-tile { grid-column:span 2; }
+  #thermo-proposal .tm-board .tm-history { height:100px; margin-top:22px; }
+  #thermo-proposal .tm-widget-top { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
+  #thermo-proposal .tm-widget-top .tm-widget-title { margin:0; }
+  #thermo-proposal .tm-widget-top .tm-iconbutton { margin-left:auto; width:25px; height:25px; padding:4px; }
+  #thermo-proposal .tm-widget-pin { margin-left:auto; width:14px; height:14px; color:var(--tm-muted); }
+  #thermo-proposal .tm-board .tm-value { font-size:39px; }
+  #thermo-proposal .tm-board .tm-process { padding:10px 0; gap:7px; }
+  #thermo-proposal .tm-board .tm-process-name { font-size:12px; }
+  #thermo-proposal .tm-board .tm-process-context { font-size:11px; }
+  #thermo-proposal .tm-board .tm-process-stat { font-size:12px; }
+  #thermo-proposal .tm-compact-legend { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; font-size:12px; color:var(--tm-muted); }
+  #thermo-proposal .tm-memory-meter { display:flex; height:7px; border-radius:5px; background:var(--tm-track); margin:20px 0 12px; overflow:hidden; }
+  #thermo-proposal .tm-memory-meter span { width:18%; background:var(--tm-purple); }
+  #thermo-proposal .tm-fan-pair { display:flex; gap:18px; margin:16px 0 10px; }
+  #thermo-proposal .tm-fan-pair strong { font-size:22px; font-weight:500; letter-spacing:-.5px; }
+  #thermo-proposal .tm-desktop-detail { margin-top:15px; background:var(--tm-surface); padding:20px; border-radius:22px; }
+  #thermo-proposal .tm-desktop-detail .tm-detail { padding:0; margin:0; border:0; }
+  #thermo-proposal .tm-product :is(button,select):focus-visible { outline:2px solid var(--tm-purple); outline-offset:2px; }
+  #thermo-proposal .tm-chart-svg path { transition:stroke-dasharray .2s ease; }
+  @media (max-width:700px) {
+    #thermo-proposal .tm-product { min-height:1110px; }
+    #thermo-proposal .tm-osbar { height:auto; min-height:48px; flex-wrap:wrap; padding:8px 10px; gap:6px; }
+    #thermo-proposal .tm-tray { width:100%; margin:0; justify-content:flex-end; }
+    #thermo-proposal .tm-menu-cores { width:110px; }
+    #thermo-proposal .tm-clock { display:none; }
+    #thermo-proposal .tm-demolabel { max-width:none; }
+    #thermo-proposal .tm-metrics { grid-template-columns:1fr; }
+    #thermo-proposal .tm-panel { padding:16px; }
+    #thermo-proposal .tm-load-layout { justify-content:start; }
+    #thermo-proposal .tm-big-ring { width:91px; height:91px; }
+    #thermo-proposal .tm-load-legend { max-width:230px; }
+    #thermo-proposal .tm-core-grid { grid-template-columns:repeat(9,minmax(0,1fr)); }
+    #thermo-proposal .tm-small-metrics { gap:6px; }
+    #thermo-proposal .tm-small-metrics .tm-widget { padding:11px 9px; }
+    #thermo-proposal .tm-small-value { font-size:16px; }
+    #thermo-proposal .tm-small-metrics .tm-widget-title { gap:4px; font-size:11px; }
+    #thermo-proposal .tm-desktop { padding:16px; }
+    #thermo-proposal .tm-board { grid-template-columns:1fr 1fr; gap:10px; }
+    #thermo-proposal .tm-wide-tile { grid-column:span 2; }
+    #thermo-proposal .tm-board .tm-widget { padding:16px; }
+    #thermo-proposal .tm-board .tm-process-widget { grid-column:span 2; }
+  }
+  @media (max-width:390px) {
+    #thermo-proposal .tm-osbar { gap:7px; padding:0 10px; }
+    #thermo-proposal .tm-brand { font-size:14px; }
+    #thermo-proposal .tm-demolabel { font-size:11px; max-width:75px; }
+    #thermo-proposal .tm-panel { width:calc(100% - 16px); padding:12px; }
+    #thermo-proposal .tm-process { gap:7px; grid-template-columns:28px minmax(0,1fr) auto 12px; padding:10px 3px; }
+    #thermo-proposal .tm-process-name { font-size:13px; }
+    #thermo-proposal .tm-process-context { font-size:11px; }
+    #thermo-proposal .tm-process-stat { font-size:12px; }
+    #thermo-proposal .tm-evidence { grid-template-columns:1fr; gap:7px; }
+    #thermo-proposal .tm-board { grid-template-columns:1fr; }
+    #thermo-proposal .tm-board .tm-widget { grid-column:auto; }
+    #thermo-proposal .tm-product { min-height:1650px; }
+  }
+  @media (pointer:coarse) {
+    #thermo-proposal .tm-menubutton, #thermo-proposal .tm-iconbutton { min-width:44px; min-height:44px; }
+    #thermo-proposal .tm-action { min-height:44px; }
+  }
+  @media (prefers-reduced-motion:reduce) { #thermo-proposal * { transition:none !important; } }
+</style>
+
+<div id="thermo-proposal" class="viz-carousel" aria-label="Návrh aplikace Thermo" data-previous-label="Předchozí návrh" data-next-label="Další návrh">
+  <section data-variant="Panel z menu" aria-label="Thermo — panel z menu">
+    <div class="tm-product" id="tm-menu-product">
+      <div class="tm-osbar">
+        <div class="tm-brand"><i data-lucide="activity" aria-hidden="true"></i>Thermo</div>
+        <span class="tm-demolabel">Návrh · modelová data</span>
+        <div class="tm-tray">
+          <button type="button" class="tm-menubutton cursor-interaction" data-view="temperature" aria-label="Otevřít historii teploty" aria-pressed="false" data-tooltip="Teplota · 5 intervalů po 10 s · 40–100 °C"><span class="tm-menu-bars" data-temp-bars></span><span data-menu-temp>70°</span></button>
+          <button type="button" class="tm-menubutton cursor-interaction" data-view="load" aria-label="Otevřít zátěž CPU a GPU" aria-pressed="false" data-tooltip="CPU 14 % · GPU 99 % · každá polovina má vlastní škálu"><svg class="tm-tray-ring tm-chart-svg" data-ring viewBox="0 0 100 100" role="img" aria-label="CPU 14 procent, GPU 99 procent"></svg></button>
+          <button type="button" class="tm-menubutton cursor-interaction" data-view="load" aria-label="Zobrazit všech 36 jader" data-tooltip="Všechna jádra · jeden sloupec = jedno jádro · obnova 4 Hz"><span class="tm-menu-cores" data-menu-cores role="img" aria-label="Modelové zatížení 36 jader CPU"></span></button>
+        </div>
+        <span class="tm-clock">Čt 10:02</span>
+      </div>
+      <div class="tm-panel">
+        <div class="tm-header">
+          <div><h2 class="tm-heading">Tvůj Mac, právě teď.</h2><div class="tm-subtitle">Mac Studio · Apple Silicon</div></div>
+          <div class="tm-header-actions">
+            <button class="tm-iconbutton cursor-interaction" type="button" data-pin aria-label="Připnout panel" aria-pressed="false" data-tooltip="Ponechat panel otevřený"><i data-lucide="pin" aria-hidden="true"></i></button>
+            <button class="tm-iconbutton cursor-interaction" type="button" data-settings aria-label="Nastavení zobrazení" aria-expanded="false"><i data-lucide="sliders-horizontal" aria-hidden="true"></i></button>
+          </div>
+        </div>
+        <div class="tm-settings" hidden>
+          <label>Teplota v menu <select data-sensor class="cursor-interaction"><option value="chip">Nejteplejší CPU nebo GPU čidlo</option><option value="cpu">CPU — průměr čidel</option><option value="gpu">GPU — průměr čidel</option><option value="aggregate">Souhrnný údaj TCMb / TVDG</option></select></label>
+          <label><input type="checkbox" data-numeric checked> Číslo vedle ikony</label>
+        </div>
+        <div class="tm-metrics">
+          <button type="button" class="tm-widget cursor-interaction" data-view="temperature" aria-label="Teplota, zobrazit jednotlivá čidla">
+            <div class="tm-widget-title"><i data-lucide="thermometer" aria-hidden="true"></i>Teplota</div>
+            <div class="tm-value-row"><span class="tm-value"><span data-primary-temp>70</span><span class="tm-unit"> °C</span></span><span class="tm-state"><span class="tm-state-dot"></span>Zvýšená</span></div>
+            <div class="tm-caption" data-sensor-label>Nejteplejší čidlo CPU / GPU</div>
+            <div class="tm-history" data-history="temperature" role="img" aria-label="Modelová historie teploty za posledních pět minut, škála 40 až 100 °C"></div>
+            <div class="tm-axis"><span>−5 min</span><span>1 sloupec = 10 s</span><span>teď</span></div>
+          </button>
+          <button type="button" class="tm-widget cursor-interaction" data-view="load" aria-label="Zátěž CPU a GPU, zobrazit vysvětlení">
+            <div class="tm-widget-title"><i data-lucide="cpu" aria-hidden="true"></i>Vytížení</div>
+            <div class="tm-load-layout">
+              <svg class="tm-big-ring tm-chart-svg" data-ring viewBox="0 0 100 100" role="img" aria-label="Pravá polovina CPU 14 procent, levá polovina GPU 99 procent"></svg>
+              <div class="tm-load-legend"><div><span class="tm-swatch"></span><span>CPU</span><span class="tm-load-number">14 %</span></div><div><span class="tm-swatch tm-gpu"></span><span>GPU</span><span class="tm-load-number">99 %</span></div></div>
+            </div>
+            <div class="tm-load-foot"><span>CPU ≈ 15 W</span><span>GPU ≈ 48 W</span></div>
+            <div class="tm-core-summary">Nejvytíženější jádro <strong>100 %</strong> →</div>
+          </button>
+        </div>
+        <div class="tm-small-metrics">
+          <button type="button" class="tm-widget cursor-interaction" data-view="memory"><div class="tm-widget-title"><i data-lucide="memory-stick" aria-hidden="true"></i>Paměť</div><div class="tm-small-value">18 %</div><div class="tm-caption">46 / 256 GB</div></button>
+          <button type="button" class="tm-widget cursor-interaction" data-view="fans"><div class="tm-widget-title"><i data-lucide="fan" aria-hidden="true"></i>Ventilátory</div><div class="tm-small-value">2 500</div><div class="tm-caption">otáček / min</div></button>
+          <button type="button" class="tm-widget cursor-interaction" data-view="disk"><div class="tm-widget-title"><i data-lucide="hard-drive" aria-hidden="true"></i>SSD</div><div class="tm-small-value">43 °C</div><div class="tm-caption">NAND</div></button>
+        </div>
+        <div class="tm-sectiontitle"><h3>Co může zahřívat Mac</h3><span class="tm-caption">Klikni na aplikaci →</span></div>
+        <div data-process-list></div>
+        <div class="tm-detail" data-detail aria-live="polite"></div>
+        <div class="tm-footer"><span>4 Hz · historie 10 s / sloupec · modelová data</span><span data-pin-status>Panel z menu</span></div>
+      </div>
+    </div>
+  </section>
+  <section data-variant="Připnuté widgety" aria-label="Thermo — připnuté widgety na ploše" hidden>
+    <div class="tm-product" id="tm-desktop-product">
+      <div class="tm-osbar">
+        <div class="tm-brand"><i data-lucide="activity" aria-hidden="true"></i>Thermo</div>
+        <span class="tm-demolabel">Návrh · modelová data</span>
+        <div class="tm-tray">
+          <button type="button" class="tm-menubutton cursor-interaction" data-view="temperature" aria-label="Detail teploty"><span class="tm-menu-bars" data-temp-bars></span><span data-menu-temp>70°</span></button>
+          <button type="button" class="tm-menubutton cursor-interaction" data-view="load" aria-label="Detail vytížení CPU a GPU"><svg class="tm-tray-ring tm-chart-svg" data-ring viewBox="0 0 100 100" role="img" aria-label="CPU 14 procent, GPU 99 procent"></svg></button>
+          <button type="button" class="tm-menubutton cursor-interaction" data-view="load" aria-label="Zobrazit všech 36 jader" data-tooltip="Všechna jádra · jeden sloupec = jedno jádro"><span class="tm-menu-cores" data-menu-cores role="img" aria-label="Modelové zatížení 36 jader CPU"></span></button>
+        </div>
+        <span class="tm-clock">Čt 10:02</span>
+      </div>
+      <div class="tm-desktop">
+        <div class="tm-desktop-head"><h2>To důležité máš na očích.</h2><span class="tm-caption">Samostatně připnutelné panely</span></div>
+        <div class="tm-board">
+          <button type="button" class="tm-widget tm-wide-tile cursor-interaction" data-view="temperature">
+            <div class="tm-widget-top"><div class="tm-widget-title"><i data-lucide="thermometer" aria-hidden="true"></i>Teplota čipu</div><i class="tm-widget-pin" data-lucide="pin" aria-hidden="true"></i></div>
+            <div class="tm-value-row"><span class="tm-value"><span data-primary-temp>70</span><span class="tm-unit"> °C</span></span><span class="tm-state"><span class="tm-state-dot"></span>Zvýšená</span></div>
+            <div class="tm-history" data-history="temperature" role="img" aria-label="Modelová historie teploty, pět minut"></div>
+            <div class="tm-axis"><span>−5 min</span><span>1 sloupec = 10 s</span><span>teď</span></div>
+          </button>
+          <button type="button" class="tm-widget cursor-interaction" data-view="load">
+            <div class="tm-widget-top"><div class="tm-widget-title"><i data-lucide="cpu" aria-hidden="true"></i>CPU / GPU</div><i class="tm-widget-pin" data-lucide="pin" aria-hidden="true"></i></div>
+            <svg class="tm-big-ring tm-chart-svg" data-ring viewBox="0 0 100 100" role="img" aria-label="CPU 14 procent, GPU 99 procent"></svg>
+            <div class="tm-load-legend"><div><span class="tm-swatch"></span><span>CPU</span><span class="tm-load-number">14 %</span></div><div><span class="tm-swatch tm-gpu"></span><span>GPU</span><span class="tm-load-number">99 %</span></div></div>
+            <div class="tm-core-summary">Nejvytíženější jádro <strong>100 %</strong> →</div>
+          </button>
+          <button type="button" class="tm-widget cursor-interaction" data-view="memory">
+            <div class="tm-widget-top"><div class="tm-widget-title"><i data-lucide="memory-stick" aria-hidden="true"></i>Paměť</div><i class="tm-widget-pin" data-lucide="pin" aria-hidden="true"></i></div>
+            <span class="tm-value">18<span class="tm-unit"> %</span></span>
+            <div class="tm-memory-meter" role="img" aria-label="Paměť využita z 18 procent"><span></span></div><div class="tm-caption">46 / 256 GB · bez tlaku</div><div class="tm-compact-legend">Teplota paměti ≈ 60 °C</div>
+          </button>
+          <button type="button" class="tm-widget cursor-interaction" data-view="fans">
+            <div class="tm-widget-top"><div class="tm-widget-title"><i data-lucide="fan" aria-hidden="true"></i>Chlazení</div><i class="tm-widget-pin" data-lucide="pin" aria-hidden="true"></i></div>
+            <div class="tm-fan-pair"><div><strong>2 500</strong><div class="tm-caption">levý</div></div><div><strong>2 500</strong><div class="tm-caption">pravý</div></div></div><div class="tm-caption">otáček / min · automaticky</div><div class="tm-compact-legend">macOS: fair</div>
+          </button>
+          <div class="tm-widget tm-process-widget">
+            <div class="tm-widget-top"><div class="tm-widget-title"><i data-lucide="flame" aria-hidden="true"></i>Co zahřívá Mac</div><i class="tm-widget-pin" data-lucide="pin" aria-hidden="true"></i></div>
+            <div data-process-list data-compact></div>
+          </div>
+        </div>
+        <div class="tm-desktop-detail"><div class="tm-detail" data-detail aria-live="polite"></div></div>
+        <div class="tm-footer"><span>4 Hz · historie 10 s / sloupec · modelová data</span><span>Thermo</span></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const root = document.getElementById('thermo-proposal');
+  const saved = window.openai?.widgetState?.privateContent || {};
+  const state = { selected: saved.revision === 3 ? saved.selected : 'load', sensor: ['chip','cpu','gpu','aggregate'].includes(saved.sensor) ? saved.sensor : 'chip', numeric: saved.numeric !== false, pinned: !!saved.pinned, appearance: 'Podle systému', radius: 18 };
+  const temperatures = { chip:70, cpu:62, gpu:64, aggregate:82 };
+  const sensorNames = { chip:'Nejteplejší čidlo CPU / GPU', cpu:'CPU — průměr čidel', gpu:'GPU — průměr čidel', aggregate:'Souhrnný údaj TCMb / TVDG' };
+  const history = [43,44,43,45,47,46,48,47,49,51,53,55,58,59,60,61,62,62,63,64,63,65,64,63,64,65,66,68,69,70];
+  const processes = [
+    {id:'legion',name:'Legion TD 2',context:'Hra · aktivní vykreslování',icon:'gamepad-2',stat:'2,9 jádra',sub:'8,1 % celého CPU'},
+    {id:'windowserver',name:'WindowServer',context:'Plocha, okna a zobrazení',icon:'panels-top-left',stat:'0,27 jádra',sub:'0,8 % celého CPU'},
+    {id:'zen',name:'Zen',context:'Prohlížeč · více procesů',icon:'globe',stat:'0,3 jádra',sub:'0,8 % celého CPU'}
+  ];
+  const explanations = {
+    legion:{title:'Legion TD 2',icon:'gamepad-2',lead:'Pravděpodobně hlavní zdroj současné zátěže. Hra zaměstnává CPU a vykresluje scénu; celková aktivita GPU je téměř nepřetržitá.',aLabel:'Naměřeno pro aplikaci',aValue:'CPU ≈ 2,9 jádra z 36',bLabel:'Naměřeno pro celý Mac',bValue:'GPU 99 % · přibližně 48 W',note:'Podíl této hry na GPU není dostupný. Souvislost se zahříváním je odhad, ne změřené procento tepla.',action:'Co může pomoct',suggestion:'Ve hře zkus limit 60 FPS nebo VSync. Pak porovnej příkon GPU a teplotu po několika minutách při stejné scéně. Thermo by změnu ukázalo v historii.'},
+    windowserver:{title:'WindowServer',icon:'panels-top-left',lead:'Systémový proces skládá obraz všech oken a monitorů. Jeho zátěž může souviset s hrou, videem, animacemi i obnovovací frekvencí displejů.',aLabel:'Naměřeno pro proces',aValue:'CPU ≈ 0,27 jádra z 36',bLabel:'Význam',bValue:'Menší než zátěž hry',note:'Samotná hodnota neurčuje, které konkrétní okno zátěž vyvolalo.',action:'Co může pomoct',suggestion:'Porovnej stav s pozastaveným videem a zavřenými nepotřebnými animovanými okny. WindowServer neukončuj — obsluhuje grafickou relaci.'},
+    zen:{title:'Zen',icon:'globe',lead:'Součet procesů prohlížeče může zahrnovat stránky, video i jeho grafický proces. Přehrávání a animace mohou přidávat zátěž vedle hry.',aLabel:'Ukázkový součet procesů',aValue:'CPU ≈ 0,3 jádra z 36',bLabel:'GPU konkrétní aplikace',bValue:'Nedostupné',note:'Která karta je příčinou, by bylo potřeba ověřit v přehledu procesů prohlížeče.',action:'Co může pomoct',suggestion:'Pozastav nepotřebné video nebo animovanou kartu a sleduj změnu příkonu a teploty. Thermo by zobrazilo časovou souvislost.'}
+  };
+  const icon = name => `<i data-lucide="${name}" aria-hidden="true"></i>`;
+  const coreLoads = [100,86,52,40,30,26,20,18,16,14,12,10,8,8,7,6,5,4,4,3,3,3,3,2,2,2,2,2,2,2,1,1,1,1,1,1];
+  function coreGrid() {
+    return `<div class="tm-core-heading">Jednotlivá jádra CPU<span>Vyber jádro → rozpad aplikací</span></div><div class="tm-core-grid">${coreLoads.map((v,i)=>`<button type="button" class="tm-core cursor-interaction" data-core="${i}" aria-label="Jádro ${i+1}: ${v} procent, zobrazit rozdělení času" data-tooltip="Jádro ${i+1} · ${v} %"><span class="tm-core-track"><span style="height:${v}%"></span></span><span class="tm-core-number">${i+1}</span></button>`).join('')}</div><p>Celkový průměr je 14 %, ale nejvytíženější jádro má 100 %. Vlákna mohou mezi jádry přecházet. Rozpad aplikací ukazuje čas ve vybraném intervalu.</p>`;
+  }
+  function coreDetail(index) {
+    const busy=coreLoads[index], legion=Math.round(busy*.8), zen=busy-legion;
+    const rows=[{name:'Legion TD 2',value:legion,process:'legion'},{name:'Zen',value:zen,process:'zen'},{name:'Systém navíc',value:0},{name:'Nečinnost',value:100-busy},{name:'Nepřiřazeno',value:0}];
+    return `<div class="tm-detail-head">${icon('cpu')}<h3>Jádro ${index+1} · rozdělení času</h3><button type="button" class="tm-iconbutton tm-detail-close cursor-interaction" data-view="load" aria-label="Zpět na všechna jádra">${icon('arrow-left')}</button></div><p>Ukázkový interval 10 s · obsazenost ${busy} % · 100 % znamená celou kapacitu tohoto jádra.</p><div class="tm-history tm-core-history" role="img" aria-label="Modelová historie jádra po desetisekundových sloupcích">${history.map((v,i)=>`<span style="height:${Math.max(2,busy-(29-i)*1.5)}%"></span>`).join('')}</div><div class="tm-axis"><span>−5 min</span><span>1 sloupec = 10 s</span><span>teď</span></div><div class="tm-core-heading">Aplikace na tomto jádru<span>Modelový rozpad · neměřeno</span></div>${rows.map(r=>`<${r.process?'button type="button"':'div'} class="tm-attribution-row ${r.process?'cursor-interaction':''}" ${r.process?`data-process="${r.process}"`:''}><span>${r.name}</span><span class="tm-thread-track"><span style="width:${r.value}%"></span></span><span>${r.value} %</span><span>${(r.value/10).toLocaleString('cs-CZ',{minimumFractionDigits:1})} s</span></${r.process?'button':'div'}>`).join('')}<p>Podíly se vztahují k vybranému desetisekundovému oknu. Dostupnost vlastního sběru vazby aplikace–jádro musí ověřit implementační etapa; tento návrh zobrazuje modelová data.</p>`;
+  }
+  function threadRows() {
+    return `<div class="tm-core-heading">Vlákna aplikace<span>Modelový příklad · 100 % = jedno jádro</span></div><div class="tm-thread-rows">${[100,82,61,47].map((v,i)=>`<div class="tm-thread-row"><span>Vlákno ${i+1}</span><div class="tm-thread-track" role="img" aria-label="Vlákno ${i+1}: ${v} procent jednoho jádra"><span style="width:${v}%"></span></div><span>${v} %</span></div>`).join('')}</div><p>Součet je 290 % jednoho jádra, tedy přibližně 2,9 jádra. Jedno vlákno běží naplno. To může omezovat výkon aplikace i při nízkém využití celého CPU; samotných 100 % to ještě nedokazuje.</p>`;
+  }
+  function ring(svg) {
+    const r=39, half=Math.PI*r;
+    svg.innerHTML=`<circle cx="50" cy="50" r="${r}" fill="none" stroke="var(--tm-track)" stroke-width="15"/><path d="M50 11 A39 39 0 0 1 50 89" fill="none" stroke="var(--tm-purple)" stroke-width="15" stroke-dasharray="${half*.14} ${half}"/><path d="M50 89 A39 39 0 0 1 50 11" fill="none" stroke="var(--tm-cyan)" stroke-width="15" stroke-dasharray="${half*.99} ${half}"/>`;
+  }
+  root.querySelectorAll('[data-ring]').forEach(ring);
+  root.querySelectorAll('[data-process-list]').forEach(list => {
+    const compact=list.hasAttribute('data-compact');
+    list.innerHTML=processes.map(p=>`<button type="button" class="tm-process cursor-interaction" data-process="${p.id}" aria-pressed="false"><span class="tm-appglyph">${icon(p.icon)}</span><span><span class="tm-process-name">${p.name}</span><br><span class="tm-process-context">${compact ? (p.id==='legion'?'Pravděpodobný hlavní zdroj':p.context.split(' · ')[0]):p.context}</span></span><span class="tm-process-stat"><strong>${p.stat}</strong>${compact?'':`<br><span class="tm-caption">${p.sub}</span>`}</span><i class="tm-chevron" data-lucide="chevron-right" aria-hidden="true"></i></button>`).join('');
+  });
+  function details(selection) {
+    if(typeof selection==='string' && selection.startsWith('core-')) {
+      const index=Number(selection.slice(5));
+      if(Number.isInteger(index) && index>=0 && index<coreLoads.length) return coreDetail(index);
+    }
+    const p=explanations[selection];
+    if(p) return `<div class="tm-detail-head">${icon(p.icon)}<h3>${p.title} · proč?</h3><button type="button" class="tm-iconbutton tm-detail-close cursor-interaction" data-close aria-label="Zavřít detail">${icon('x')}</button></div><p>${p.lead}</p><div class="tm-evidence"><div><div class="tm-evidence-label">${p.aLabel}</div><div class="tm-evidence-value">${p.aValue}</div></div><div><div class="tm-evidence-label">${p.bLabel}</div><div class="tm-evidence-value">${p.bValue}</div></div></div>${selection==='legion'?threadRows():''}<p style="margin-top:10px">${p.note}</p><div style="margin-top:12px"><button type="button" class="tm-action cursor-interaction" data-advice aria-expanded="false">${icon('lightbulb')}${p.action}${icon('chevron-down')}</button><p class="tm-suggestion" hidden>${p.suggestion}</p></div>`;
+    const blocks={
+      temperature:{title:'Kterou teplotu vlastně sleduješ?',icon:'thermometer',lead:'Čip má více čidel a několik souhrnných hodnot. V menu si vybereš jeden zdroj; v detailu zůstane vidět jeho název i ostatní čidla.',rows:[['CPU · jednotlivá čidla','60–66 °C'],['GPU · jednotlivá čidla','61–70 °C'],['Paměťová čidla','58–62 °C'],['SSD / NAND','40–43 °C'],['Souhrnné údaje TCMb / TVDG','81–82 °C']],note:'Škála 40–100 °C slouží pro čitelnost grafu. Stav „Zvýšená“ vychází z hlášení macOS, ne z barevné hranice v grafu.'},
+      load:{title:'Průměr CPU neukáže všechno.',icon:'cpu',lead:'Kruh ukazuje celkové vytížení CPU a GPU. Přehled jader doplní, zda některé jádro běží naplno.',rows:[['CPU · celý procesor','14 %'],['Nejvytíženější jádro','100 %'],['CPU · odhad příkonu','15 W'],['GPU · aktivní čas','99 %'],['GPU · odhad příkonu','48 W']],note:'GPU 99 % vyjadřuje aktivní čas. CPU a GPU mají v kruhu nezávislé poloviny se škálou 0–100 %.'},
+      memory:{title:'Paměť v souvislostech.',icon:'memory-stick',lead:'Využití kapacity a teplota paměti jsou různé údaje. O tom, zda paměť brzdí Mac, vypovídá i paměťový tlak a swap.',rows:[['Obsazená paměť · modelový stav','46 / 256 GB'],['Paměťový tlak · modelový stav','Nízký'],['Čidla paměti','58–62 °C'],['Regulátor paměti','≈ 66 °C']],note:'Samotných 18 % využité paměti nevysvětluje zahřívání. Při hledání příčiny je potřeba sledovat aktivitu a příkon.'},
+      fans:{title:'Chlazení reaguje na zátěž.',icon:'fan',lead:'Oba ventilátory mají podobné otáčky a běží v automatickém režimu. macOS hlásí mírně zvýšenou tepelnou zátěž „fair“.',rows:[['Levý ventilátor','2 500 ot./min'],['Pravý ventilátor','2 500 ot./min'],['Hlášené maximum','3 625 ot./min'],['Tepelný stav macOS','fair · zvýšená zátěž']],note:'Vyšší otáčky jsou reakcí chlazení. Pro vysvětlení zahřívání je užitečnější porovnat je s aktivitou CPU, GPU a jejich příkonem.'},
+      disk:{title:'SSD je v tomto příkladu chladnější.',icon:'hard-drive',lead:'Čidla úložiště hlásí přibližně 40–43 °C. Detail by spojoval teplotu s probíhajícím čtením a zápisem.',rows:[['NVMe · sada čidel 0','43 °C'],['NVMe · sada čidel 1','40 °C'],['NAND','43 °C']],note:'Čísla sad čidel nepředstavují automaticky dva samostatné disky. Bez podpory konkrétního modelu zachováme původní označení.'}
+    };
+    const b=blocks[selection];
+    if(!b) return '';
+    return `<div class="tm-detail-head">${icon(b.icon)}<h3>${b.title}</h3><button type="button" class="tm-iconbutton tm-detail-close cursor-interaction" data-close aria-label="Zavřít detail">${icon('x')}</button></div><p>${b.lead}</p><div class="tm-sensor-rows">${b.rows.map(r=>`<div><span>${r[0]}</span><strong>${r[1]}</strong></div>`).join('')}</div>${selection==='load'?coreGrid():''}<p style="margin-top:10px">${b.note}</p>`;
+  }
+  function save() {
+    window.openai?.setWidgetState?.({modelContent:{app:'Thermo',detail:state.selected,temperatureSource:state.sensor,menuTemperatureVisible:state.numeric,panelPinned:state.pinned,perCoreAndPerThread:true,samplingHz:4,historyBucketSeconds:10,menuCoreChart:true},privateContent:{revision:3,selected:state.selected,sensor:state.sensor,numeric:state.numeric,pinned:state.pinned}})?.catch(()=>{});
+  }
+  function render() {
+    root.querySelectorAll('.tm-product').forEach(p=>{p.style.colorScheme=state.appearance==='Tmavý'?'dark':state.appearance==='Světlý'?'light':'light dark';p.style.setProperty('--tm-radius',state.radius+'px');});
+    root.querySelectorAll('.tm-widget').forEach(w=>w.style.borderRadius=state.radius+'px');
+    root.querySelectorAll('[data-temp-bars]').forEach(el=>{el.innerHTML=history.slice(-5).map(v=>`<span style="height:${Math.max(3,((v+(temperatures[state.sensor]-70)-40)/60)*22)}px"></span>`).join('');});
+    root.querySelectorAll('[data-menu-cores]').forEach(el=>{el.innerHTML=coreLoads.map(v=>`<span style="height:${Math.max(4,v)}%"></span>`).join('');});
+    root.querySelectorAll('[data-menu-temp]').forEach(el=>{el.textContent=temperatures[state.sensor]+'°';el.hidden=!state.numeric;});
+    root.querySelectorAll('[data-primary-temp]').forEach(el=>el.textContent=temperatures[state.sensor]);
+    root.querySelectorAll('[data-sensor-label]').forEach(el=>el.textContent=sensorNames[state.sensor]);
+    root.querySelectorAll('[data-history]').forEach(el=>{el.innerHTML=history.map(v=>`<span style="height:${Math.max(3,((v+(temperatures[state.sensor]-70)-40)/60)*100)}%"></span>`).join('');});
+    root.querySelectorAll('[data-process]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.process===state.selected)));
+    root.querySelectorAll('.tm-menubutton[data-view]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.view===state.selected)));
+    root.querySelectorAll('[data-detail]').forEach(el=>{el.innerHTML=details(state.selected);el.hidden=!state.selected;});
+    root.querySelectorAll('.tm-desktop-detail').forEach(el=>el.hidden=!state.selected);
+    root.querySelectorAll('[data-pin]').forEach(el=>el.setAttribute('aria-pressed',String(state.pinned)));
+    root.querySelectorAll('[data-pin-status]').forEach(el=>el.textContent=state.pinned?'Připnuto · zůstane otevřené':'Panel z menu');
+    root.querySelectorAll('[data-sensor]').forEach(el=>el.value=state.sensor);
+    root.querySelectorAll('[data-numeric]').forEach(el=>el.checked=state.numeric);
+    if(globalThis.lucide) lucide.createIcons({attrs:{width:16,height:16}});
+  }
+  root.addEventListener('click',e=>{
+    const core=e.target.closest('[data-core]');
+    if(core) {state.selected='core-'+core.dataset.core;render();save();return;}
+    const process=e.target.closest('[data-process]');
+    const view=e.target.closest('[data-view]');
+    if(process || view) {state.selected=process?.dataset.process || view.dataset.view; render(); save();}
+    const close=e.target.closest('[data-close]');
+    if(close) {state.selected=null;render();save();}
+    const advice=e.target.closest('[data-advice]');
+    if(advice) {const note=advice.parentElement.querySelector('.tm-suggestion');note.hidden=!note.hidden;advice.setAttribute('aria-expanded',String(!note.hidden));}
+    const pin=e.target.closest('[data-pin]');
+    if(pin) {state.pinned=!state.pinned;render();save();}
+    const settings=e.target.closest('[data-settings]');
+    if(settings) {const panel=root.querySelector('.tm-settings');panel.hidden=!panel.hidden;settings.setAttribute('aria-expanded',String(!panel.hidden));}
+  });
+  root.addEventListener('change',e=>{
+    if(e.target.matches('[data-sensor]')) {state.sensor=e.target.value;render();save();}
+    if(e.target.matches('[data-numeric]')) {state.numeric=e.target.checked;render();save();}
+  });
+  window.addEventListener('openai:set_globals',event=>{
+    const s=event.detail?.globals?.widgetState?.privateContent;
+    if(s) {state.selected=s.selected || null;state.sensor=temperatures[s.sensor]?s.sensor:'chip';state.numeric=s.numeric!==false;state.pinned=!!s.pinned;render();}
+  });
+  render();
+  if(globalThis.Tweak) {
+    const tweak=new Tweak({container:root,onChange:render});
+    tweak.addSelect(state,'appearance',{label:'Vzhled',options:['Podle systému','Tmavý','Světlý']});
+    tweak.addSlider(state,'radius',{label:'Zaoblení panelů',min:10,max:26,step:2,unit:'px'});
+    tweak.addToggle(state,'numeric',{label:'Číslo vedle teplotní ikony'});
+  }
+})();
+</script>

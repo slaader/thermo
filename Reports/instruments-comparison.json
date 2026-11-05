@@ -1,0 +1,94 @@
+{
+  "same_capture": true,
+  "window_start_seconds": 1.0,
+  "window_end_seconds": 9.0,
+  "core_process_pair_count": 1422,
+  "significant_pair_count": 22,
+  "reference_running_rows": 29722,
+  "maximum_error_pp": 1.62500000122634e-07,
+  "mean_error_pp": 6.534090917826257e-08,
+  "tolerance_pp": 3,
+  "passed": true,
+  "worst_pairs": [
+    {
+      "core_id": 35,
+      "pid": 29315,
+      "name": "thermo-load",
+      "thermo_percent": 5.116675575,
+      "instruments_percent": 5.1166754125,
+      "absolute_error_pp": 1.62500000122634e-07
+    },
+    {
+      "core_id": 12,
+      "pid": 29315,
+      "name": "thermo-load",
+      "thermo_percent": 14.81400005,
+      "instruments_percent": 14.813999887500001,
+      "absolute_error_pp": 1.6249999923445557e-07
+    },
+    {
+      "core_id": 15,
+      "pid": 29315,
+      "name": "thermo-load",
+      "thermo_percent": 7.116499449999999,
+      "instruments_percent": 7.1164995875,
+      "absolute_error_pp": 1.3750000071865998e-07
+    },
+    {
+      "core_id": 32,
+      "pid": 29316,
+      "name": "thermo-load",
+      "thermo_percent": 1.247781175,
+      "instruments_percent": 1.2477813125000001,
+      "absolute_error_pp": 1.3750000005252616e-07
+    },
+    {
+      "core_id": 34,
+      "pid": 29315,
+      "name": "thermo-load",
+      "thermo_percent": 5.4033583125,
+      "instruments_percent": 5.4033584,
+      "absolute_error_pp": 8.75000001343551e-08
+    },
+    {
+      "core_id": 34,
+      "pid": 29316,
+      "name": "thermo-load",
+      "thermo_percent": 1.12409735,
+      "instruments_percent": 1.1240974375000001,
+      "absolute_error_pp": 8.75000001343551e-08
+    },
+    {
+      "core_id": 33,
+      "pid": 29315,
+      "name": "thermo-load",
+      "thermo_percent": 5.11685735,
+      "instruments_percent": 5.1168572625,
+      "absolute_error_pp": 8.75000001343551e-08
+    },
+    {
+      "core_id": 32,
+      "pid": 29315,
+      "name": "thermo-load",
+      "thermo_percent": 5.2377176875,
+      "instruments_percent": 5.2377177625,
+      "absolute_error_pp": 7.499999998827889e-08
+    },
+    {
+      "core_id": 13,
+      "pid": 29316,
+      "name": "thermo-load",
+      "thermo_percent": 1.0532344,
+      "instruments_percent": 1.053234325,
+      "absolute_error_pp": 7.499999998827889e-08
+    },
+    {
+      "core_id": 14,
+      "pid": 29315,
+      "name": "thermo-load",
+      "thermo_percent": 4.6160141,
+      "instruments_percent": 4.6160140375,
+      "absolute_error_pp": 6.249999984220267e-08
+    }
+  ]
+}

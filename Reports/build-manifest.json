@@ -1,0 +1,42 @@
+{
+  "version": "0.1.0",
+  "build": "3",
+  "architecture": "arm64",
+  "os_release": "27.2.0",
+  "created_at": "2026-11-05T13:05:56.835520+01:00",
+  "installed_path": "/Applications/Thermo.app",
+  "gui_sha256": "bd82230027cceb585b3cadea9506ed982e2c186ce4f4211381aae5a4b1897e12",
+  "helper_sha256": "e5a14a75f7e47b30aed4654efd29a57e880c9c25a8ff40f27a5a564eedfefdcf",
+  "sources": {
+    "Package.swift": "ad6ff59d7ccc3249f8b19e4bf22fda7d10ff3cedab8cfd8c8ee739449c0b148c",
+    "Sources/CThermo/include/Thermo.h": "b5a1c5576d8c98c32613b8abd638b82ee3988f534edf5d805fb7faae5f989c10",
+    "Sources/CThermo/metrics.c": "602d1b9026b85869b10a90fe7be21a4dfb70062ba4961323e7511678fd141720",
+    "Sources/CThermo/sensors.c": "78aaf26db447a3b321b67d22dc0a89b477b2cc5dcdf929fbbdb5ac3d273c4df8",
+    "Sources/ThermoApp/Models.swift": "330018c82aec6bfa0c9c78fb36394c58793f730d3209cb58b707567ef4b79899",
+    "Sources/ThermoApp/Telemetry.swift": "aedce106f58d7b7867b5514fe6ff14d0853b1bb30d109b5bece1d05f81000884",
+    "Sources/ThermoApp/Wire.swift": "4676f2182d84314078959f786c380cbe50cbc7c41760fcc1d389d2b401c6fce8",
+    "Sources/ThermoApp/main.swift": "cf7278b0f14f91d7c739d8db36f58fa9eb0e21129a212ec2a41c5b49bc0f7518",
+    "Sources/ThermoLoad/main.c": "eab9347bed7ecb4b45e12fd9e5c0fbd81348c5912b5ff9e5b77eb9667d32cd51",
+    "Sources/ThermoProbe/main.c": "8cad5f8e0107f6e5173a73942d3a745f420e2b83e20a5bc98f168b3e16cf8bf3",
+    "Sources/ThermoTrace/main.c": "9f12531f987a4bf59323152ec15495923ca8cc21027d699e883bcd03d346706f",
+    "Tests/native_tests.c": "2b7003d1a356b160f6286f2dd087e4139c75a81c7541b089583772e73ed5bc10",
+    "Tests/wire_tests.swift": "987f2456e0cb14a303a0445dd160c9d1320b84f6aada0aa95821f61e55ac2421",
+    "Tools/build-app.sh": "3d980400f994bfb29e883ed9aead7326825696b94e9f745d09162ce175982824"
+  },
+  "review_models": {
+    "1": {
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "is_error": false,
+      "duration_ms": 519247
+    },
+    "2": {
+      "models": [
+        "claude-opus-5-5"
+      ],
+      "is_error": false,
+      "duration_ms": 163898
+    }
+  }
+}

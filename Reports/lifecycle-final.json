@@ -1,0 +1,85 @@
+{
+  "attribution_sum_max_error_ns": 0,
+  "cadence_p95_ms": 250.039416,
+  "cores": 36,
+  "cpu_percent": 3.371794871794872,
+  "cpu_temp": 35.40625,
+  "decode_cpu_ms_total": 9.206751,
+  "draw_cpu_ms": 0.457875,
+  "gpu_percent": 14,
+  "gpu_temp": 33.109375,
+  "gpu_thread_cpu_ms": 0.104208,
+  "history_bins": 2,
+  "hottest_core_percent": 26.923076923076923,
+  "ingest_cpu_ms_total": 5.754668,
+  "missed": 0,
+  "pid": 33972,
+  "processes": [
+    {
+      "core_equivalents": 0.2327163232727273,
+      "name": "WindowServer",
+      "pid": 438
+    },
+    {
+      "core_equivalents": 0.13940658890909094,
+      "name": "Zen GPU Helper",
+      "pid": 3639
+    },
+    {
+      "core_equivalents": 0.08523439490909092,
+      "name": "plugin-container",
+      "pid": 23077
+    },
+    {
+      "core_equivalents": 0.08215407981818183,
+      "name": "thermo-trace",
+      "pid": 34004
+    },
+    {
+      "core_equivalents": 0.06083223145454546,
+      "name": "Codex (Renderer)",
+      "pid": 1142
+    },
+    {
+      "core_equivalents": 0.0590688809090909,
+      "name": "zen",
+      "pid": 3636
+    },
+    {
+      "core_equivalents": 0.051653363636363636,
+      "name": "Codex (Service)",
+      "pid": 977
+    },
+    {
+      "core_equivalents": 0.04941720981818182,
+      "name": "Thermo",
+      "pid": 33972
+    },
+    {
+      "core_equivalents": 0.04755423545454546,
+      "name": "VTDecoderXPCService",
+      "pid": 3645
+    },
+    {
+      "core_equivalents": 0.043360435999999995,
+      "name": "coreaudiod",
+      "pid": 549
+    }
+  ],
+  "restart_delay_seconds": 1,
+  "sample_thread_cpu_ms": 6.437,
+  "sensor_midpoint_ns": 52706286463083,
+  "sensor_ms": 67.291666,
+  "sequence": 119,
+  "session_frames": 22,
+  "smc_thread_cpu_ms": 6.672542,
+  "system_thread_cpu_ms": 0.019875,
+  "timestamp": 1793879897.422292,
+  "trace_available": true,
+  "trace_bytes_total": 980260,
+  "trace_errors": 0,
+  "trace_frames": 89,
+  "trace_generation": 8,
+  "trace_status": "Rozpad: ud\u00e1losti pl\u00e1nova\u010de \u00b7 experiment\u00e1ln\u00ed",
+  "test_notes": "Exact final binary:50 rapid desired-state toggles; simulated sleep/wake collector reset;8s session rollover exercises normal3600s expiry logic. Not physical system sleep."
+}
