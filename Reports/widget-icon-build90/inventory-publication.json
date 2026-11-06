@@ -1,0 +1,16 @@
+{
+  "published": true,
+  "services_verified": true,
+  "entries": [
+    {
+      "id": "studio-thermo",
+      "version": "0.5.2 build 90",
+      "temporary_fixture_retired": true
+    },
+    {
+      "id": "mini-thermo",
+      "version": "0.5.2 build 90",
+      "temporary_fixture_retired": true
+    }
+  ]
+}

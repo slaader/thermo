@@ -1,0 +1,23 @@
+2026-11-06 08:42:30.088 Df NotificationCenter[10932:206653] [com.apple.iconservices:default] Store Unit: <private> not found on match 1 for <private> with <private>.
+2026-11-06 08:42:30.098 Df NotificationCenter[10932:2abc53] [com.apple.iconservices:default] Store Unit: <private> not found on match 1 for <private> with <private>.
+2026-11-06 08:42:30.098 Df NotificationCenter[10932:2abc53] [com.apple.iconservices:default] Store Unit: <private> not found on match 1 for <private> with <private>.
+2026-11-06 09:00:40.885 I  NotificationCenter[10932:206653] [com.apple.iconservices:default] Returning stale placeholder <private> for <private> - <private>
+2026-11-06 09:00:40.924 I  NotificationCenter[10932:2b3247] [com.apple.iconservices:default] Returning stale placeholder <private> for <private> - <private>
+2026-11-06 09:00:40.925 I  NotificationCenter[10932:2b3247] [com.apple.iconservices:default] Persistent store lookup: <private> - <private>
+2026-11-06 09:00:40.925 I  NotificationCenter[10932:2b3247] [com.apple.iconservices:default] Persistent store lookup returned found - full match for <private> - <private>
+2026-11-06 09:00:40.925 I  NotificationCenter[10932:2b3247] [com.apple.iconservices:default] Persistent store lookup resulted in Full match for unitUUID <private> for <private> - <private>. Image: <private>
+2026-11-06 09:01:11.399 I  NotificationCenter[10932:206653] [com.apple.iconservices:default] Returning stale placeholder <private> for <private> - <private>
+2026-11-06 09:01:11.536 I  NotificationCenter[10932:2b349b] [com.apple.iconservices:default] Returning stale placeholder <private> for <private> - <private>
+2026-11-06 09:01:11.536 I  NotificationCenter[10932:2b349b] [com.apple.iconservices:default] Persistent store lookup: <private> - <private>
+2026-11-06 09:01:11.536 I  NotificationCenter[10932:2b349b] [com.apple.iconservices:default] Persistent store lookup returned found - full match for <private> - <private>
+2026-11-06 09:01:11.536 I  NotificationCenter[10932:2b349b] [com.apple.iconservices:default] Persistent store lookup resulted in Full match for unitUUID <private> for <private> - <private>. Image: <private>
+2026-11-06 09:01:11.643 I  NotificationCenter[10932:206653] [com.apple.iconservices:default] Returning stale placeholder <private> for <private> - <private>
+2026-11-06 09:01:11.666 I  NotificationCenter[10932:2b3497] [com.apple.iconservices:default] Returning stale placeholder <private> for <private> - <private>
+2026-11-06 09:01:11.666 I  NotificationCenter[10932:2b3497] [com.apple.iconservices:default] Persistent store lookup: <private> - <private>
+2026-11-06 09:01:11.666 I  NotificationCenter[10932:2b3497] [com.apple.iconservices:default] Persistent store lookup returned found - full match for <private> - <private>
+2026-11-06 09:01:11.667 I  NotificationCenter[10932:2b3497] [com.apple.iconservices:default] Persistent store lookup resulted in Full match for unitUUID <private> for <private> - <private>. Image: <private>
+2026-11-06 09:01:17.144 I  NotificationCenter[10932:206653] [com.apple.iconservices:default] Returning stale placeholder <private> for <private> - <private>
+2026-11-06 09:01:17.176 I  NotificationCenter[10932:2b35a8] [com.apple.iconservices:default] Returning stale placeholder <private> for <private> - <private>
+2026-11-06 09:01:17.176 I  NotificationCenter[10932:2b35a8] [com.apple.iconservices:default] Persistent store lookup: <private> - <private>
+2026-11-06 09:01:17.176 I  NotificationCenter[10932:2b35a8] [com.apple.iconservices:default] Persistent store lookup returned found - full match for <private> - <private>
+2026-11-06 09:01:17.176 I  NotificationCenter[10932:2b35a8] [com.apple.iconservices:default] Persistent store lookup resulted in Full match for unitUUID <private> for <private> - <private>. Image: <private>

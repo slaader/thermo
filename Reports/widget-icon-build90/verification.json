@@ -1,0 +1,171 @@
+{
+  "verified_at_utc": "2026-11-06T09:02:04.911420+00:00",
+  "version": "0.5.2",
+  "build": 90,
+  "installed_hosts": [
+    "studio",
+    "mini"
+  ],
+  "observations": {
+    "build87": "gallery white before and after normal NotificationCenter restart",
+    "build88": "user screenshot shows Thermo white and fresh control ThermoIconTest colored with the known system icon",
+    "meaning": "New ad-hoc WidgetKit apps can display a gallery icon; it is not a universal failure of all new widget apps."
+  },
+  "verified_build_fault": "In staged/uninstalled classic89, raw Xcode app Info.plist referenced ThermoAppIcon.icns but the icon file was missing. The final Build app contained it only because the script copied it after xcodebuild. The control already included its icon in Xcode Resources and appeared automatically in the gallery from DerivedData.",
+  "fix": "Main target now copies ThermoAppIcon.icns through PBXResourcesBuildPhase before Xcode signing/indexing; removed late manual copy. Main uses CFBundleIconFile only, no IconComposer/catalog in targets. The extension inherits the parent icon. Original artwork unchanged; archived Icon Composer source remains in the repository without target membership.",
+  "cache_version": "0.5.2/build90 is set on both app and extension. 0.5.1/build89 was staged only and not installed.",
+  "limits": "The incomplete Xcode product is a verified packaging fault; its causal contribution to the earlier88 placeholder is not established. Icon format and release metadata also changed.",
+  "packaging_checks": "package90-checks.json",
+  "control": {
+    "identifier": "cz.sgdovin.Thermo.IconTest",
+    "extension_identifier": "cz.sgdovin.Thermo.IconTest.widget",
+    "path": "/Applications/ThermoIconTest.app",
+    "version": "1.1",
+    "build": 2,
+    "icon_sha256": "aaabc749c91894a2c685fc6b383d82e3105729128667025b19a75aa7bf8a3f83",
+    "same_art_and_file_bytes_as_thermo90": true,
+    "purpose": "Temporary minimal static Xcode WidgetKit comparison; no collectors, network, cache access or permissions. DerivedData copy was unregistered and moved to Applications to match location.",
+    "cleanup": "Completed: archived locally, unregistered and removed temporary app and standalone extension. Control pluginkit query has no matches; original Thermo has exactly one installed plugin. See control-retirement.json.",
+    "old_worker_pids_terminated": [
+      30593
+    ]
+  },
+  "gallery_comparison": "User confirmed Thermo90 white and identical-art control2 colored before cache repair. After scoped current-user IconServices cache refresh plus user-agent and NotificationCenter refresh, user explicitly confirmed Thermo has the colored icon.",
+  "source": {
+    "own_root_binaries_identical_to85_86_87_88": true,
+    "measurement_code_unchanged": true,
+    "frequency_hz": 4,
+    "per_core_accounting_interval_ns": 250000000,
+    "prior_long_soak": "../stability-2026-11-06/verification.json"
+  },
+  "network_smoke": {
+    "studio": {
+      "core_history_responses": 6,
+      "duration_seconds": 60.003848500004096,
+      "gpu_max": 100,
+      "gpu_min": 99,
+      "gpu_rolling_max": 100,
+      "hz": 4.003655786321489,
+      "interval_p95_ms": 359.3851249970612,
+      "max_age_seconds": 0.14877293748577358,
+      "mean_snapshot_bytes": 30640,
+      "offline_transitions": 0,
+      "samples": 239,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 239,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    },
+    "mini": {
+      "core_history_responses": 6,
+      "duration_seconds": 60.00242425000761,
+      "gpu_max": 0,
+      "gpu_min": 0,
+      "gpu_rolling_max": 0,
+      "hz": 3.9997649092145995,
+      "interval_p95_ms": 361.54658334271517,
+      "max_age_seconds": 0.15486639583104989,
+      "mean_snapshot_bytes": 20281,
+      "offline_transitions": 0,
+      "samples": 240,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 240,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    }
+  },
+  "network_interpretation": "All received samples have valid per-core trace:239/239Studio and240/240Mini in timed60s windows, approximately4Hz, no sum errors or offline transitions. Counts at subscription boundaries are not exact cadence counters.",
+  "review": {
+    "model": "claude-opus-5-5",
+    "files": [
+      "opus-classic-consult.md",
+      "opus-build-copy-review.md"
+    ],
+    "result": "No hard blocker; resource presence and signature/seal verified in both raw Xcode and final app. Visual result still pending.",
+    "final_acceptance": "opus-acceptance90.md",
+    "scope": "Actual supplied code diff and verification evidence, tools disabled; no independent filesystem inspection or test execution by reviewer. Unsupported opening filesystem claim in final raw review is explicitly annotated.",
+    "nonblocking_checks_resolved": "build-app.sh always copies the completed Xcode product; fresh Xcode90 directory used; raw/final products and no-catalog state verified; archival IconComposer source documented. Cosmetic version-variable refactor deferred as unrelated."
+  },
+  "unchanged_security": "No SIP/TCC/cert/SSH/launchd policy changes. No manual global disk-cache deletion. Normal TERM to system iconstore395 did not restart it; do not interpret it as successful reset.",
+  "completed_at_utc": "2026-11-06T09:50:13.935233+00:00",
+  "icon_cache_repair": {
+    "scope": "Current user UID501, com.apple.iconservices server UID501; cache URL matched the caller Darwin user cache directory and ownership.",
+    "before": "Four matched cached variants; backed-up small variants contain the generic blue/white palette rather than vivid Thermo artwork.",
+    "targeted_client_removal": "Returned false for all four; did not remove data.",
+    "server_refresh": "clearAllCachedItemsWithReply with exact BOOL/NSError reply signature returned success and nil error. All four matched units were absent afterward. No manual cache-file deletion was used.",
+    "processes": "User iconservicesagent and NotificationCenter refreshed; root iconstore395 was not terminated.",
+    "after": "User confirmed colored Thermo icon. Subsequent read-only lookup found two new cached units with no overlap with the old four.",
+    "private_diagnostics": "Cache inspection/repair utilities were temporary work files; no private IconServices code is shipped in Thermo.",
+    "evidence": [
+      "user-icon-cache-refresh-corrected.json",
+      "user-icon-agent-refresh.json",
+      "thermo-cache-units-after-refresh.json",
+      "thermo-cache-units-after-user-confirmation.json"
+    ]
+  },
+  "mini_icon_cache": "Read-only check found zero cached Thermo units and verified the user-scoped service. No cache clear was performed on Mini. Temporary diagnostic binaries were removed.",
+  "post_cleanup_network": {
+    "studio": {
+      "core_history_responses": 2,
+      "duration_seconds": 15.002494000000297,
+      "gpu_max": 20,
+      "gpu_min": 0,
+      "gpu_rolling_max": 0.966516168,
+      "hz": 3.968939627845636,
+      "interval_p95_ms": 365.18370833073277,
+      "max_age_seconds": 0.14679981249355478,
+      "mean_snapshot_bytes": 30497,
+      "offline_transitions": 0,
+      "samples": 60,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 60,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    },
+    "mini": {
+      "core_history_responses": 2,
+      "duration_seconds": 15.00836016665562,
+      "gpu_max": 0,
+      "gpu_min": 0,
+      "gpu_rolling_max": 0,
+      "hz": 4.000042169933601,
+      "interval_p95_ms": 349.83508332516067,
+      "max_age_seconds": 0.14003124999726424,
+      "mean_snapshot_bytes": 22161,
+      "offline_transitions": 0,
+      "samples": 60,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 60,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    }
+  },
+  "final_installed_verification": "final-installed90.json",
+  "continuous_source_observation": {
+    "studio": {
+      "accepted_frames": 12401,
+      "accounted_source_seconds": 3100.25,
+      "trace_errors": 0,
+      "source_ends": 0,
+      "missed": 0,
+      "accounting_max_error_ns": 0
+    },
+    "mini": {
+      "accepted_frames": 12412,
+      "accounted_source_seconds": 3103.0,
+      "trace_errors": 0,
+      "source_ends": 0,
+      "missed": 0,
+      "accounting_max_error_ns": 0
+    }
+  },
+  "continuous_source_note": "These cumulative diagnostics show over51minutes of valid250ms source frames in build90 during ordinary use and icon troubleshooting. This is not a separately controlled stress benchmark; the earlier build85 soak remains the controlled stress evidence.",
+  "remaining_limits": [
+    "Actual Mini gallery appearance was not visually inspected; installed artifact, signatures, network data and cache state were verified."
+  ],
+  "inventory_publication": "inventory-publication.json"
+}

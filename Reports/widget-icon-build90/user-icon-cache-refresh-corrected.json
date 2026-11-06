@@ -1,0 +1,13 @@
+{
+  "service" : "com.apple.iconservices",
+  "cache_path" : "\/var\/folders\/4g\/vhvp21q54lz8krnbtns2xvx80000gn\/C\/com.apple.iconservices",
+  "cache_clear_succeeded" : true,
+  "elapsed_seconds" : 0.00012493133544921875,
+  "manual_filesystem_deletion" : false,
+  "caller_uid" : 501,
+  "server_pid" : 9186,
+  "server_uid" : 501,
+  "reply_received" : true,
+  "timed_out" : false,
+  "error" : ""
+}

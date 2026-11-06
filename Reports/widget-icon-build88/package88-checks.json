@@ -1,0 +1,12 @@
+{
+  "build": "88",
+  "primary_icon_name": "ThermoAppIcon",
+  "fallback_icon_file": "ThermoAppIcon",
+  "asset_sha256": "fda1f15aa880c1df1c277129c1353b003b3a4af0e87f5d98ea4114f2613500e4",
+  "previous_installed87_asset_sha256": "b8fce0c4da914348c3ef8309010c69d9bd91ba9004ad3cb0e1a393bbe76b7f73",
+  "root_helpers_unchanged": true,
+  "extension_has_no_icon_override": true,
+  "fallback_identical_to_source_icns": true,
+  "appearance_and_rendition_shapes_match87": true,
+  "no_duplicate_output_warning": true
+}

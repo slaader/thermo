@@ -1,0 +1,10 @@
+{
+  "scoped" : true,
+  "cache_path" : "\/var\/folders\/hf\/s48znmqd6xn71zgvpjgq7d7h0000gn\/C\/com.apple.iconservices",
+  "expected_path" : "\/var\/folders\/hf\/s48znmqd6xn71zgvpjgq7d7h0000gn\/C\/com.apple.iconservices",
+  "request_sent" : false,
+  "caller_uid" : 501,
+  "server_pid" : 1152,
+  "server_uid" : 501,
+  "connection" : "<NSXPCConnection: 0x102d7b910> connection to service with pid 1152 named com.apple.iconservices"
+}

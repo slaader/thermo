@@ -63,7 +63,7 @@
     "result": "No actionable packaging blocker; visual gallery proof still required.",
     "extra_checks_applied": "Compiled Info.plist contains no icon keys, recursive icon resources absent in appex, explicit extension build-settings query confirms empty AppIcon and include-all NO; correct live containing app record."
   },
-  "gallery_build87_visual": "pending user observation",
+  "gallery_build87_visual": "user confirmed white before and after NotificationCenter restart",
   "system_diagnostics": "Bounded live logs were captured. No target gallery icon request was observed in that window, so no descriptor/cache conclusion is made.",
   "native_control_limitation": "CUA exposes desktop with no actionable window and cannot open system gallery. It could not open it via the desktop or menu bar. User was asked to open gallery and report icon.",
   "not_done": [
@@ -72,5 +72,6 @@
     "No changes to source cadence/accounting/security settings"
   ],
   "prior_stability_evidence": "../stability-2026-11-06/verification.json",
-  "inventory_publication": "inventory-publication.json"
+  "inventory_publication": "inventory-publication.json",
+  "followup": "../widget-icon-build88/verification.json"
 }

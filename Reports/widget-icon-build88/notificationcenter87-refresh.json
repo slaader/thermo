@@ -1,0 +1,10 @@
+{
+  "old_notificationcenter_pids": [
+    10932
+  ],
+  "new_notificationcenter_pids": [
+    28736
+  ],
+  "iconservicesd_not_restarted": true,
+  "disk_caches_untouched": true
+}

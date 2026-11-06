@@ -1,0 +1,73 @@
+{
+  "verified_at_utc": "2026-11-06T08:37:04.317192+00:00",
+  "build": 88,
+  "installed_hosts": [
+    "studio",
+    "mini"
+  ],
+  "user_observations": {
+    "before87": "Spotlight colored, gallery white",
+    "build87": "white",
+    "build87_after_notificationcenter_restart": "white"
+  },
+  "change": "Primary icon asset renamed AppIcon -> ThermoAppIcon, including Icon Composer folder, compiled primary name and matching icns fallback basename. Same original artwork. Extension keeps inheriting the parent icon.",
+  "scope": "Only resource identity and build metadata changed; no measurement/runtime/entitlement/bundle-ID/widget-kind changes. Own root helpers are byte-identical to85/86/87.",
+  "checks": "package88-checks.json",
+  "installed_verification": "installed88-verification.json",
+  "network_smoke": {
+    "studio": {
+      "core_history_responses": 6,
+      "duration_seconds": 60.00452624999889,
+      "gpu_max": 26,
+      "gpu_min": 0,
+      "gpu_rolling_max": 18.9444987214,
+      "hz": 4.000287886827036,
+      "interval_p95_ms": 362.3337499957415,
+      "max_age_seconds": 0.14867143750598188,
+      "mean_snapshot_bytes": 27872,
+      "offline_transitions": 0,
+      "samples": 240,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 240,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    },
+    "mini": {
+      "core_history_responses": 6,
+      "duration_seconds": 60.00427237499389,
+      "gpu_max": 0,
+      "gpu_min": 0,
+      "gpu_rolling_max": 0,
+      "hz": 3.9978825052931475,
+      "interval_p95_ms": 351.2044583330862,
+      "max_age_seconds": 0.1775840624977718,
+      "mean_snapshot_bytes": 19300,
+      "offline_transitions": 0,
+      "samples": 239,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 239,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    }
+  },
+  "measurement_note": "Mini received239 samples in the timed60-second subscription, all239 with valid trace; Studio240/240. Both approximately4Hz, zero sum errors/offline transitions. Source diagnostics report0missed/0trace errors/0source ends.",
+  "icon_diagnostics": {
+    "direct_resource_and_icns_small_sizes": "Colored16/32/64and larger confirmed by pixel analysis. CoreUI direct renditions also colored. This is not actual gallery proof.",
+    "system_log": "At user gallery actions, NotificationCenter returns stale placeholders; payloads are private, so specific Thermo key/descriptor cannot be identified. Correlation only.",
+    "roles": "GUI com.apple.iconservices is the user agent. System iconservicesd hosts com.apple.iconservices.store.",
+    "store_action": "NormalTERM toPID395 returned0 butPIDremained395/runs1. This was NOT a successful restart. No forced kill to this store, no disk-cache deletion or security change.",
+    "host_refresh": "NotificationCenter restarted normally after installing88 on each host.",
+    "gallery88": "user screenshot confirmed white; fresh control colored with stock icon"
+  },
+  "review": {
+    "model": "claude-opus-5-5",
+    "file": "opus-review88.md",
+    "result": "No actionable packaging blocker; reviewed candidate is a cache-identity experiment, not a visually verified fix.",
+    "checks_applied": "Compiled name/file match, fallback equals originalsourceICNS, same appearance/rendition shapes as87, no duplicate-output warning, no stale AppIcon primary, extension has no icon override."
+  },
+  "next_if_white": "Compare with independent minimal Xcode WidgetKit diagnostic project using known system icns, no collectors/network/cache access. Prepared only in work/v08/icon-test-project; not installed.",
+  "prior_long_run": "../stability-2026-11-06/verification.json",
+  "followup": "../widget-icon-build90/verification.json"
+}

@@ -1,0 +1,58 @@
+{
+  "studio": {
+    "version": "0.5.2",
+    "build": "90",
+    "widget_version": "0.5.2",
+    "widget_build": "90",
+    "icon_file": "ThermoAppIcon.icns",
+    "icon_name_absent": true,
+    "icon_sha256": "aaabc749c91894a2c685fc6b383d82e3105729128667025b19a75aa7bf8a3f83",
+    "helpers": {
+      "thermo-trace": "df34faefe07949c6acfa5bbe1778ea8f32dc90e0a7dc47221ea89f16e528d818",
+      "thermo-agent": "636393e14005a2958b167e009d6a2aeb862b98081e256a56cb8f8be51ccad7cb"
+    },
+    "registration_build": "90",
+    "registration_status": "0",
+    "diagnostics": {
+      "pid": 32661,
+      "trace_available": true,
+      "trace_generation": 1,
+      "trace_frames": 12401,
+      "trace_errors": 0,
+      "trace_source_ends": 0,
+      "missed": 0,
+      "hardware_missed": 0,
+      "attribution_sum_max_error_ns": 0,
+      "shared_validation_errors": 0
+    },
+    "diagnostics_age_seconds": 28.759676933288574
+  },
+  "mini": {
+    "version": "0.5.2",
+    "build": "90",
+    "widget_version": "0.5.2",
+    "widget_build": "90",
+    "icon_file": "ThermoAppIcon.icns",
+    "icon_name_absent": true,
+    "icon_sha256": "aaabc749c91894a2c685fc6b383d82e3105729128667025b19a75aa7bf8a3f83",
+    "helpers": {
+      "thermo-trace": "df34faefe07949c6acfa5bbe1778ea8f32dc90e0a7dc47221ea89f16e528d818",
+      "thermo-agent": "636393e14005a2958b167e009d6a2aeb862b98081e256a56cb8f8be51ccad7cb"
+    },
+    "registration_build": "90",
+    "registration_status": "0",
+    "diagnostics": {
+      "pid": 37646,
+      "trace_available": true,
+      "trace_generation": 3,
+      "trace_frames": 12412,
+      "trace_errors": 0,
+      "trace_source_ends": 0,
+      "missed": 0,
+      "hardware_missed": 0,
+      "attribution_sum_max_error_ns": 0,
+      "shared_validation_errors": 0
+    },
+    "diagnostics_age_seconds": 24.8783597946167
+  }
+}

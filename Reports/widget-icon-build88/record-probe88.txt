@@ -1,0 +1,14 @@
+2026-11-06 09:27:09.554 record-probe[30030:2862592] APP id=cz.sgdovin.Thermo URL=file:///Applications/Thermo.app/ iconDictionary={
+    CFBundleIconFile = ThermoAppIcon;
+    CFBundleIconName = ThermoAppIcon;
+} version=88 error=(null)
+2026-11-06 09:27:09.556 record-probe[30030:2862592] EXT id=cz.sgdovin.Thermo.widgets effective=cz.sgdovin.Thermo.widgets URL=file:///Applications/Thermo.app/Contents/PlugIns/ThermoWidgets.appex/ iconDictionary={
+} canProvideIcon=0 parent={ bundleID: cz.sgdovin.Thermo, URL: file:///Applications/Thermo.app/ } parentID=cz.sgdovin.Thermo error=(null)
+2026-11-06 09:27:09.557 record-probe[30030:2862592] PROVIDER id=cz.sgdovin.Thermo resource=<ISIconStackAssetCatalogResource: 0x78528ac280> resourceKeys={
+    kISBadgeResourceKey = "<ISIconStackAssetCatalogResource: 0x78528ac280>";
+    kISPrimaryResourceKey = "<ISIconStackAssetCatalogResource: 0x78528ac280>";
+} config=(null)
+2026-11-06 09:27:09.558 record-probe[30030:2862592] PROVIDER id=cz.sgdovin.Thermo.widgets resource=<ISIconStackAssetCatalogResource: 0x78528ac400> resourceKeys={
+    kISBadgeResourceKey = "<ISIconStackAssetCatalogResource: 0x78528ac400>";
+    kISPrimaryResourceKey = "<ISIconStackAssetCatalogResource: 0x78528ac400>";
+} config=(null)

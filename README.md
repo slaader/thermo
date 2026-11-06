@@ -1,8 +1,8 @@
-# Thermo 0.5.0 · build 87
+# Thermo 0.5.2 · build 90
 
 Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4× za sekundu**; přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače.
 
-- [Ikona widgetu: ověření balení buildu 87](Reports/widget-icon-build87/verification.json)
+- [Ikona widgetu a úplný produkt Xcode, build 90](Reports/widget-icon-build90/verification.json)
 - [Stabilita 4 Hz, dlouhé běhy a ověření buildu 86](Reports/stability-2026-11-06/verification.json)
 - [Čtyři nové widgety, příkon a ověření 0.5.0](Reports/v0.5/verification.md)
 - [Oprava volby metriky, build 58](Reports/widget-metrics-build58/verification.md)
@@ -69,8 +69,8 @@ Výsledek: `Build/Thermo.app`. Lokální instalační skript používá existuj�
 
 `Tools/measure-app.py` měří CPU time a RSS, `footprint` měří fyzickou paměť včetně grafických prostředků; čísla nelze zaměňovat. CPU 100 % zde znamená jedno jádro. Přepínače `--smoke-test`, `--lifecycle-test`, `--network-test`, `--subscription-cycle` a `--askpass-self-test` slouží ověřování. Diagnostické reporty widgetu lze zapnout jeho defaults klíčem widgetDiagnostics; běžně jsou vypnuté.
 
-Editor widgetu vykresluje macOS; Thermo dodává názvy a volby. Ikona je zabalená jako nativní Icon Composer asset hlavní aplikace. Doplněk přebírá ikonu z aplikace a neobsahuje vlastní kopii ani vlastní deklaraci ikony. Po aktualizaci si instalovaná aplikace jednou obnoví vlastní registraci a načte ikonu přes veřejná API mimo měřicí fronty. Úspěšná registrace na obou Macích je ověřená. Uživatel potvrdil barevnou ikonu ve Spotlightu a stále zástupnou ikonu v galerii před buildem 87. Vzhled v systémové galerii buildu 87 ještě vyžaduje přímé ověření.
+Editor widgetu vykresluje macOS; Thermo dodává názvy a volby. Ikona používá nativní soubor ThermoAppIcon.icns vložený přímo do prostředků hlavního cíle Xcode. Je přítomná a podepsaná už v původním produktu Xcode, aby se při jeho automatické registraci nenabízel neúplný balíček. Doplněk přebírá ikonu z aplikace. Původní Icon Composer zdroj zůstává archivovaný ve zdrojích bez členství v sestavovaných cílech. Po aktualizaci si instalovaná aplikace jednou obnoví vlastní registraci a načte ikonu přes veřejná API mimo měřicí fronty. Úspěšná registrace na obou Macích je ověřená. Barevnou ikonu v systémové galerii na Studiu potvrdil uživatel po jednorázové obnově starých položek v uživatelské cache ikon. Shodná grafika fungovala i v nezávislém kontrolním widgetu; ten je po ověření vyřazený. Podrobná evidence a meze ověření jsou v reportu buildu 90.
 
-Ikona vznikla pomocí vestavěného ImageGen v režimu nové generace. [Prompt](App/Assets/icon-prompt.txt), [původní PNG](App/Assets/Thermo-icon-master.png), nativní AppIcon.icns a velikosti iconset jsou ve zdrojích.
+Ikona vznikla pomocí vestavěného ImageGen v režimu nové generace. [Prompt](App/Assets/icon-prompt.txt), [původní PNG](App/Assets/Thermo-icon-master.png), nativní ThermoAppIcon.icns a velikosti iconset jsou ve zdrojích.
 
 Sestavovací cache lze přesunout mimo pracovní adresář pomocí THERMO_SPM_SCRATCH a THERMO_XCODE_DERIVED_DATA. V této relaci to vyřešilo zablokované generování dSYM v pracovním adresáři bez změny runtime nebo oprávnění.

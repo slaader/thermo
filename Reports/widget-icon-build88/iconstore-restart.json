@@ -1,0 +1,10 @@
+{
+  "label": "system/com.apple.iconservices.iconservicesd",
+  "old_pid": 395,
+  "signal": "TERM",
+  "returncode": 0,
+  "error": "",
+  "disk_caches_modified": false,
+  "new_pid": 395,
+  "new_pid_verified": false
+}

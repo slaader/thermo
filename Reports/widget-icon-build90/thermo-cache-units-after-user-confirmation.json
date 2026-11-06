@@ -1,0 +1,43 @@
+{
+  "bundle_id" : "cz.sgdovin.Thermo",
+  "cache_path" : "\/var\/folders\/4g\/vhvp21q54lz8krnbtns2xvx80000gn\/C\/com.apple.iconservices",
+  "units" : [
+    "E473972C-E4C5-391E-947C-1A9B1E40D17A",
+    "9A832750-A8A5-3597-9E3C-A5A11B590877"
+  ],
+  "matches" : [
+    {
+      "size" : 28,
+      "match" : 1,
+      "uuid" : "9A832750-A8A5-3597-9E3C-A5A11B590877",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 1
+    },
+    {
+      "size" : 28,
+      "match" : 1,
+      "uuid" : "E473972C-E4C5-391E-947C-1A9B1E40D17A",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 32,
+      "match" : 1,
+      "uuid" : "9A832750-A8A5-3597-9E3C-A5A11B590877",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 1
+    },
+    {
+      "size" : 32,
+      "match" : 1,
+      "uuid" : "E473972C-E4C5-391E-947C-1A9B1E40D17A",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    }
+  ],
+  "read_only" : true
+}

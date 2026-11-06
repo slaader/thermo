@@ -1,0 +1,8 @@
+images 11
+index1 CUINamedImage: 32x32 visible=994 colored=630 of=1024
+index2 CUINamedImage: 64x64 visible=3439 colored=2189 of=4096
+index3 CUINamedImage: 128x128 visible=13780 colored=8649 of=16384
+index4 CUINamedImage: 256x256 visible=49774 colored=34715 of=65536
+index5 CUINamedImage: 512x512 visible=188550 colored=136126 of=262144
+index6 CUINamedImage: 1024x1024 visible=754108 colored=544852 of=1048576
+index7 CUINamedImage: 1024x1024 visible=754108 colored=544852 of=1048576

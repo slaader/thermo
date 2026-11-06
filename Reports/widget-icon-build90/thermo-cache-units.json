@@ -1,0 +1,109 @@
+{
+  "bundle_id" : "cz.sgdovin.Thermo",
+  "cache_path" : "\/var\/folders\/4g\/vhvp21q54lz8krnbtns2xvx80000gn\/C\/com.apple.iconservices",
+  "units" : [
+    "3F8D725F-54FB-3A96-A436-FE25DEE60350",
+    "772D05A6-A36F-3763-8506-7BA6E1CBF233",
+    "DC2A1366-8849-3629-8D1A-73A3214E8B5C",
+    "2ECEC89E-496D-3916-9478-05F4EBE05663"
+  ],
+  "matches" : [
+    {
+      "size" : 28,
+      "match" : 1,
+      "uuid" : "772D05A6-A36F-3763-8506-7BA6E1CBF233",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 1
+    },
+    {
+      "size" : 28,
+      "match" : 1,
+      "uuid" : "DC2A1366-8849-3629-8D1A-73A3214E8B5C",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 32,
+      "match" : 1,
+      "uuid" : "772D05A6-A36F-3763-8506-7BA6E1CBF233",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 1
+    },
+    {
+      "size" : 32,
+      "match" : 1,
+      "uuid" : "DC2A1366-8849-3629-8D1A-73A3214E8B5C",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 40,
+      "match" : 1,
+      "uuid" : "2ECEC89E-496D-3916-9478-05F4EBE05663",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 40,
+      "match" : 1,
+      "uuid" : "3F8D725F-54FB-3A96-A436-FE25DEE60350",
+      "design" : 27,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 48,
+      "match" : 1,
+      "uuid" : "2ECEC89E-496D-3916-9478-05F4EBE05663",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 48,
+      "match" : 1,
+      "uuid" : "3F8D725F-54FB-3A96-A436-FE25DEE60350",
+      "design" : 27,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 64,
+      "match" : 1,
+      "uuid" : "2ECEC89E-496D-3916-9478-05F4EBE05663",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 64,
+      "match" : 1,
+      "uuid" : "3F8D725F-54FB-3A96-A436-FE25DEE60350",
+      "design" : 27,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 128,
+      "match" : 1,
+      "uuid" : "2ECEC89E-496D-3916-9478-05F4EBE05663",
+      "design" : 0,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    },
+    {
+      "size" : 128,
+      "match" : 1,
+      "uuid" : "3F8D725F-54FB-3A96-A436-FE25DEE60350",
+      "design" : 27,
+      "tokenClass" : "_NSInlineData",
+      "scale" : 2
+    }
+  ],
+  "read_only" : true
+}

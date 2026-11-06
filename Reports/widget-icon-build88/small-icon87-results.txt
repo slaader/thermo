@@ -1,0 +1,22 @@
+cz.sgdovin.Thermo resource 16@2x: 32x32 visible=994 colored=630 of=1024
+cz.sgdovin.Thermo resource 32@2x: 64x64 visible=3516 colored=2189 of=4096
+cz.sgdovin.Thermo resource 64@2x: 128x128 visible=13838 colored=8648 of=16384
+cz.sgdovin.Thermo resource 128@2x: 256x256 visible=48618 colored=34709 of=65536
+cz.sgdovin.Thermo resource 256@2x: 512x512 visible=190432 colored=136114 of=262144
+com.apple.shortcuts resource 16@2x: 32x32 visible=994 colored=748 of=1024
+com.apple.shortcuts resource 32@2x: 64x64 visible=3516 colored=2568 of=4096
+com.apple.shortcuts resource 64@2x: 128x128 visible=13838 colored=10216 of=16384
+com.apple.shortcuts resource 128@2x: 256x256 visible=48618 colored=40757 of=65536
+com.apple.shortcuts resource 256@2x: 512x512 visible=190432 colored=159656 of=262144
+AppIcon.icns[0]: 1024x1024 visible=855352 colored=840644 of=1048576
+AppIcon.icns[1]: 512x512 visible=212588 colored=210152 of=262144
+AppIcon.icns[2]: 512x512 visible=212588 colored=210152 of=262144
+AppIcon.icns[3]: 256x256 visible=53164 colored=52456 of=65536
+AppIcon.icns[4]: 256x256 visible=53164 colored=52456 of=65536
+AppIcon.icns[5]: 128x128 visible=13326 colored=13064 of=16384
+AppIcon.icns[6]: 64x64 visible=3333 colored=3265 of=4096
+AppIcon.icns[7]: 32x32 visible=844 colored=825 of=1024
+AppIcon.icns[8]: 32x32 visible=844 colored=825 of=1024
+AppIcon.icns[9]: 16x16 visible=227 colored=197 of=256
+icon_16x16.png[0]: 16x16 visible=227 colored=197 of=256
+icon_32x32.png[0]: 32x32 visible=844 colored=825 of=1024

@@ -1,0 +1,29 @@
+[
+  {
+    "label": "xcode89-intermediate",
+    "path": "/Users/sgdovin/Library/Caches/ThermoBuildTests/Xcode89/Build/Products/Release/Thermo.app",
+    "version": "0.5.1",
+    "build": "89",
+    "icon_file": "ThermoAppIcon.icns",
+    "icon_present": false,
+    "asset_catalog_present": false
+  },
+  {
+    "label": "final89-staged",
+    "path": "/Users/sgdovin/Documents/Codex/2026-11-05/muz/outputs/Thermo/Build/Thermo.app",
+    "version": "0.5.1",
+    "build": "89",
+    "icon_file": "ThermoAppIcon.icns",
+    "icon_present": true,
+    "asset_catalog_present": false
+  },
+  {
+    "label": "control2-xcode",
+    "path": "/Users/sgdovin/Library/Caches/ThermoBuildTests/IconTest/Build/Products/Release/ThermoIconTest.app",
+    "version": "1.1",
+    "build": "2",
+    "icon_file": "ProbeIcon.icns",
+    "icon_present": true,
+    "asset_catalog_present": false
+  }
+]

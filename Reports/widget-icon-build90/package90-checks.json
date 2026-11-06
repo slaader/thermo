@@ -1,0 +1,32 @@
+{
+  "products": [
+    {
+      "product": "rawXcode90",
+      "version": "0.5.2",
+      "build": "90",
+      "icon_file": "ThermoAppIcon.icns",
+      "sha256": "aaabc749c91894a2c685fc6b383d82e3105729128667025b19a75aa7bf8a3f83",
+      "sealed": true,
+      "no_catalog_or_icon_name": true
+    },
+    {
+      "product": "final90",
+      "version": "0.5.2",
+      "build": "90",
+      "icon_file": "ThermoAppIcon.icns",
+      "sha256": "aaabc749c91894a2c685fc6b383d82e3105729128667025b19a75aa7bf8a3f83",
+      "sealed": true,
+      "no_catalog_or_icon_name": true
+    },
+    {
+      "product": "control2",
+      "version": "1.1",
+      "build": "2",
+      "icon_file": "ProbeIcon.icns",
+      "sha256": "aaabc749c91894a2c685fc6b383d82e3105729128667025b19a75aa7bf8a3f83",
+      "sealed": true,
+      "no_catalog_or_icon_name": true
+    }
+  ],
+  "root_helpers_unchanged": true
+}
