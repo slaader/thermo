@@ -1,0 +1,76 @@
+{
+  "verified_at_utc": "2026-11-06T07:59:34.498996+00:00",
+  "build": 87,
+  "installed": [
+    "studio",
+    "mini"
+  ],
+  "user_evidence_before87": {
+    "gallery": "white placeholder icon persists",
+    "spotlight": "correct colored Thermo icon",
+    "conclusion": "The application URL icon works; the failure is specific to the gallery lookup/render path. Exact macOS internal cause remains unproved."
+  },
+  "change": "Only the parent app declares and compiles AppIcon. The appex has no icon metadata or duplicated icon resources and now inherits the containing app icon. Bundle IDs, widget kinds, user configuration, entitlements and all measurement code unchanged.",
+  "build_checks": "package87-checks.json",
+  "live_registration_before_and_after": [
+    "record-probe86.txt",
+    "record-probe87.txt"
+  ],
+  "installed_checks": "installed87-verification.json",
+  "root_helpers_byte_identical_to_build86": true,
+  "measurement": {
+    "studio": {
+      "core_history_responses": 6,
+      "duration_seconds": 60.00364466667088,
+      "gpu_max": 46,
+      "gpu_min": 0,
+      "gpu_rolling_max": 11.11650442,
+      "hz": 4.000401822788048,
+      "interval_p95_ms": 260.3987916663755,
+      "max_age_seconds": 0.024980270842206664,
+      "mean_snapshot_bytes": 28692,
+      "offline_transitions": 0,
+      "samples": 240,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 240,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    },
+    "mini": {
+      "core_history_responses": 6,
+      "duration_seconds": 60.0034329166665,
+      "gpu_max": 0,
+      "gpu_min": 0,
+      "gpu_rolling_max": 0,
+      "hz": 4.000073591312248,
+      "interval_p95_ms": 294.0890833415324,
+      "max_age_seconds": 0.06342333332577255,
+      "mean_snapshot_bytes": 19779,
+      "offline_transitions": 0,
+      "samples": 240,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 240,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    }
+  },
+  "review": {
+    "model": "claude-opus-5-5",
+    "consultation": "opus-icon-consult.md",
+    "review": "opus-review87.md",
+    "result": "No actionable packaging blocker; visual gallery proof still required.",
+    "extra_checks_applied": "Compiled Info.plist contains no icon keys, recursive icon resources absent in appex, explicit extension build-settings query confirms empty AppIcon and include-all NO; correct live containing app record."
+  },
+  "gallery_build87_visual": "pending user observation",
+  "system_diagnostics": "Bounded live logs were captured. No target gallery icon request was observed in that window, so no descriptor/cache conclusion is made.",
+  "native_control_limitation": "CUA exposes desktop with no actionable window and cannot open system gallery. It could not open it via the desktop or menu bar. User was asked to open gallery and report icon.",
+  "not_done": [
+    "No global icon cache reset",
+    "No logout or reboot",
+    "No changes to source cadence/accounting/security settings"
+  ],
+  "prior_stability_evidence": "../stability-2026-11-06/verification.json",
+  "inventory_publication": "inventory-publication.json"
+}

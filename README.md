@@ -1,7 +1,8 @@
-# Thermo 0.5.0 · build 86
+# Thermo 0.5.0 · build 87
 
 Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4× za sekundu**; přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače.
 
+- [Ikona widgetu: ověření balení buildu 87](Reports/widget-icon-build87/verification.json)
 - [Stabilita 4 Hz, dlouhé běhy a ověření buildu 86](Reports/stability-2026-11-06/verification.json)
 - [Čtyři nové widgety, příkon a ověření 0.5.0](Reports/v0.5/verification.md)
 - [Oprava volby metriky, build 58](Reports/widget-metrics-build58/verification.md)
@@ -68,7 +69,7 @@ Výsledek: `Build/Thermo.app`. Lokální instalační skript používá existuj�
 
 `Tools/measure-app.py` měří CPU time a RSS, `footprint` měří fyzickou paměť včetně grafických prostředků; čísla nelze zaměňovat. CPU 100 % zde znamená jedno jádro. Přepínače `--smoke-test`, `--lifecycle-test`, `--network-test`, `--subscription-cycle` a `--askpass-self-test` slouží ověřování. Diagnostické reporty widgetu lze zapnout jeho defaults klíčem widgetDiagnostics; běžně jsou vypnuté.
 
-Editor widgetu vykresluje macOS; Thermo dodává názvy a volby. Ikona je zabalená jako nativní Icon Composer asset pro aplikaci i doplněk. Po aktualizaci si instalovaná aplikace jednou obnoví vlastní registraci a načte ikonu přes veřejná API mimo měřicí fronty. Úspěšná registrace na obou Macích je ověřená; vzhled ikony přímo v systémové galerii buildu 86 dosud uživatel nepotvrdil.
+Editor widgetu vykresluje macOS; Thermo dodává názvy a volby. Ikona je zabalená jako nativní Icon Composer asset hlavní aplikace. Doplněk přebírá ikonu z aplikace a neobsahuje vlastní kopii ani vlastní deklaraci ikony. Po aktualizaci si instalovaná aplikace jednou obnoví vlastní registraci a načte ikonu přes veřejná API mimo měřicí fronty. Úspěšná registrace na obou Macích je ověřená. Uživatel potvrdil barevnou ikonu ve Spotlightu a stále zástupnou ikonu v galerii před buildem 87. Vzhled v systémové galerii buildu 87 ještě vyžaduje přímé ověření.
 
 Ikona vznikla pomocí vestavěného ImageGen v režimu nové generace. [Prompt](App/Assets/icon-prompt.txt), [původní PNG](App/Assets/Thermo-icon-master.png), nativní AppIcon.icns a velikosti iconset jsou ve zdrojích.
 

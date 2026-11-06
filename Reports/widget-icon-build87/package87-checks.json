@@ -1,0 +1,21 @@
+{
+  "build": "87",
+  "settings": [
+    {
+      "target": "ThermoDesktop",
+      "app_icon_name": "AppIcon",
+      "include_all_appicon_assets": "NO"
+    },
+    {
+      "target": "ThermoWidgets",
+      "app_icon_name": "",
+      "include_all_appicon_assets": "NO"
+    }
+  ],
+  "extension_icon_metadata_absent": true,
+  "extension_icon_resources_absent_recursive": true,
+  "app_resources": [
+    "AppIcon.icns",
+    "Assets.car"
+  ]
+}

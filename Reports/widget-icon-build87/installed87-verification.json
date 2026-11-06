@@ -1,0 +1,46 @@
+{
+  "studio": {
+    "app_build": "87",
+    "widget_build": "87",
+    "extension_icon_keys": [],
+    "helpers": {
+      "thermo-trace": "df34faefe07949c6acfa5bbe1778ea8f32dc90e0a7dc47221ea89f16e528d818",
+      "thermo-agent": "636393e14005a2958b167e009d6a2aeb862b98081e256a56cb8f8be51ccad7cb"
+    },
+    "diagnostics": {
+      "trace_available": true,
+      "trace_generation": 1,
+      "trace_frames": 1324,
+      "trace_errors": 0,
+      "trace_source_ends": 0,
+      "attribution_sum_max_error_ns": 0,
+      "shared_validation_errors": 0,
+      "missed": 0
+    },
+    "diagnostics_age_seconds": 0.35137009620666504,
+    "registration_build": "87",
+    "registration_status": "0"
+  },
+  "mini": {
+    "app_build": "87",
+    "widget_build": "87",
+    "extension_icon_keys": [],
+    "helpers": {
+      "thermo-trace": "df34faefe07949c6acfa5bbe1778ea8f32dc90e0a7dc47221ea89f16e528d818",
+      "thermo-agent": "636393e14005a2958b167e009d6a2aeb862b98081e256a56cb8f8be51ccad7cb"
+    },
+    "diagnostics": {
+      "trace_available": true,
+      "trace_generation": 3,
+      "trace_frames": 960,
+      "trace_errors": 0,
+      "trace_source_ends": 0,
+      "attribution_sum_max_error_ns": 0,
+      "shared_validation_errors": 0,
+      "missed": 0
+    },
+    "diagnostics_age_seconds": 3.9052321910858154,
+    "registration_build": "87",
+    "registration_status": "0"
+  }
+}

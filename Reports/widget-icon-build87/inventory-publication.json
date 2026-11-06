@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "id": "studio-thermo",
+      "version": "0.5.0 build 87"
+    },
+    {
+      "id": "mini-thermo",
+      "version": "0.5.0 build 87"
+    }
+  ],
+  "published": true,
+  "services_readback_verified": true
+}
