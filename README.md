@@ -1,7 +1,8 @@
-# Thermo 0.5.0 · build 72
+# Thermo 0.5.0 · build 86
 
 Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4× za sekundu**; přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače.
 
+- [Stabilita 4 Hz, dlouhé běhy a ověření buildu 86](Reports/stability-2026-11-06/verification.json)
 - [Čtyři nové widgety, příkon a ověření 0.5.0](Reports/v0.5/verification.md)
 - [Oprava volby metriky, build 58](Reports/widget-metrics-build58/verification.md)
 - [Schválený návrh čtyř nových widgetů](Docs/WIDGET-VARIANTS-DRAFT.md)
@@ -30,7 +31,7 @@ Vedle původního Thermo přibyly samostatné typy:
 - **Velká čísla** (S/M): jedna velká teplota nebo CPU; ve střední velikosti také dvojice. Hodnoty jsou průměry 5 s.
 - **Procesy za 30 s** (M/L): top 3/5 podle přesného známého CPU času v posledních 30 s **před snímkem**. Přepnutí mezi průměrem jader a CPU sekundami; klik přenáší PID i čas vzniku. Proces, který už skončil, se nezamění za jiný se stejným PID.
 
-První experimentální verze nových widgetů používala výběr Macu přes AppEntity; macOS jej zde neukládal správně. Nové pole Mac ukládá přímo stabilní ID, stejně jako opravený původní widget. Starou volbu je nutné jednou znovu potvrdit.
+První experimentální verze nových widgetů používala výběr Macu přes AppEntity; macOS jej zde neukládal správně. Pole Mac nyní ukládá čitelný stabilní klíč, například mini; soukromá tabulka jej převádí na UUID. Starší UUID zůstávají čitelná. Pro zobrazení názvu v editoru je nutné starou volbu jednou znovu vybrat. Klíč se nepoužije pro jiný Mac ani po odebrání či přejmenování hostitele.
 
 Pravý klik na plochu → **Upravit widgety → Thermo**. Velikosti S/M/L; každý widget má vlastní Mac a metriku. Výběr Macu potvrď Done. Oprava přepínání studio/mini byla ověřena uživatelem i diagnostikou skutečného timeline malého widgetu.
 
@@ -45,6 +46,8 @@ Instalace nemění sudoers, SIP, TCC, SSH ani nastavení ventilátorů. Nemusí 
 Síťová služba používá TLS 1.3, pin certifikátu a klientský token na portu 49286. Přijímá jen místní/soukromé adresy a autentizované klienty. Aktivní panel dostává 4 Hz; pro vzdálené widgety stačí snímek po 30 s. Párování a soukromé klíče zůstávají v soukromém adresáři uživatele, bez uživatelského export/import dialogu.
 
 Experimentální soukromé ktrace ABI je ověřené a omezené na **Darwin 27.2.0 a 25.6.0**. Jiné systémy mají čítače bez neověřeného rozpadu. Lokální build má podpis ad hoc, bez Developer ID/notarizace; WidgetKit má pouze čtecí výjimku pro vlastní vyhrazenou cache. Teplota a CPU čas vysvětlují souvislosti, samy neudávají procento produkovaného tepla. Samostatný zdroj příkonu poskytuje odhad wattů CPU/GPU/ANE.
+
+Sběrač vyprazdňuje systémové události po 50 ms, měřené intervaly zůstávají přesně 250 ms. Nepoužívané trasování koprocesorů je vypnuté. Běžná relace je nepřetržitá po dobu připojení aplikace; nemá hodinové obnovení. Chyba zápisu ukončí proud a starší událost nesmí změnit již započítaný čas jádra.
 
 Po odmítnutí opožděného nebo neplatného rámce se rozpad automaticky znovu připojí s omezeným backoffem. Watchdog odpojí odmlčený zdroj; chybějící čas zůstává nepřiřazený. Aplikace se spouští při přihlášení přes uživatelský LaunchAgent. Rolling zásobník má nejvýše 120 rámců a historie omezené počty vlastníků. Diagnostika 0600 se zapisuje po 30 s. Historie a snímky nejsou dlouhodobým archivem. Dlouhodobý 24hodinový běh a skutečný systémový spánek nebyly součástí tohoto ověření.
 
@@ -65,4 +68,8 @@ Výsledek: `Build/Thermo.app`. Lokální instalační skript používá existuj�
 
 `Tools/measure-app.py` měří CPU time a RSS, `footprint` měří fyzickou paměť včetně grafických prostředků; čísla nelze zaměňovat. CPU 100 % zde znamená jedno jádro. Přepínače `--smoke-test`, `--lifecycle-test`, `--network-test`, `--subscription-cycle` a `--askpass-self-test` slouží ověřování. Diagnostické reporty widgetu lze zapnout jeho defaults klíčem widgetDiagnostics; běžně jsou vypnuté.
 
+Editor widgetu vykresluje macOS; Thermo dodává názvy a volby. Ikona je zabalená jako nativní Icon Composer asset pro aplikaci i doplněk. Po aktualizaci si instalovaná aplikace jednou obnoví vlastní registraci a načte ikonu přes veřejná API mimo měřicí fronty. Úspěšná registrace na obou Macích je ověřená; vzhled ikony přímo v systémové galerii buildu 86 dosud uživatel nepotvrdil.
+
 Ikona vznikla pomocí vestavěného ImageGen v režimu nové generace. [Prompt](App/Assets/icon-prompt.txt), [původní PNG](App/Assets/Thermo-icon-master.png), nativní AppIcon.icns a velikosti iconset jsou ve zdrojích.
+
+Sestavovací cache lze přesunout mimo pracovní adresář pomocí THERMO_SPM_SCRATCH a THERMO_XCODE_DERIVED_DATA. V této relaci to vyřešilo zablokované generování dSYM v pracovním adresáři bez změny runtime nebo oprávnění.

@@ -1,0 +1,37 @@
+[
+  {
+    "args": [
+      "--continuous"
+    ],
+    "exit_code": 2
+  },
+  {
+    "args": [
+      "--continuous",
+      "--binary"
+    ],
+    "exit_code": 2
+  },
+  {
+    "args": [
+      "--continuous",
+      "--control-stdin"
+    ],
+    "exit_code": 2
+  },
+  {
+    "args": [
+      "--seconds",
+      "3601"
+    ],
+    "exit_code": 2
+  },
+  {
+    "args": [
+      "--continuous",
+      "--binary",
+      "--control-stdin"
+    ],
+    "exit_code": 77
+  }
+]

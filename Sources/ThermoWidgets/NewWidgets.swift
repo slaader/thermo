@@ -16,7 +16,7 @@ struct MonitoredMacQuery:EntityQuery {
  func defaultResult()async->MonitoredMac?{nil}
 }
 struct MachineIDOptions:DynamicOptionsProvider {
- func results()async throws->IntentItemCollection<String>{IntentItemCollection(sections:[IntentItemSection(items:WidgetFiles.hosts().map{IntentItem($0.id,title:"\($0.name)")})])}
+ func results()async throws->[String]{WidgetFiles.activeHostChoices().map(\.label)}
  func defaultResult()async->String?{nil}
 }
 struct MacWidgetConfiguration:WidgetConfigurationIntent {
@@ -32,7 +32,7 @@ struct FleetConfiguration:WidgetConfigurationIntent {
  static var parameterSummary:some ParameterSummary{Summary{\.$sourceIDs}}
 }
 struct BigOptions:DynamicOptionsProvider {
- func results()async throws->IntentItemCollection<String>{let en=widgetLanguage()=="en";return IntentItemCollection(sections:[IntentItemSection(items:[IntentItem("combined",title:en ? "Temperature and CPU":"Teplota a CPU"),IntentItem("temperature",title:en ? "Temperature":"Teplota"),IntentItem("cpu",title:"CPU")])])}
+ func results()async throws->[String]{widgetLanguage()=="en" ? ["Temperature and CPU","Temperature","CPU"]:["Teplota a CPU","Teplota","CPU"]}
  func defaultResult()async->String?{nil}
 }
 struct BigConfiguration:WidgetConfigurationIntent {
@@ -43,7 +43,7 @@ struct BigConfiguration:WidgetConfigurationIntent {
  static var parameterSummary:some ParameterSummary{Summary{\.$sourceID;\.$focus}}
 }
 struct ProcessOptions:DynamicOptionsProvider {
- func results()async throws->IntentItemCollection<String>{let en=widgetLanguage()=="en";return IntentItemCollection(sections:[IntentItemSection(items:[IntentItem("cores",title:en ? "Average cores":"Průměr jader"),IntentItem("seconds",title:en ? "CPU time":"Čas CPU")])])}
+ func results()async throws->[String]{widgetLanguage()=="en" ? ["Average cores","CPU time"]:["Průměr jader","Čas CPU"]}
  func defaultResult()async->String?{nil}
 }
 struct ProcessesConfiguration:WidgetConfigurationIntent {
@@ -67,13 +67,14 @@ func widgetLanguage()->String{(try? WidgetFiles.boundedRead(WidgetFiles.director
 struct WidgetHostContext {
  let hosts:[WidgetHost]=WidgetFiles.hosts()
  let localID:String?=WidgetFiles.localHostID()
+ let choices:[WidgetHostChoice]=WidgetFiles.hostChoices()
  let language:String=widgetLanguage()
 }
 func hostEntry(_ sourceID:String?,option:String?=nil,context supplied:WidgetHostContext?=nil)->HostEntry {
  let context=supplied ?? WidgetHostContext()
  // A configured UUID never falls back to a different host. Hidden legacy
  // entity parameters are deliberately ignored; nil means this local Mac.
- let id=WidgetFiles.resolvedHostID(configured:sourceID,local:context.localID),sample=id.flatMap{WidgetFiles.sample(id:$0)}
+ let id=WidgetFiles.resolvedHostID(configured:sourceID,local:context.localID,choices:context.choices),sample=id.flatMap{WidgetFiles.sample(id:$0)}
  let name=sample?.host.name ?? context.hosts.first{$0.id==id}?.name ?? "Mac"
  if UserDefaults.standard.bool(forKey:"widgetDiagnostics"),let directory=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first{
   let diagnostic:[String:Any]=["sourceID":sourceID ?? "none","resolvedHostID":id ?? "none","renderedHostID":sample?.host.id ?? "none","renderedHostName":name,"option":option ?? "none","timestamp":Date().timeIntervalSince1970]
@@ -105,13 +106,13 @@ struct PowerProvider:AppIntentTimelineProvider {
 }
 struct BigProvider:AppIntentTimelineProvider {
  func placeholder(in context:Context)->HostEntry{HostEntry(date:Date(),host:WidgetHost(id:"",name:"Thermo"),language:"cs")}
- func snapshot(for configuration:BigConfiguration,in context:Context)async->HostEntry{hostEntry(configuration.sourceID,option:configuration.focus)}
- func timeline(for configuration:BigConfiguration,in context:Context)async->Timeline<HostEntry>{hostTimeline(hostEntry(configuration.sourceID,option:configuration.focus))}
+ func snapshot(for configuration:BigConfiguration,in context:Context)async->HostEntry{hostEntry(configuration.sourceID,option:["cpu","CPU"].contains(configuration.focus ?? "") ? "cpu":(["temperature","Teplota","Temperature"].contains(configuration.focus ?? "") ? "temperature":"combined"))}
+ func timeline(for configuration:BigConfiguration,in context:Context)async->Timeline<HostEntry>{hostTimeline(hostEntry(configuration.sourceID,option:["cpu","CPU"].contains(configuration.focus ?? "") ? "cpu":(["temperature","Teplota","Temperature"].contains(configuration.focus ?? "") ? "temperature":"combined")))}
 }
 struct ProcessesProvider:AppIntentTimelineProvider {
  func placeholder(in context:Context)->HostEntry{HostEntry(date:Date(),host:WidgetHost(id:"",name:"Thermo"),language:"cs")}
- func snapshot(for configuration:ProcessesConfiguration,in context:Context)async->HostEntry{hostEntry(configuration.sourceID,option:configuration.units)}
- func timeline(for configuration:ProcessesConfiguration,in context:Context)async->Timeline<HostEntry>{hostTimeline(hostEntry(configuration.sourceID,option:configuration.units))}
+ func snapshot(for configuration:ProcessesConfiguration,in context:Context)async->HostEntry{hostEntry(configuration.sourceID,option:["seconds","Čas CPU","CPU time"].contains(configuration.units ?? "") ? "seconds":"cores")}
+ func timeline(for configuration:ProcessesConfiguration,in context:Context)async->Timeline<HostEntry>{hostTimeline(hostEntry(configuration.sourceID,option:["seconds","Čas CPU","CPU time"].contains(configuration.units ?? "") ? "seconds":"cores"))}
 }
 struct FleetEntry:TimelineEntry {var date:Date;var rows:[HostEntry];var language:String}
 struct FleetProvider:AppIntentTimelineProvider {
@@ -122,7 +123,7 @@ struct FleetProvider:AppIntentTimelineProvider {
   let context=WidgetHostContext(),configured=c.sourceIDs
   let ids=(configured?.isEmpty==false ? configured!:context.hosts.map(\.id))
   var seen=Set<String>()
-  let rows=ids.filter{seen.insert($0).inserted}.prefix(16).map{hostEntry($0,context:context)}
+  let rows=ids.compactMap{WidgetFiles.resolvedHostID(configured:$0,local:context.localID,choices:context.choices)}.filter{seen.insert($0).inserted}.prefix(16).map{hostEntry($0,context:context)}
   return FleetEntry(date:Date(),rows:rows,language:context.language)
  }
 }

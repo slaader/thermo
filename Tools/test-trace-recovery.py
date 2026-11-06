@@ -15,7 +15,13 @@ def child():
  lines=subprocess.check_output(['ps','-axo','pid=,comm='],text=True).splitlines()
  return next(int(l.split()[0]) for l in lines if l.split(maxsplit=1)[-1]=='/Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-trace')
 def root_signal(pid,name):subprocess.run(['sudo','-n','kill','-'+name,str(pid)],check=True)
-base=wait(lambda s:s['trace_available']);results={}
+def live_app(s):
+ pid=s.get('pid')
+ if not isinstance(pid,int) or pid<=0:return False
+ result=subprocess.run(['ps','-p',str(pid),'-o','uid=,args='],capture_output=True,text=True)
+ fields=result.stdout.strip().split(maxsplit=1)
+ return len(fields)==2 and fields[0]==str(os.getuid()) and fields[1].startswith('/Applications/Thermo.app/Contents/MacOS/Thermo ') and '--network-test' not in fields[1]
+base=wait(lambda s:s['trace_available'] and live_app(s));results={}
 app=base['pid'];before=base['trace_generation'];began=time.time()
 os.kill(app,signal.SIGSTOP)
 try:time.sleep(1.5)

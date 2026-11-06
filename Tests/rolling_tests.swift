@@ -1,9 +1,9 @@
 import Foundation
 @main struct RollingTests {
- static func frame(_ index:Int,start:UInt64?=nil,pid:Int=10)->TraceFrame {
+ static func frame(_ index:Int,start:UInt64?=nil,pid:Int=10,name:String="thermo-trace")->TraceFrame {
   let t=start ?? (1_000_000_000+UInt64(index)*250_000_000)
   return TraceFrame(type:"attribution",sequence:UInt64(index),start_ns:t,end_ns:t+250_000_000,cores:[
-   CoreShares(core_id:0,shares:[Share(kind:"application",pid:pid,task_id:100,name:"thermo-trace",time_ns:200_000_000),Share(kind:"application",pid:20,task_id:200,name:"B",time_ns:50_000_000)]),
+   CoreShares(core_id:0,shares:[Share(kind:"application",pid:pid,task_id:100,name:name,time_ns:200_000_000),Share(kind:"application",pid:20,task_id:200,name:"B",time_ns:50_000_000)]),
    CoreShares(core_id:1,shares:[Share(kind:"idle",pid:0,task_id:0,name:"Idle",time_ns:250_000_000)])],dropped_notifications:0,discontinuities:0)
  }
  static func main() {
@@ -33,6 +33,12 @@ import Foundation
   for i in 0..<240 {precondition(bounded.ingest(frame(i,pid:100+i)))}
   bounded.setWindow(5);let thirty=bounded.ledger(seconds:30);precondition(thirty.span==30_000_000_000 && thirty.covered==30_000_000_000 && thirty.rows.allSatisfy{$0.reduce(UInt64(0)){$0+$1.ns}==30_000_000_000})
   precondition(bounded.retainedFrames==120 && bounded.retainedOwners<=122)
+  let renamed=RollingStore()
+  precondition(renamed.ingest(frame(0,name:"Parent")) && renamed.ingest(frame(1,name:"thermo-load")))
+  let named=renamed.render(selectedProcess:a,selectedCore:0)
+  precondition(named.processes.first{$0.key==a}?.name=="thermo-load")
+  precondition(named.selectedRows.first{$0.id==a}?.name=="thermo-load")
+  precondition(abs((named.processes.first{$0.key==a}?.rollingCores ?? 0)-0.8)<1e-10 && renamed.accountingErrorNS==0)
   let rows=r.processes
   var order=ProcessOrder();let first=order.rows(rows,sort:.rolling,ascending:false,now:10_000_000_000,frozen:false)
   let reversed=rows.map {ProcessMetric(key:$0.key,name:$0.name,color:$0.color,liveCores:$0.liveCores,rollingCores:2-$0.rollingCores,spark:$0.spark)}

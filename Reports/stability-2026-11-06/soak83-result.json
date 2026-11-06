@@ -1,0 +1,26 @@
+{
+  "studio": {
+    "observed_seconds": 1228.265695810318,
+    "generations": [
+      1
+    ],
+    "trace_error_max": 0,
+    "source_end_max": 0,
+    "trace_frames_delta": 4944,
+    "source_publication_max_ms": 133.520958,
+    "accounting_error_max_ns": 0,
+    "missed_max": 0
+  },
+  "mini": {
+    "observed_seconds": 1239.7716798782349,
+    "generations": [
+      3
+    ],
+    "trace_error_max": 0,
+    "source_end_max": 0,
+    "trace_frames_delta": 4943,
+    "source_publication_max_ms": 145.029791,
+    "accounting_error_max_ns": 0,
+    "missed_max": 0
+  }
+}

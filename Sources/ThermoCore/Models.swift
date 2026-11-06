@@ -211,7 +211,9 @@ public enum WidgetFiles {
  }
  public static func localHostID()->String?{guard let d=try? boundedRead(directory.appendingPathComponent("local-host.json")),let id=try? JSONDecoder().decode(String.self,from:d),UUID(uuidString:id) != nil else{return nil};return id}
  public static func preferredHost()->WidgetHost?{let all=hosts();return all.first{$0.id==localHostID()}}
- public static func resolvedHostID(configured:String?,local:String?)->String?{if let configured{return UUID(uuidString:configured)?.uuidString};return local.flatMap{UUID(uuidString:$0)?.uuidString}}
+ public static func hostChoices()->[WidgetHostChoice]{guard let data=try? boundedRead(directory.appendingPathComponent("host-choices.json")),let choices=try? JSONDecoder().decode([WidgetHostChoice].self,from:data),(try? WidgetHostPicker.validate(choices)) != nil else{return []};return choices}
+ public static func activeHostChoices()->[WidgetHostChoice]{let choices=hostChoices();return hosts().map{host in choices.first{$0.id==host.id} ?? WidgetHostChoice(id:host.id,label:host.id)}}
+ public static func resolvedHostID(configured:String?,local:String?,choices:[WidgetHostChoice]?=nil)->String?{WidgetHostPicker.resolve(configured,local:local,choices:choices ?? hostChoices())}
  public static func hosts()->[WidgetHost]{
   guard let d=try? boundedRead(directory.appendingPathComponent("hosts.json")),let a=try? JSONDecoder().decode([WidgetHost].self,from:d),a.count<=16 else{return []}
   return a.filter{UUID(uuidString:$0.id) != nil && $0.name.utf8.count<=256}

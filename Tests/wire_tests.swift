@@ -29,6 +29,22 @@ import Foundation
             var broken = d;broken[offset] = value;rejected(broken)
         }
         for count in 0..<48 { let size = try Wire.frameSize(Data(d.prefix(count)));precondition(size == nil) }
+        var v2=Data(d.prefix(48))+Data(repeating:0,count:64)+Data(d.dropFirst(48))
+        func put<T:FixedWidthInteger>(_ value:T,_ at:Int){var n=value.littleEndian;withUnsafeBytes(of:&n){v2.replaceSubrange(at..<(at+$0.count),with:$0)}}
+        put(UInt16(2),4);put(UInt32(v2.count),8);put(UInt64(1_250_000_100),48);put(UInt64(32),104)
+        let timed=try Wire.decode(v2,cores:1);precondition(timed.sourceMetrics?.cacheUsed==32 && timed.cores[0].shares[0].time_ns==200_000_000)
+        let v2size=try Wire.frameSize(v2);precondition(v2size==312)
+        for version:UInt16 in [3,4] {
+            let extra=version==4 ? 32:16
+            v2=Data(v2.prefix(112))+Data(repeating:0,count:extra)+Data(v2.dropFirst(112))
+            put(version,4);put(UInt32(v2.count),8);put(UInt64(25),112);put(UInt64(25),120)
+            if version==4 {put(UInt64(50),128);put(UInt64(0),136)}
+            let parsed=try Wire.decode(v2,cores:1)
+            precondition(parsed.sourceMetrics?.processingQOS==25 && parsed.cores[0].shares[1].time_ns==50_000_000)
+            if version==4 {precondition(parsed.sourceMetrics?.collectionInterval==50 && parsed.sourceMetrics?.coprocessorEnabled==0);put(UInt64(2),136);rejected(v2)}
+            v2=Data(d.prefix(48))+Data(repeating:0,count:64)+Data(d.dropFirst(48))
+        }
+        var overflow=d;var maximum=UInt64.max;withUnsafeBytes(of:&maximum){overflow.replaceSubrange(32..<40,with:$0)};rejected(overflow)
         var bin = HistoryBin(id:0,cpu:[0],cpuWeight:[0],attribution:[[:]])
         bin.merge(f);precondition(bin.attribution[0].count==2 && bin.traceDuration==0.25)
         bin.compacted = true

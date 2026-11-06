@@ -5,15 +5,16 @@ p=argparse.ArgumentParser();p.add_argument('--binary',type=Path,required=True);p
 raw=a.binary.read_bytes();offset=0;frames=[];kinds=['unattributed','application','system','idle','interrupt']
 while offset<len(raw):
  magic,version,flags,length,ncores,seq,start,end,nt,ns=struct.unpack_from('<IHHIIQQQII',raw,offset)
- assert magic==0x54484d31 and version==1 and not flags
- assert length==48+84*nt+16*ns
+ assert magic==0x54484d31 and version in (1,2,3,4) and not flags
+ header=144 if version==4 else 128 if version==3 else 112 if version==2 else 48
+ assert length==header+84*nt+16*ns
  tasks=[]
  for i in range(nt):
-  idx,pid,task,kind,name=struct.unpack_from('<IiQI64s',raw,offset+48+i*84);assert idx==i
+  idx,pid,task,kind,name=struct.unpack_from('<IiQI64s',raw,offset+header+i*84);assert idx==i
   tasks.append((pid,task,kinds[kind]))
  shares={};totals=[0]*ncores
  for i in range(ns):
-  core,task,ns=struct.unpack_from('<IIQ',raw,offset+48+84*nt+i*16);key=(core,*tasks[task]);shares[key]=shares.get(key,0)+ns;totals[core]+=ns
+  core,task,ns=struct.unpack_from('<IIQ',raw,offset+header+84*nt+i*16);key=(core,*tasks[task]);shares[key]=shares.get(key,0)+ns;totals[core]+=ns
  assert all(x==250000000 for x in totals)
  frames.append((start,end,shares));offset+=length
 reference=[json.loads(x) for x in a.json.read_text().splitlines() if x.startswith('{')];reference=[x for x in reference if x.get('type')=='attribution']

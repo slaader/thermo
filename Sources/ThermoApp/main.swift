@@ -123,6 +123,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   instanceFD=open(PrivateFiles.root.appendingPathComponent("instance.lock").path,O_CREAT|O_RDWR,0o600)
   guard instanceFD>=0,flock(instanceFD,LOCK_EX|LOCK_NB)==0 else{NSApp.terminate(nil);return}
   config=PrivateFiles.load();do{try PrivateFiles.save(config)}catch{NSApp.terminate(nil);return}
+  AppIconRegistration.refresh()
   measurementActivity=ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Thermo měří využití CPU čtyřikrát za sekundu")
   selectedHost=config.hostID
   share=ShareHub(config:config);share.onDemand={ [weak self] in self?.telemetry.setShareDemand($0) };share.onSelection={ [weak self] in self?.telemetry.setShareSelections($0) };share.history={ [weak self] core,done in self?.telemetry.coreHistory(core,completion:done) };share.onStatus={ [weak self] in self?.shareStatus=$0;self?.sharingStatusItem?.title=$0 };share.start()

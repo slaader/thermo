@@ -10,6 +10,11 @@ struct Share: Decodable {
     var key: OwnerKey { OwnerKey(pid:pid,task:task_id,kind:kind) }
 }
 struct CoreShares: Decodable { let core_id: Int; let shares: [Share] }
+struct TraceSourceMetrics:Decodable {
+ let publishedNS,resolveNS,maxResolveNS,cacheMisses,cacheResets,events,previousWriteNS,cacheUsed:UInt64
+ var processingQOS:UInt64=0,collectionQOS:UInt64=0
+ var collectionInterval:UInt64?=nil,coprocessorEnabled:UInt64?=nil
+}
 struct TraceFrame: Decodable {
     let type: String
     let sequence: UInt64
@@ -18,6 +23,7 @@ struct TraceFrame: Decodable {
     let cores: [CoreShares]
     let dropped_notifications: UInt64
     let discontinuities: UInt64
+    var sourceMetrics:TraceSourceMetrics?=nil
 }
 struct ProcessRow { let id: OwnerKey; let pid: Int; let name: String; var cores: Double; var valid = true }
 struct BreakdownRow { let id: OwnerKey; let pid: Int; let name: String; let kind: String; var ns: UInt64 }

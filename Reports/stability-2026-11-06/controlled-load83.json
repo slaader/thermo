@@ -1,0 +1,20 @@
+{
+  "studio": {
+    "worker_pid": 11357,
+    "rusage_average_cores": 0.7537715135916037,
+    "top30_average_cores": 0.7445466258333333,
+    "coverage_seconds": 30.0,
+    "cores_observed_last5s": 17,
+    "per_core_matches_process_rolling": true,
+    "name": "thermo-load"
+  },
+  "mini": {
+    "worker_pid": 18114,
+    "rusage_average_cores": 0.7298636022409679,
+    "top30_average_cores": 0.7279909478333333,
+    "coverage_seconds": 30.0,
+    "cores_observed_last5s": 10,
+    "per_core_matches_process_rolling": true,
+    "name": "thermo-load"
+  }
+}

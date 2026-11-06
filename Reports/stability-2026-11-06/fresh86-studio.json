@@ -1,0 +1,25 @@
+{
+  "pid": 15799,
+  "timestamp": 1793926247.493155,
+  "sequence": 603,
+  "trace_generation": 1,
+  "trace_frames": 601,
+  "trace_errors": 0,
+  "trace_source_ends": 0,
+  "trace_timing": {
+    "cache_misses": 6,
+    "cache_resets": 0,
+    "cache_used": 3908,
+    "collection_interval": 50,
+    "collection_qos": 25,
+    "coprocessor_enabled": 0,
+    "events": 21832,
+    "max_resolve_ms": 0.014,
+    "previous_write_ms": 0.063833,
+    "processing_qos": 25,
+    "publication_age_ms": 26.206666,
+    "queue_age_ms": 0.061708,
+    "receive_age_ms": 0.083834,
+    "resolve_ms": 0.038208
+  }
+}

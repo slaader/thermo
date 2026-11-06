@@ -16,8 +16,8 @@ struct HostQuery:EntityQuery {
  func defaultResult()async->ThermoHost?{WidgetFiles.preferredHost().map{ThermoHost(id:$0.id,name:$0.name)}}
 }
 struct HostOptions:DynamicOptionsProvider {
- func results()async throws->IntentItemCollection<String>{IntentItemCollection(sections:[IntentItemSection(items:WidgetFiles.hosts().map{IntentItem($0.id,title:"\($0.name)")})])}
- func defaultResult()async->String?{WidgetFiles.preferredHost()?.id}
+ func results()async throws->[String]{WidgetFiles.activeHostChoices().map(\.label)}
+ func defaultResult()async->String?{nil}
 }
 enum Metric:String,AppEnum {
  case overview,cpu,gpu,temperature
@@ -97,5 +97,5 @@ struct WidgetView:View {
  func stat(_ name:String,_ value:String,_ color:Color)->some View{VStack(alignment:.leading,spacing:2){Text(name).font(.caption2).foregroundStyle(.secondary);Text(value).font(family == .systemSmall ? .headline:.title2).fontWeight(.semibold).foregroundStyle(color).monospacedDigit()}}
 }
 struct ThermoWidgets:Widget {
- var body:some WidgetConfiguration{AppIntentConfiguration(kind:"ThermoMonitor",intent:ThermoConfiguration.self,provider:Provider()){entry in WidgetView(entry:entry)}.configurationDisplayName("Thermo").description("CPU, GPU a teplota vybraného Macu. Obnovování řídí macOS.").supportedFamilies([.systemSmall,.systemMedium,.systemLarge])}
+ var body:some WidgetConfiguration{AppIntentConfiguration(kind:"ThermoMonitor",intent:ThermoConfiguration.self,provider:Provider()){entry in WidgetView(entry:entry)}.configurationDisplayName("Thermo").description("CPU, GPU a teplota. Vyber Mac a metriku.").supportedFamilies([.systemSmall,.systemMedium,.systemLarge])}
 }

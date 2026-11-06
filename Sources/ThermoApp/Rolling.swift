@@ -30,7 +30,7 @@ struct RollingSnapshot {
 }
 private struct CompactShare { let core: Int32; let owner: UInt32; let ns: UInt64 }
 private struct CompactFrame { let start: UInt64; let end: UInt64; let shares: [CompactShare] }
-private struct OwnerMeta { let key: OwnerKey; let name: String; let color: Int; var references: Int }
+private struct OwnerMeta { let key: OwnerKey; var name: String; var color: Int; var references: Int }
 
 func processColor(_ key: OwnerKey, name: String) -> Int {
     if name == "thermo-trace" { return 0 } // Yellow stays the same in table, cores and widgets.
@@ -98,7 +98,7 @@ final class RollingStore {
         for (coreIndex,core) in frame.cores.enumerated() {
             for share in core.shares {
                 let id: UInt32
-                if let known = ids[share.key] { id = known }
+                if let known = ids[share.key] { id = known;if owners[id]?.name != share.name{owners[id]?.name=share.name;owners[id]?.color=processColor(share.key,name:share.name)} }
                 else { id = nextID;nextID &+= 1;ids[share.key] = id;owners[id] = OwnerMeta(key:share.key,name:share.name,color:processColor(share.key,name:share.name),references:0) }
                 owners[id]!.references += 1
                 records.append(CompactShare(core:Int32(coreIndex),owner:id,ns:share.time_ns))

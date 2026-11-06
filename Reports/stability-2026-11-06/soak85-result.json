@@ -1,0 +1,50 @@
+{
+  "studio": {
+    "observed_seconds": 1239.00031208992,
+    "pids": [
+      14316
+    ],
+    "generations": [
+      3
+    ],
+    "trace_error_max": 0,
+    "source_end_max": 0,
+    "source_publication_max_ms": 87.309291,
+    "accounting_error_max_ns": 0,
+    "shared_error_max": 0,
+    "missed_max": 0,
+    "cache_resets": 4,
+    "trace_frames_delta": 4943,
+    "network_samples": 4800,
+    "network_trace_samples": 4800,
+    "network_hz": [
+      3.9999933716936416,
+      4.0000583793430575
+    ],
+    "max_remote_age_seconds": 0.26972166667474085
+  },
+  "mini": {
+    "observed_seconds": 1239.6827509403229,
+    "pids": [
+      24956
+    ],
+    "generations": [
+      3
+    ],
+    "trace_error_max": 0,
+    "source_end_max": 0,
+    "source_publication_max_ms": 147.7855,
+    "accounting_error_max_ns": 0,
+    "shared_error_max": 0,
+    "missed_max": 0,
+    "cache_resets": 4,
+    "trace_frames_delta": 4944,
+    "network_samples": 4800,
+    "network_trace_samples": 4800,
+    "network_hz": [
+      4.000102940539927,
+      4.000263719761898
+    ],
+    "max_remote_age_seconds": 0.2734089375153417
+  }
+}

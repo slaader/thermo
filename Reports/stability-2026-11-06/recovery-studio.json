@@ -1,0 +1,58 @@
+{
+  "stale_frames_recovered": {
+    "trace_generation": 3,
+    "trace_errors": 1,
+    "last_trace_failure": {
+      "frame_age_ms": 1460.140291,
+      "gap_ns": 0,
+      "reason": "Rozpad zastaven: star\u00e1 nebo nesouvisl\u00e1 data",
+      "sequence": 1467,
+      "timestamp": 1793924495.194761,
+      "timing": {
+        "cache_misses": 43,
+        "cache_resets": 0,
+        "cache_used": 10262,
+        "collection_interval": 50,
+        "collection_qos": 25,
+        "coprocessor_enabled": 0,
+        "events": 54953,
+        "max_resolve_ms": 0.013334,
+        "previous_write_ms": 0.108625,
+        "processing_qos": 25,
+        "publication_age_ms": 23.536041,
+        "queue_age_ms": 1.012417,
+        "receive_age_ms": 1436.60425,
+        "resolve_ms": 0.114123
+      }
+    },
+    "shared_validation_errors": 0,
+    "attribution_sum_max_error_ns": 0
+  },
+  "silent_source_recovered": {
+    "trace_generation": 5,
+    "trace_errors": 2,
+    "last_trace_failure": {
+      "reason": "Rozpad p\u0159eru\u0161en: zdroj se odml\u010del",
+      "sequence": 1570,
+      "timestamp": 1793924520.7430968,
+      "timing": {
+        "cache_misses": 4,
+        "cache_resets": 0,
+        "cache_used": 1530,
+        "collection_interval": 50,
+        "collection_qos": 25,
+        "coprocessor_enabled": 0,
+        "events": 43156,
+        "max_resolve_ms": 0.033334,
+        "previous_write_ms": 0.105625,
+        "processing_qos": 25,
+        "publication_age_ms": 69.468208,
+        "queue_age_ms": 0.096417,
+        "receive_age_ms": 0.10925,
+        "resolve_ms": 0.060792
+      }
+    },
+    "shared_validation_errors": 0,
+    "attribution_sum_max_error_ns": 0
+  }
+}

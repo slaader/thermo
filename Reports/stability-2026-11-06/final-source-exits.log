@@ -1,0 +1,2 @@
+Timestamp               Ty Process[PID:TID]
+2026-11-06 01:48:16.532 Df thermo-trace[14323:239284] Thermo source ended: frames=5574 events=164994981 dropped=0 discontinuities=0 abi=0 overflow=0 write_failed=0

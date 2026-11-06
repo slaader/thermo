@@ -1,0 +1,62 @@
+Building for production...
+[13 / 18] thermo-agent-product
+[18 / 20] thermo-trace-product
+[21 / 23] thermo-trace-product
+[23 / 25] ThermoCoreTests-product
+[28 / 33] ThermoCoreTests-product
+[30 / 33] ThermoCoreTests-product
+[30 / 31] Thermo-product
+[33 / 35] Thermo-product
+[34 / 35] Thermo-product
+Build complete! (12,43 secs)
+Test Suite 'All tests' started at 2026-11-06 00:32:06.269.
+Test Suite 'ThermoCoreTests.xctest' started at 2026-11-06 00:32:06.270.
+Test Suite 'CoreTests' started at 2026-11-06 00:32:06.270.
+Test Case '-[ThermoCoreTests.CoreTests testCounterGapNotInventedIdle]' started.
+Test Case '-[ThermoCoreTests.CoreTests testCounterGapNotInventedIdle]' passed (0.002 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testFramingFragmentationAndLimits]' started.
+Test Case '-[ThermoCoreTests.CoreTests testFramingFragmentationAndLimits]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testIndependentClockEpochAndBufferedFrameAge]' started.
+Test Case '-[ThermoCoreTests.CoreTests testIndependentClockEpochAndBufferedFrameAge]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testJitteredFiveSecondCounterWindow]' started.
+Test Case '-[ThermoCoreTests.CoreTests testJitteredFiveSecondCounterWindow]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testMissingSensorsAndProtocolVersion]' started.
+Test Case '-[ThermoCoreTests.CoreTests testMissingSensorsAndProtocolVersion]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testSequenceAndInviteValidation]' started.
+Test Case '-[ThermoCoreTests.CoreTests testSequenceAndInviteValidation]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testWidgetHostSelectionDoesNotFollowCacheOrder]' started.
+Test Case '-[ThermoCoreTests.CoreTests testWidgetHostSelectionDoesNotFollowCacheOrder]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testWidgetMetricSelectionOverridesLegacyDefault]' started.
+Test Case '-[ThermoCoreTests.CoreTests testWidgetMetricSelectionOverridesLegacyDefault]' passed (0.000 seconds).
+Test Suite 'CoreTests' passed at 2026-11-06 00:32:06.274.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.003 (0.004) seconds
+Test Suite 'WidgetExtrasTests' started at 2026-11-06 00:32:06.274.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testOldWidgetCacheDecodesWithoutNewFields]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testOldWidgetCacheDecodesWithoutNewFields]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testPowerGapsStalenessAndHistory]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testPowerGapsStalenessAndHistory]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testPowerUnitsFramingAndBounds]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testPowerUnitsFramingAndBounds]' passed (0.002 seconds).
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testProcessWindowValidation]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testProcessWindowValidation]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testStrictProcessDeepLink]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testStrictProcessDeepLink]' passed (0.000 seconds).
+Test Suite 'WidgetExtrasTests' passed at 2026-11-06 00:32:06.277.
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.002 (0.003) seconds
+Test Suite 'WidgetHostPickerTests' started at 2026-11-06 00:32:06.277.
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testRegistryCapDoesNotReassignRetiredNames]' started.
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testRegistryCapDoesNotReassignRetiredNames]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testStableFriendlyKeysAndUUIDMigration]' started.
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testStableFriendlyKeysAndUUIDMigration]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testUntrustedNamesAndRegistryBounds]' started.
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testUntrustedNamesAndRegistryBounds]' passed (0.000 seconds).
+Test Suite 'WidgetHostPickerTests' passed at 2026-11-06 00:32:06.278.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'ThermoCoreTests.xctest' passed at 2026-11-06 00:32:06.278.
+	 Executed 16 tests, with 0 failures (0 unexpected) in 0.006 (0.007) seconds
+Test Suite 'All tests' passed at 2026-11-06 00:32:06.278.
+	 Executed 16 tests, with 0 failures (0 unexpected) in 0.006 (0.008) seconds
+◇ Test run started.
+↳ Testing Library Version: 2403
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

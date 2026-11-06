@@ -1,0 +1,351 @@
+{
+  "verified_at_utc": "2026-11-06T01:05:26.829339+00:00",
+  "application": {
+    "name": "Thermo",
+    "version": "0.5.0",
+    "build": 86,
+    "installed_hosts": [
+      "studio",
+      "mini"
+    ],
+    "path": "/Applications/Thermo.app",
+    "deep_strict_codesign_verified_both": true,
+    "root_code_tested_as_build": 85,
+    "root_binaries_identical_in_build86": true,
+    "sha256": {
+      "thermo-trace": "df34faefe07949c6acfa5bbe1778ea8f32dc90e0a7dc47221ea89f16e528d818",
+      "thermo-agent": "636393e14005a2958b167e009d6a2aeb862b98081e256a56cb8f8be51ccad7cb"
+    }
+  },
+  "source_diagnosis": {
+    "observed": "The rejected Studio frame was already 1047.9 ms old at source publication, versus 0.096 ms IPC and 0.05 ms GUI queue delay. Subsequent 50 ms/default-coprocessor test still reached 1296.305 ms. Resolver/cache resets did not account for this delay.",
+    "configuration_experiment": "250 ms collection with coprocessor tracing disabled still produced malformed/late frames during thread churn. The final combination is 50 ms collection and no unused coprocessor tracing.",
+    "scope_of_conclusion": "The evidence locates the delay before IPC in ktrace delivery/processing and supports the tested configuration remedy. It does not identify an undocumented internal macOS mechanism.",
+    "preserved": {
+      "sampling_hz": 4,
+      "accounted_interval_ns": 250000000,
+      "freshness_limit_seconds": 1,
+      "per_core_time_sums": "exact",
+      "gpu_and_temperature_sources": "independent"
+    },
+    "additional_fixes": [
+      "continuous client-owned source removes the old 3600-second renewal gap",
+      "latched terminal socket write failure, no repeated writes after failure",
+      "late event cannot replace a core owner after that time was accounted",
+      "exec invalidates only the affected cached thread metadata; rolling names refresh without PID identity changes",
+      "explicit EOF diagnostics distinguish source termination from decoder errors"
+    ]
+  },
+  "long_run": {
+    "root_build": 85,
+    "wall_seconds_per_host": "approximately 1239; two consecutive 600-second network subscriptions per host",
+    "results": {
+      "studio": {
+        "observed_seconds": 1239.00031208992,
+        "pids": [
+          14316
+        ],
+        "generations": [
+          3
+        ],
+        "trace_error_max": 0,
+        "source_end_max": 0,
+        "source_publication_max_ms": 87.309291,
+        "accounting_error_max_ns": 0,
+        "shared_error_max": 0,
+        "missed_max": 0,
+        "cache_resets": 4,
+        "trace_frames_delta": 4943,
+        "network_samples": 4800,
+        "network_trace_samples": 4800,
+        "network_hz": [
+          3.9999933716936416,
+          4.0000583793430575
+        ],
+        "max_remote_age_seconds": 0.26972166667474085
+      },
+      "mini": {
+        "observed_seconds": 1239.6827509403229,
+        "pids": [
+          24956
+        ],
+        "generations": [
+          3
+        ],
+        "trace_error_max": 0,
+        "source_end_max": 0,
+        "source_publication_max_ms": 147.7855,
+        "accounting_error_max_ns": 0,
+        "shared_error_max": 0,
+        "missed_max": 0,
+        "cache_resets": 4,
+        "trace_frames_delta": 4944,
+        "network_samples": 4800,
+        "network_trace_samples": 4800,
+        "network_hz": [
+          4.000102940539927,
+          4.000263719761898
+        ],
+        "max_remote_age_seconds": 0.2734089375153417
+      }
+    },
+    "stress_per_host": {
+      "bursts": 10,
+      "threads_per_burst": 16384,
+      "total_threads": 163840
+    },
+    "source_exit_counters_studio": {
+      "frames": 5574,
+      "events": 164994981,
+      "dropped": 0,
+      "discontinuities": 0,
+      "abi_errors": 0,
+      "overflow": 0,
+      "write_failed": 0
+    },
+    "earlier_independent_20_minute_run": {
+      "studio": {
+        "observed_seconds": 1228.265695810318,
+        "generations": [
+          1
+        ],
+        "trace_error_max": 0,
+        "source_end_max": 0,
+        "trace_frames_delta": 4944,
+        "source_publication_max_ms": 133.520958,
+        "accounting_error_max_ns": 0,
+        "missed_max": 0
+      },
+      "mini": {
+        "observed_seconds": 1239.7716798782349,
+        "generations": [
+          3
+        ],
+        "trace_error_max": 0,
+        "source_end_max": 0,
+        "trace_frames_delta": 4943,
+        "source_publication_max_ms": 145.029791,
+        "accounting_error_max_ns": 0,
+        "missed_max": 0
+      }
+    }
+  },
+  "post_install_build86": {
+    "network_smoke_seconds_per_host": 60,
+    "studio": {
+      "core_history_responses": 6,
+      "duration_seconds": 60.00229508333359,
+      "gpu_max": 0,
+      "gpu_min": 0,
+      "gpu_rolling_max": 0,
+      "hz": 3.9987512295880294,
+      "interval_p95_ms": 309.9265833334357,
+      "max_age_seconds": 0.17452385417345795,
+      "mean_snapshot_bytes": 26287,
+      "offline_transitions": 0,
+      "samples": 240,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 240,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    },
+    "mini": {
+      "core_history_responses": 6,
+      "duration_seconds": 60.00969741666631,
+      "gpu_max": 1,
+      "gpu_min": 0,
+      "gpu_rolling_max": 0.0515293,
+      "hz": 4.000581507119046,
+      "interval_p95_ms": 306.5660833235597,
+      "max_age_seconds": 0.25559647916452377,
+      "mean_snapshot_bytes": 19799,
+      "offline_transitions": 0,
+      "samples": 240,
+      "selected_owner_rolling_max": -1,
+      "selected_owner_samples": 0,
+      "source_trace_samples": 240,
+      "subscription_cycle": false,
+      "sum_errors": 0
+    },
+    "latest_diagnostics_file": "final86-diagnostics.json",
+    "icon_registration": {
+      "studio": {
+        "build": 86,
+        "status": 0
+      },
+      "mini": {
+        "build": 86,
+        "status": 0
+      }
+    }
+  },
+  "recovery": {
+    "studio": "recovery-studio.json",
+    "mini": "recovery-mini.json",
+    "faults": "GUI SIGSTOP for 1.5 seconds and owned source SIGSTOP for 3 seconds; old data rejected, automatic recovery observed. Intentional faults were excluded from the subsequent clean long run."
+  },
+  "controlled_process_accounting": {
+    "studio": {
+      "worker_pid": 11357,
+      "rusage_average_cores": 0.7537715135916037,
+      "top30_average_cores": 0.7445466258333333,
+      "coverage_seconds": 30.0,
+      "cores_observed_last5s": 17,
+      "per_core_matches_process_rolling": true,
+      "name": "thermo-load"
+    },
+    "mini": {
+      "worker_pid": 18114,
+      "rusage_average_cores": 0.7298636022409679,
+      "top30_average_cores": 0.7279909478333333,
+      "coverage_seconds": 30.0,
+      "cores_observed_last5s": 10,
+      "per_core_matches_process_rolling": true,
+      "name": "thermo-load"
+    }
+  },
+  "performance": {
+    "scenario": "60 seconds, app panel closed, active LAN subscriptions; 100 percent means one CPU core. End-of-soak physical footprint includes GUI, two agents, own trace and Apple powermetrics; excludes shared OS widget hosts.",
+    "hosts": {
+      "studio": {
+        "cpu_window_seconds": 60.041649,
+        "cpu_percent_one_core_total": 32.12769855804592,
+        "cpu_percent_machine_capacity_equivalent": 0.8924360710568311,
+        "cpu_percent_one_core_by_process": {
+          "thermo-agent-13639": 0.0,
+          "thermo-agent-13652": 0.0,
+          "Thermo-14316": 12.158227033371448,
+          "powermetrics-14322": 7.161695375821535,
+          "thermo-trace-14323": 12.807776148852938
+        },
+        "physical_footprint_end_total_bytes": 151522424,
+        "physical_footprint_end_total_mib": 144.50304412841797,
+        "physical_footprint_end_by_process": [
+          {
+            "pid": 14316,
+            "name": "Thermo",
+            "bytes": 99255616
+          },
+          {
+            "pid": 13639,
+            "name": "thermo-agent",
+            "bytes": 1819032
+          },
+          {
+            "pid": 13652,
+            "name": "thermo-agent",
+            "bytes": 1819032
+          },
+          {
+            "pid": 14322,
+            "name": "powermetrics",
+            "bytes": 5652840
+          },
+          {
+            "pid": 14323,
+            "name": "thermo-trace",
+            "bytes": 42975904
+          }
+        ]
+      },
+      "mini": {
+        "cpu_window_seconds": 60.072699334,
+        "cpu_percent_one_core_total": 23.4382675593054,
+        "cpu_percent_machine_capacity_equivalent": 1.6741619685218143,
+        "cpu_percent_one_core_by_process": {
+          "thermo-agent-23862": 0.0,
+          "thermo-agent-23875": 0.01664649684609761,
+          "Thermo-24956": 12.451579640880983,
+          "powermetrics-24960": 2.979722935451468,
+          "thermo-trace-24961": 7.990318486126852
+        },
+        "physical_footprint_end_total_bytes": 178113368,
+        "physical_footprint_end_total_mib": 169.86214447021484,
+        "physical_footprint_end_by_process": [
+          {
+            "pid": 24956,
+            "name": "Thermo",
+            "bytes": 63308952
+          },
+          {
+            "pid": 23862,
+            "name": "thermo-agent",
+            "bytes": 1278336
+          },
+          {
+            "pid": 23875,
+            "name": "thermo-agent",
+            "bytes": 1278336
+          },
+          {
+            "pid": 24960,
+            "name": "powermetrics",
+            "bytes": 4178208
+          },
+          {
+            "pid": 24961,
+            "name": "thermo-trace",
+            "bytes": 108069536
+          }
+        ]
+      }
+    },
+    "limits": [
+      "The workload and measurement differ from the user-reported earlier 417 MB; this is not a directly controlled before/after comparison.",
+      "Physical footprint grew during the stress run; no unbounded leak has been demonstrated.",
+      "The 2.1–2.3 GiB virtual reservation seen in vmmap is not resident RAM and is not counted as physical footprint."
+    ]
+  },
+  "tests": {
+    "thermo_core_tests": 16,
+    "thermo_core_failures": 0,
+    "native": "final-native85-tests.log",
+    "wire": "final-wire-tests.log",
+    "rolling": "final-rolling-tests.log",
+    "cli_guards": "cli-guards.json",
+    "native_cases": [
+      "80/20 per-core attribution",
+      "interrupt and unknown separation",
+      "PID reuse and overflow",
+      "exec cache collision",
+      "continuous clock beyond one hour",
+      "late event owner guard",
+      "actual blocked socket send timeout latches once"
+    ]
+  },
+  "review": {
+    "provider": "Claude CLI",
+    "verified_model": "claude-opus-5-5",
+    "final_result": "No actionable blocker for code/runtime; gallery visual fix remains unconfirmed.",
+    "final_review": "opus-acceptance.md",
+    "feedback_applied": [
+      "terminal write failure latch and bounded exit",
+      "safe continuous-mode time guards",
+      "exec metadata refresh without hash collision holes",
+      "installation-path guard for one-shot app icon registration"
+    ]
+  },
+  "widgets": {
+    "host_picker": "Friendly stable labels replace raw UUID choices. Legacy UUIDs remain readable; user confirmed mini and friendly names. Retired labels never map to a different host.",
+    "editor": "Native editor shell is supplied by macOS; app controls field labels/options/descriptions, not popup chrome.",
+    "renders": "widget-renders/ contains actual cached SwiftUI view renders, not screenshots proving system gallery behavior.",
+    "icon": {
+      "packaging": "Native Icon Composer asset in both app and extension, fallback icns, compiled asset renditions and own registration verified. app-icon.png shows the packaged asset only.",
+      "last_confirmed_gallery_observation": {
+        "build": 79,
+        "result": "white placeholder"
+      },
+      "build86_gallery": "unconfirmed",
+      "verification_blocker": "Native UI tool reported Mac locked; automatic unlock unavailable. No logout, reboot or security change was attempted."
+    },
+    "refresh": "WidgetKit snapshots remain OS-budgeted; 4 Hz applies to the app and its measurement/active LAN stream."
+  },
+  "not_verified": [
+    "24-hour run",
+    "actual system sleep/wake cycle",
+    "new changes on Darwin 25.6 (both currently tested hosts run Darwin 27.2)",
+    "colored app icon in the actual build86 system widget gallery"
+  ],
+  "inventory_publication": "inventory-publication.json"
+}

@@ -65,7 +65,7 @@ int main(int argc,char **argv){
   child=fork();if(child==0){
    dup2(pipes[0],STDIN_FILENO);dup2(peer,STDOUT_FILENO);if(power){close(3);}else{dup2(lock,3);}for(int fd=4;fd<fd_limit;fd++)close(fd);
    char *const power_args[]={"/usr/bin/powermetrics","--samplers","cpu_power,gpu_power,ane_power","-i","1000","-f","plist",NULL};
-   char *const args[]={COLLECTOR,"--seconds","3600","--control-stdin","--aligned-boundaries","--binary",NULL};char *const env[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin","LANG=en_US.UTF-8",NULL};execve(power?"/usr/bin/powermetrics":COLLECTOR,power?power_args:args,env);_exit(127);
+   char *const args[]={COLLECTOR,"--continuous","--control-stdin","--aligned-boundaries","--binary",NULL};char *const env[]={"PATH=/usr/bin:/bin:/usr/sbin:/sbin","LANG=en_US.UTF-8",NULL};execve(power?"/usr/bin/powermetrics":COLLECTOR,power?power_args:args,env);_exit(127);
   }
   close(pipes[0]);if(child<0){child=0;close(pipes[1]);close(peer);flock(lock,LOCK_UN);continue;}
   client=peer;control=pipes[1];last_spawn=now();last_ping=last_spawn;ping_window=last_spawn;ping_count=0;

@@ -1,0 +1,41 @@
+{
+  "trace_errors": 1,
+  "last_trace_failure": {
+    "frame_age_ms": 1300.3575,
+    "gap_ns": 0,
+    "reason": "Rozpad zastaven: star\u00e1 nebo nesouvisl\u00e1 data",
+    "sequence": 27,
+    "timestamp": 1793920649.2930322,
+    "timing": {
+      "cache_misses": 61,
+      "cache_resets": 0,
+      "cache_used": 2033,
+      "collection_qos": 25,
+      "events": 53424,
+      "max_resolve_ms": 3.251541,
+      "previous_write_ms": 10.219208,
+      "processing_qos": 25,
+      "publication_age_ms": 1296.305291,
+      "queue_age_ms": 0.066583,
+      "receive_age_ms": 4.052209,
+      "resolve_ms": 3.447795
+    }
+  },
+  "trace_timing_worst": {
+    "cache_misses": 61,
+    "cache_resets": 0,
+    "cache_used": 2033,
+    "collection_qos": 25,
+    "events": 53424,
+    "max_resolve_ms": 3.251541,
+    "previous_write_ms": 10.219208,
+    "processing_qos": 25,
+    "publication_age_ms": 1296.305291,
+    "queue_age_ms": 0.066583,
+    "receive_age_ms": 4.052209,
+    "resolve_ms": 3.447795
+  },
+  "trace_publication_max_ms": 1296.305291,
+  "trace_receive_max_ms": 16.08825,
+  "trace_queue_max_ms": 0.949458
+}

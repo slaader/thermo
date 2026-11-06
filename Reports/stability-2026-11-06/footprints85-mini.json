@@ -1,0 +1,27 @@
+[
+  {
+    "pid": 24956,
+    "name": "Thermo",
+    "bytes": 36127872
+  },
+  {
+    "pid": 23862,
+    "name": "thermo-agent",
+    "bytes": 1278336
+  },
+  {
+    "pid": 23875,
+    "name": "thermo-agent",
+    "bytes": 1278336
+  },
+  {
+    "pid": 24960,
+    "name": "powermetrics",
+    "bytes": 4178208
+  },
+  {
+    "pid": 24961,
+    "name": "thermo-trace",
+    "bytes": 71156360
+  }
+]

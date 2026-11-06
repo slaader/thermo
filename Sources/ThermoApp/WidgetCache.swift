@@ -1,5 +1,6 @@
 import Foundation
 import WidgetKit
+import os.log
 import ThermoCore
 
 final class WidgetCache {
@@ -17,9 +18,22 @@ final class WidgetCache {
  }
  private let localID:String
  private var hosts:[WidgetHost]
- init(localID:String,peers:[PeerInvite]){self.localID=localID;hosts=[WidgetHost(id:localID,name:PrivateFiles.computerName)]+peers.map{WidgetHost(id:$0.hostID,name:$0.name)};persistHosts();requestReload()}
+ init(localID:String,peers:[PeerInvite]){self.localID=localID;hosts=[WidgetHost(id:localID,name:PrivateFiles.computerName)]+peers.map{WidgetHost(id:$0.hostID,name:$0.name)};queue.async{[self] in persistHosts();requestReload()}}
  func setPeers(_ peers:[PeerInvite]){queue.async{[self] in let old=Set(hosts.map(\.id));let wanted=Set([localID]+peers.map(\.hostID));for id in old.subtracting(wanted) where UUID(uuidString:id) != nil{try? FileManager.default.removeItem(at:WidgetFiles.directory.appendingPathComponent(id+".json"));last.removeValue(forKey:id);readyPower.remove(id);readyTop.remove(id)};hosts=[WidgetHost(id:localID,name:PrivateFiles.computerName)]+peers.map{WidgetHost(id:$0.hostID,name:$0.name)};persistHosts();requestReload()}}
- private func persistHosts(){do{try FileManager.default.createDirectory(at:WidgetFiles.directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]);try PrivateFiles.write(JSONEncoder().encode(hosts),to:WidgetFiles.directory.appendingPathComponent("hosts.json"));try PrivateFiles.write(JSONEncoder().encode(localID),to:WidgetFiles.directory.appendingPathComponent("local-host.json"))}catch{}}
+ private func persistHosts(){do{
+  try FileManager.default.createDirectory(at:WidgetFiles.directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+  try PrivateFiles.write(JSONEncoder().encode(hosts),to:WidgetFiles.directory.appendingPathComponent("hosts.json"))
+  try PrivateFiles.write(JSONEncoder().encode(localID),to:WidgetFiles.directory.appendingPathComponent("local-host.json"))
+  let projection=WidgetFiles.directory.appendingPathComponent("host-choices.json"),persistent=PrivateFiles.root.appendingPathComponent("widget-host-choices.json")
+  let previous:[WidgetHostChoice]
+  if FileManager.default.fileExists(atPath:persistent.path){previous=try JSONDecoder().decode([WidgetHostChoice].self,from:WidgetFiles.boundedRead(persistent))}
+  else if FileManager.default.fileExists(atPath:projection.path){previous=try JSONDecoder().decode([WidgetHostChoice].self,from:WidgetFiles.boundedRead(projection))}
+  else{guard !UserDefaults.standard.bool(forKey:"widgetHostChoicesInitialized") else{throw ThermoCore.WireError.invalid};previous=[]}
+  let updated=try WidgetHostPicker.updated(previous,hosts:hosts),data=try JSONEncoder().encode(updated)
+  if updated != previous || !FileManager.default.fileExists(atPath:persistent.path){try PrivateFiles.write(data,to:persistent)}
+  UserDefaults.standard.set(true,forKey:"widgetHostChoicesInitialized")
+  try PrivateFiles.write(data,to:projection)
+ }catch{os_log("Thermo: widget host-label registry unavailable; unreadable persistent registry was not overwritten",type:.error)}}
  func accept(_ s:SharedSnapshot,sourceAge:Double=0){queue.async{[self] in
   let now=ContinuousTime.now
   guard s.spanNS>=5_000_000_000 else{return}
