@@ -9,6 +9,18 @@ AGENT_HASH=$(shasum -a 256 "$APP/Contents/Helpers/thermo-agent" | cut -d ' ' -f1
 if [[ "${THERMO_HELPER_PREINSTALLED:-0}" != 1 ]];then
  ROOT_BODY=$(cat "$APP/Contents/Resources/install-collector.sh")
  sudo -n /bin/zsh -f -c "$ROOT_BODY" thermo-collector "$APP/Contents/Helpers/thermo-trace" "$TRACE_HASH" "$APP/Contents/Helpers/thermo-agent" "$AGENT_HASH" "$(id -u)"
+ # Root-owned update installer + trusted update keys + root copy of install-collector.sh
+ # (Docs/UPDATES.md, "Root installer"). Updates only ever run this fixed root-owned binary.
+ if [[ -x "$APP/Contents/Helpers/thermo-update-root" ]];then
+  KEYS_TMP=$(mktemp -t thermo-update-keys)
+  { print "# Trusted Thermo update keys, installed by install-local.sh from $APP"
+    plutil -extract ThermoUpdatePublicKeys json -o - "$APP/Contents/Info.plist" 2>/dev/null | /usr/bin/python3 -c 'import json,sys;[print(k) for k in json.load(sys.stdin)]' || true; } > "$KEYS_TMP"
+  sudo -n /bin/zsh -f -c "$(cat "$APP/Contents/Resources/install-update-root.sh")" thermo-update-root-install \
+   "$APP/Contents/Helpers/thermo-update-root" "$(shasum -a 256 "$APP/Contents/Helpers/thermo-update-root" | cut -d ' ' -f1)" \
+   "$KEYS_TMP" "$(shasum -a 256 "$KEYS_TMP" | cut -d ' ' -f1)" \
+   "$APP/Contents/Resources/install-collector.sh" "$(shasum -a 256 "$APP/Contents/Resources/install-collector.sh" | cut -d ' ' -f1)"
+  rm -f "$KEYS_TMP"
+ fi
 fi
 [[ "$(shasum -a 256 /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-trace | cut -d ' ' -f1)" == "$TRACE_HASH" ]]
 [[ "$(shasum -a 256 /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-agent | cut -d ' ' -f1)" == "$AGENT_HASH" ]]

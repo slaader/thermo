@@ -12,12 +12,14 @@ let package = Package(
         .executable(name:"thermo-askpass",targets:["ThermoAskpass"]),
         .executable(name: "thermo-probe", targets: ["ThermoProbe"]),
         .executable(name: "thermo-trace", targets: ["ThermoTrace"]),
-        .executable(name: "thermo-load", targets: ["ThermoLoad"])
+        .executable(name: "thermo-load", targets: ["ThermoLoad"]),
+        .executable(name: "thermo-update-root", targets: ["ThermoUpdateRoot"])
     ],
     targets: [
         .target(name: "ThermoCore"),
         .executableTarget(name:"ThermoAgent"),
         .executableTarget(name:"ThermoAskpass"),
+        .executableTarget(name:"ThermoUpdateRoot",dependencies:["ThermoCore"],swiftSettings:[.swiftLanguageMode(.v5)]),
         .testTarget(name: "ThermoCoreTests", dependencies: ["ThermoCore"], path: "Tests/ThermoCoreTests"),
         .target(name: "CThermo", publicHeadersPath: "include", linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("CoreFoundation")]),
         .executableTarget(name: "ThermoApp", dependencies: ["CThermo","ThermoCore"], swiftSettings: [.swiftLanguageMode(.v5)]),
