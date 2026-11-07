@@ -162,4 +162,94 @@ final class ReadingTests:XCTestCase {
   let decodedRow=try JSONDecoder().decode(MinuteRow.self,from:Data(oldRow.utf8))
   try decodedRow.validate();XCTAssertNil(decodedRow.gpuMem);XCTAssertNil(decodedRow.memPressureMax);XCTAssertNil(decodedRow.swapUsed)
  }
+ func testSecondAggregatesGPUAllocatedMemory(){
+  let gb:UInt64=1<<30
+  var a=SecondAggregator()
+  _=a.add(Sample(unix:500.00,memUsed:1,memTotal:256*gb,gpuMem:3*gb,gpuMemAlloc:161*gb))
+  _=a.add(Sample(unix:500.25,memUsed:1,memTotal:256*gb,gpuMem:4*gb,gpuMemAlloc:170*gb))
+  _=a.add(Sample(unix:500.50,memUsed:1,memTotal:256*gb,gpuMem:3*gb,gpuMemAlloc:162*gb))
+  _=a.add(Sample(unix:500.75,memUsed:1,memTotal:256*gb,gpuMemAlloc:(1<<50)+1))   // above 1 PiB: ignored
+  let r=a.add(Sample(unix:501.0))!
+  XCTAssertEqual(r.gpuMemAlloc,162*gb);XCTAssertEqual(r.gpuMemAllocMax,170*gb)   // last value, max in the second
+  XCTAssertEqual(r.gpuMem,3*gb);XCTAssertEqual(r.gpuMemMax,4*gb)                 // gpuMem unchanged and independent
+  XCTAssertNoThrow(try r.validate())
+  // Alloc above the second's memTotal is dropped on its own; gpuMem and the reading survive.
+  var b=SecondAggregator()
+  _=b.add(Sample(unix:600.00,memUsed:1,memTotal:256*gb,gpuMem:3*gb,gpuMemAlloc:100*gb))
+  _=b.add(Sample(unix:600.50,gpuMemAlloc:300*gb))   // no memTotal in this sample, so it passes the sample check
+  let q=b.add(Sample(unix:601.0))!
+  XCTAssertNil(q.gpuMemAlloc);XCTAssertNil(q.gpuMemAllocMax);XCTAssertEqual(q.gpuMem,3*gb)
+  XCTAssertNoThrow(try q.validate())
+  // A sample above its own memTotal is ignored at ingest.
+  var c=SecondAggregator()
+  _=c.add(Sample(unix:700.00,memUsed:1,memTotal:64*gb,gpuMemAlloc:65*gb))
+  let e=c.add(Sample(unix:701.0))!
+  XCTAssertNil(e.gpuMemAlloc);XCTAssertNoThrow(try e.validate())
+ }
+ func testMinuteAggregatesGPUAllocatedMemory(){
+  let gb:UInt64=1<<30
+  var m=MinuteAggregator()
+  var a=Reading(t:600,n:4);a.memUsed=1;a.memTotal=256*gb;a.gpuMemAlloc=160*gb;a.gpuMemAllocMax=165*gb;a.gpuMem=3*gb;a.gpuMemMax=3*gb
+  var b=Reading(t:601,n:4);b.memUsed=1;b.memTotal=256*gb;b.gpuMemAlloc=140*gb;b.gpuMemAllocMax=150*gb
+  var c=Reading(t:602,n:4);c.gpuMemAlloc=150*gb   // max missing: the value counts as the max
+  let d=Reading(t:603,n:4)                        // older peer: no alloc fields, not counted in the mean
+  XCTAssertNil(m.add(a));XCTAssertNil(m.add(b));XCTAssertNil(m.add(c));XCTAssertNil(m.add(d))
+  let row=m.add(Reading(t:660,n:4))!
+  XCTAssertEqual(row.gpuMemAlloc,150*gb);XCTAssertEqual(row.gpuMemAllocMax,165*gb)
+  XCTAssertEqual(row.gpuMem,3*gb);XCTAssertEqual(row.gpuMemMax,3*gb)
+  XCTAssertNoThrow(try row.validate())
+  var none=MinuteAggregator();_=none.add(Reading(t:600,n:4))
+  let empty=none.add(Reading(t:660,n:4))!
+  XCTAssertNil(empty.gpuMemAlloc);XCTAssertNil(empty.gpuMemAllocMax)
+  // Max above the minute's memTotal drops the alloc pair only.
+  var big=MinuteAggregator()
+  var x=Reading(t:600,n:4);x.memUsed=1;x.memTotal=64*gb;x.gpuMemAlloc=60*gb;x.gpuMemAllocMax=60*gb;x.gpuMem=gb
+  var y=Reading(t:601,n:4);y.gpuMemAlloc=70*gb
+  _=big.add(x);_=big.add(y)
+  let dropped=big.add(Reading(t:660,n:4))!
+  XCTAssertNil(dropped.gpuMemAlloc);XCTAssertNil(dropped.gpuMemAllocMax);XCTAssertEqual(dropped.gpuMem,gb)
+  XCTAssertNoThrow(try dropped.validate())
+ }
+ func testGPUAllocatedMemoryValidation(){
+  let gb:UInt64=1<<30
+  var r=Reading(t:1_800_000_000,n:4);r.memUsed=1;r.memTotal=64*gb;r.gpuMemAlloc=50*gb;r.gpuMemAllocMax=60*gb
+  XCTAssertNoThrow(try r.validate())
+  var over=r;over.gpuMemAllocMax=65*gb;XCTAssertThrowsError(try over.validate())
+  var overValue=r;overValue.gpuMemAlloc=65*gb;overValue.gpuMemAllocMax=nil;XCTAssertThrowsError(try overValue.validate())
+  var inverted=r;inverted.gpuMemAlloc=61*gb;XCTAssertThrowsError(try inverted.validate())
+  var zero=r;zero.gpuMemAlloc=0;zero.gpuMemAllocMax=0;XCTAssertNoThrow(try zero.validate())
+  var noTotal=Reading(t:1_800_000_000,n:4);noTotal.gpuMemAlloc=200*gb;XCTAssertNoThrow(try noTotal.validate())
+  var huge=noTotal;huge.gpuMemAlloc=(1<<50)+1;XCTAssertThrowsError(try huge.validate())
+  // Alloc above in-use is normal (idle loaded model) and must not be rejected.
+  var idle=r;idle.gpuMem=3*gb;idle.gpuMemMax=3*gb;XCTAssertNoThrow(try idle.validate())
+  var row=MinuteRow(t:1_800_000_000,seconds:60);row.memTotal=64*gb;row.gpuMemAlloc=50*gb;row.gpuMemAllocMax=60*gb
+  XCTAssertNoThrow(try row.validate())
+  var bigRow=row;bigRow.gpuMemAllocMax=70*gb;XCTAssertThrowsError(try bigRow.validate())
+  var invRow=row;invRow.gpuMemAlloc=61*gb;XCTAssertThrowsError(try invRow.validate())
+ }
+ func testGPUAllocatedMemoryWireNamesAndOldPayloads()throws{
+  let gb:UInt64=1<<30
+  var reading=Reading(t:1_800_000_000,n:4);reading.seq=4;reading.memUsed=gb;reading.memTotal=256*gb;reading.gpuMem=3*gb;reading.gpuMemMax=3*gb
+  reading.gpuMemAlloc=161*gb;reading.gpuMemAllocMax=162*gb
+  let json=try JSONSerialization.jsonObject(with:JSONEncoder().encode(reading)) as! [String:Any]
+  XCTAssertEqual(json["gpuMemAlloc"] as? UInt64,161*gb);XCTAssertEqual(json["gpuMemAllocMax"] as? UInt64,162*gb)
+  XCTAssertEqual(json["gpuMem"] as? UInt64,3*gb)
+  let message=ServerMessage(type:"samples",nonce:"n",samples:SamplesReply(session:UUID().uuidString,observedAt:1_800_000_001,oldestSeq:4,newestSeq:4,gap:false,readings:[reading]))
+  XCTAssertEqual(try JSONDecoder().decode(ServerMessage.self,from:JSONEncoder().encode(message)).samples?.readings.first,reading)
+  var row=MinuteRow(t:1_800_000_000,seconds:60);row.memTotal=256*gb;row.gpuMemAlloc=150*gb;row.gpuMemAllocMax=165*gb
+  let rowJSON=try JSONSerialization.jsonObject(with:JSONEncoder().encode(row)) as! [String:Any]
+  XCTAssertEqual(rowJSON["gpuMemAlloc"] as? UInt64,150*gb);XCTAssertEqual(rowJSON["gpuMemAllocMax"] as? UInt64,165*gb)
+  XCTAssertEqual(try JSONDecoder().decode(MinuteRow.self,from:JSONEncoder().encode(row)),row)
+  let bare=String(data:try JSONEncoder().encode(Reading(t:1_800_000_000,n:4)),encoding:.utf8)!
+  XCTAssertFalse(bare.contains("gpuMemAlloc"))
+  let bareRow=String(data:try JSONEncoder().encode(MinuteRow(t:1_800_000_000,seconds:60)),encoding:.utf8)!
+  XCTAssertFalse(bareRow.contains("gpuMemAlloc"))
+  // Build 97 payloads (gpuMem but no alloc keys) still decode and validate.
+  let old=#"{"major":1,"type":"samples","nonce":"n","samples":{"session":"\#(UUID().uuidString)","observedAt":1800000001,"oldestSeq":1,"newestSeq":1,"gap":false,"readings":[{"seq":1,"t":1800000000,"n":4,"memUsed":1,"memTotal":64,"gpuMem":8,"gpuMemMax":9}]}}"#
+  let decoded=try JSONDecoder().decode(ServerMessage.self,from:Data(old.utf8))
+  try decoded.samples?.validate();XCTAssertNil(decoded.samples?.readings.first?.gpuMemAlloc);XCTAssertEqual(decoded.samples?.readings.first?.gpuMem,8)
+  let oldRow=#"{"t":1800000000,"seconds":60,"memUsed":1,"memUsedMax":2,"memTotal":16,"gpuMem":4,"gpuMemMax":5}"#
+  let decodedRow=try JSONDecoder().decode(MinuteRow.self,from:Data(oldRow.utf8))
+  try decodedRow.validate();XCTAssertNil(decodedRow.gpuMemAlloc);XCTAssertNil(decodedRow.gpuMemAllocMax)
+ }
 }
