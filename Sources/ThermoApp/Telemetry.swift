@@ -510,6 +510,10 @@ final class Telemetry {
         let now=continuousPrevious,counters=counterWindow.query(end:UInt64(now*1e9),seconds:5),ledger=rolling.ledger(seconds:5)
         var result=SharedSnapshot();result.host=host;result.host.traceCapability=snapshot.traceAvailable ? "schedulerEvents":"noSource";result.session=session;result.sequence=UInt64(snapshot.sequence);result.sampleContinuous=now;result.sampleUnix=Date().timeIntervalSince1970;result.spanNS=snapshot.traceAvailable ? ledger.span:counters.spanNS;result.traceCoveredNS=snapshot.traceAvailable ? ledger.covered:0;result.traceAvailable=snapshot.traceAvailable;result.attributionIncluded=snapshot.traceAvailable;result.traceEndContinuous=rolling.latestEnd>0 ? now-Double(snapshot.time>=rolling.latestEnd ? snapshot.time-rolling.latestEnd:0)/1e9:nil;result.selections=shareSelections
         result.power=snapshot.power
+        let hardware=snapshot.hardware
+        if snapshot.hardwareAge<=1,hardware.memory_used>0,hardware.memory_total>0,hardware.memory_used<=hardware.memory_total {
+            result.memory=MemoryReading(usedBytes:hardware.memory_used,totalBytes:hardware.memory_total)
+        }
         result.topProcesses30=snapshot.topProcesses30
         var index:[OwnerKey:Int]=[:]
         func owner(_ key:OwnerKey,_ name:String)->Int{if let i=index[key]{return i};let i=result.owners.count;index[key]=i;result.owners.append(OwnerInfo(identity:key.identity,name:name));return i}

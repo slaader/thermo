@@ -1,0 +1,99 @@
+Building for production...
+[Pre-planning 1 / 328]
+[Planning deferred tasks]
+[46 / 102]
+[54 / 103] thermo-load-product
+[64 / 113]
+[73 / 130]
+[99 / 165]
+[107 / 165] CThermo
+[123 / 165] thermo-probe-product
+[125 / 165]
+[129 / 165]
+[132 / 165]
+[137 / 165]
+[138 / 165]
+[139 / 165]
+[140 / 165]
+[141 / 165] ThermoCore
+[152 / 167] Thermo-product
+[181 / 284]
+[196 / 284]
+[205 / 284]
+[210 / 284]
+[215 / 284]
+[217 / 284]
+[223 / 284]
+[231 / 284]
+[235 / 284]
+[239 / 284]
+[240 / 284]
+[262 / 284]
+[264 / 284]
+[269 / 284]
+[274 / 284] ThermoCoreTests-product
+[279 / 284]
+[280 / 284] Thermo-product
+[282 / 284] Thermo-product
+[283 / 284] Thermo-product
+Build complete! (18,96 secs)
+Test Suite 'All tests' started at 2026-11-07 00:26:33.331.
+Test Suite 'ThermoCoreTests.xctest' started at 2026-11-07 00:26:33.332.
+Test Suite 'CoreTests' started at 2026-11-07 00:26:33.332.
+Test Case '-[ThermoCoreTests.CoreTests testCounterGapNotInventedIdle]' started.
+Test Case '-[ThermoCoreTests.CoreTests testCounterGapNotInventedIdle]' passed (0.003 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testFramingFragmentationAndLimits]' started.
+Test Case '-[ThermoCoreTests.CoreTests testFramingFragmentationAndLimits]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testIndependentClockEpochAndBufferedFrameAge]' started.
+Test Case '-[ThermoCoreTests.CoreTests testIndependentClockEpochAndBufferedFrameAge]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testJitteredFiveSecondCounterWindow]' started.
+Test Case '-[ThermoCoreTests.CoreTests testJitteredFiveSecondCounterWindow]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testMissingSensorsAndProtocolVersion]' started.
+Test Case '-[ThermoCoreTests.CoreTests testMissingSensorsAndProtocolVersion]' passed (0.001 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testSequenceAndInviteValidation]' started.
+Test Case '-[ThermoCoreTests.CoreTests testSequenceAndInviteValidation]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testWidgetHostSelectionDoesNotFollowCacheOrder]' started.
+Test Case '-[ThermoCoreTests.CoreTests testWidgetHostSelectionDoesNotFollowCacheOrder]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.CoreTests testWidgetMetricSelectionOverridesLegacyDefault]' started.
+Test Case '-[ThermoCoreTests.CoreTests testWidgetMetricSelectionOverridesLegacyDefault]' passed (0.000 seconds).
+Test Suite 'CoreTests' passed at 2026-11-07 00:26:33.337.
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.004 (0.005) seconds
+Test Suite 'MemoryReadingTests' started at 2026-11-07 00:26:33.337.
+Test Case '-[ThermoCoreTests.MemoryReadingTests testBuild90SnapshotsWithoutMemoryRemainReadable]' started.
+Test Case '-[ThermoCoreTests.MemoryReadingTests testBuild90SnapshotsWithoutMemoryRemainReadable]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.MemoryReadingTests testExactBytesSurviveSharedAndWidgetCache]' started.
+Test Case '-[ThermoCoreTests.MemoryReadingTests testExactBytesSurviveSharedAndWidgetCache]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.MemoryReadingTests testInvalidMemoryRejectedAtBothBoundaries]' started.
+Test Case '-[ThermoCoreTests.MemoryReadingTests testInvalidMemoryRejectedAtBothBoundaries]' passed (0.000 seconds).
+Test Suite 'MemoryReadingTests' passed at 2026-11-07 00:26:33.337.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'WidgetExtrasTests' started at 2026-11-07 00:26:33.337.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testOldWidgetCacheDecodesWithoutNewFields]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testOldWidgetCacheDecodesWithoutNewFields]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testPowerGapsStalenessAndHistory]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testPowerGapsStalenessAndHistory]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testPowerUnitsFramingAndBounds]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testPowerUnitsFramingAndBounds]' passed (0.002 seconds).
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testProcessWindowValidation]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testProcessWindowValidation]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testStrictProcessDeepLink]' started.
+Test Case '-[ThermoCoreTests.WidgetExtrasTests testStrictProcessDeepLink]' passed (0.000 seconds).
+Test Suite 'WidgetExtrasTests' passed at 2026-11-07 00:26:33.340.
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.002 (0.002) seconds
+Test Suite 'WidgetHostPickerTests' started at 2026-11-07 00:26:33.340.
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testRegistryCapDoesNotReassignRetiredNames]' started.
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testRegistryCapDoesNotReassignRetiredNames]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testStableFriendlyKeysAndUUIDMigration]' started.
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testStableFriendlyKeysAndUUIDMigration]' passed (0.000 seconds).
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testUntrustedNamesAndRegistryBounds]' started.
+Test Case '-[ThermoCoreTests.WidgetHostPickerTests testUntrustedNamesAndRegistryBounds]' passed (0.000 seconds).
+Test Suite 'WidgetHostPickerTests' passed at 2026-11-07 00:26:33.341.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'ThermoCoreTests.xctest' passed at 2026-11-07 00:26:33.341.
+	 Executed 19 tests, with 0 failures (0 unexpected) in 0.008 (0.009) seconds
+Test Suite 'All tests' passed at 2026-11-07 00:26:33.341.
+	 Executed 19 tests, with 0 failures (0 unexpected) in 0.008 (0.009) seconds
+◇ Test run started.
+↳ Testing Library Version: 2403
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

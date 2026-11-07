@@ -25,6 +25,7 @@ final class RemotePresentation {
   var v=Snapshot();v.power=s.power;v.topProcesses30=s.topProcesses30;v.hostName=s.host.name;v.remoteAge=age;v.sourceStatus=age>2 ? "Stará data":"Živě · 4 Hz · průměr 5 s";v.time=UInt64(ContinuousTime.now*1e9);v.sequence=Int(truncatingIfNeeded:s.sequence)
   v.traceAge=s.traceEndContinuous.map{max(0,s.sampleContinuous-$0)+age}
   v.cores=s.cores.map{$0.live ?? -1};v.hardware.cpu_temp=s.cpuTemperature ?? .nan;v.hardware.gpu_temp=s.gpuTemperature ?? .nan;v.hardware.gpu_percent=s.gpu ?? .nan;v.gpuRolling=s.gpuRolling ?? .nan;v.hardwareAge=s.sensorAge ?? .infinity;v.thermal=s.thermal
+  v.hardware.memory_used=s.memory?.usedBytes ?? 0;v.hardware.memory_total=s.memory?.totalBytes ?? 0
   v.topology=HardwareTopology(groups:s.host.groups.enumerated().map{i,g in CPUGroup(name:g.name,code:g.name,cores:g.ids.map{CPUCoreInfo(id:$0,group:g.name,code:g.name,cluster:-1,die:-1,order:i)})},gpuCores:s.host.gpuCores,verified:true)
   v.traceAvailable=s.traceAvailable;v.traceStatus=s.traceAvailable ? "Rozpad plánovače · vzdálený hostitel":"Rozpad není dostupný na zdroji";v.traceDesired=true;v.selectedProcess=selected==nil || s.selections.contains(selected!.identity) ? selected:nil;v.selectedCore=selectedCore
   let span=Double(s.spanNS),ready=selected==nil || s.selections.contains(selected!.identity)

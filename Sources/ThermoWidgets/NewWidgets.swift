@@ -132,6 +132,19 @@ struct SnapshotFooter:View {
  var date:Date?
  var body:some View{HStack(spacing:4){if entry.expired{Image(systemName:"clock.badge.exclamationmark")};Text(entry.text("Snímek","Snapshot"));if let date=date ?? entry.sample?.updatedAt{Text(date,style:.relative)}else{Text("—")};Spacer(minLength:0)}.font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
 }
+struct WidgetMemoryView:View {
+ let memory:MemoryReading
+ let language:String
+ private var locale:Locale{Locale(identifier:language=="en" ? "en_US":"cs_CZ")}
+ private func number(_ value:Double)->String{value.formatted(.number.precision(.fractionLength(1)).locale(locale))}
+ var body:some View{HStack(spacing:4){
+  Text("RAM \(number(memory.percent)) %").foregroundStyle(.secondary)
+  Spacer(minLength:4)
+  // Decimal GB: 1 GB = 1,000,000,000 bytes.
+  Text("\(number(Double(memory.usedBytes)/1e9)) / \(number(Double(memory.totalBytes)/1e9)) GB")
+ }.font(.caption2).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+ .accessibilityElement(children:.combine)}
+}
 struct MacHeader:View {var entry:HostEntry;var title:String;var symbol:String
  var body:some View{HStack{Image(systemName:symbol).foregroundStyle(.purple);Text(title).font(.caption.weight(.semibold)).lineLimit(1);Spacer(minLength:2);Text(entry.host.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}}
 }
@@ -189,12 +202,14 @@ struct BigNumbersView:View {
  var family:WidgetFamily{widgetFamily}
  #endif
  let entry:HostEntry
- var body:some View{VStack(alignment:.leading,spacing:8){
+ var body:some View{VStack(alignment:.leading,spacing:6){
   MacHeader(entry:entry,title:"Thermo · 5 s",symbol:"waveform.path")
   if let s=entry.sample{
    let cpu=entry.option=="cpu",only=family == .systemSmall || entry.option=="temperature" || cpu
    if only{value(cpu ? entry.text("Vytížení CPU","CPU load"):entry.text("Teplota čipu","Chip temperature"),cpu ? s.cpu:s.temperature,unit:cpu ? "%":"°C",size:54)}else{HStack(alignment:.top){value(entry.text("Teplota čipu","Chip temperature"),s.temperature,unit:"°C",size:48);Spacer(minLength:8);Divider();Spacer(minLength:8);value(entry.text("Vytížení CPU","CPU load"),s.cpu,unit:"%",size:48)}}
-   Spacer(minLength:0);SnapshotFooter(entry:entry)
+   Spacer(minLength:0)
+   if family != .systemSmall,let memory=s.memory{WidgetMemoryView(memory:memory,language:entry.language)}
+   SnapshotFooter(entry:entry)
   }else{Spacer();Text(entry.missing).font(.caption);Spacer()}
  }.containerBackground(.fill.tertiary,for:.widget).widgetURL(ThermoRoute.url(host:entry.host.id,view:entry.option=="cpu" ? "cpu":"temperature"))}
  func value(_ title:String,_ v:Double?,unit:String,size:CGFloat)->some View{VStack(alignment:.leading,spacing:5){Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1);HStack(alignment:.firstTextBaseline,spacing:1){Text(v.map{String(format:"%.0f",$0)} ?? "—").font(.system(size:size,weight:.semibold,design:.rounded));Text(unit).font(.title3)}.minimumScaleFactor(0.65).lineLimit(1).monospacedDigit()}}
@@ -236,6 +251,7 @@ struct FleetWidgetView:View {
   let limit=family == .systemLarge ? 4:2
   ForEach(Array(entry.rows.prefix(limit).enumerated()),id:\.offset){_,row in
    Link(destination:ThermoRoute.url(host:row.host.id) ?? URL(string:"thermo://host/")!){HStack(spacing:8){VStack(alignment:.leading,spacing:3){HStack(spacing:4){Text(row.host.name).font(.subheadline.weight(.semibold)).lineLimit(1);if row.expired{Image(systemName:"clock.badge.exclamationmark").font(.caption2).foregroundStyle(.secondary)}};if let s=row.sample{HStack(spacing:3){Text(s.cpu.map{String(format:"CPU %.0f%% ·",$0)} ?? "CPU — ·");Text(s.updatedAt,style:.relative)}.font(.caption2).foregroundStyle(.secondary)}else{Text(row.text("Nedostupná data","No data")).font(.caption2).foregroundStyle(.secondary)}};Spacer();if let s=row.sample{Bars(values:Array(s.temperatureHistory.suffix(12)),color:.pink).frame(width:50,height:24);Text(s.temperature.map{String(format:"%.0f°",$0)} ?? "—").font(.system(size:28,weight:.semibold,design:.rounded)).monospacedDigit()}else{Text("—").font(.title)}}.foregroundStyle(.primary)}.buttonStyle(.plain)
+   if let memory=row.sample?.memory{WidgetMemoryView(memory:memory,language:entry.language)}
    if row.host.id != entry.rows.prefix(limit).last?.host.id{Divider()}
   }
   if entry.rows.isEmpty{Text(entry.language=="en" ? "Open Thermo and add a Mac.":"Spusť Thermo a přidej Mac.").font(.caption).foregroundStyle(.secondary)}

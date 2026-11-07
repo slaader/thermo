@@ -1,7 +1,8 @@
-# Thermo 0.5.2 · build 90
+# Thermo 0.5.2 · build 91
 
 Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4× za sekundu**; přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače.
 
+- [RAM v % a GB ve větších widgetech, build 91](Reports/widget-memory-build91/verification.json)
 - [Ikona widgetu a úplný produkt Xcode, build 90](Reports/widget-icon-build90/verification.json)
 - [Stabilita 4 Hz, dlouhé běhy a ověření buildu 86](Reports/stability-2026-11-06/verification.json)
 - [Čtyři nové widgety, příkon a ověření 0.5.0](Reports/v0.5/verification.md)
@@ -35,6 +36,8 @@ Vedle původního Thermo přibyly samostatné typy:
 První experimentální verze nových widgetů používala výběr Macu přes AppEntity; macOS jej zde neukládal správně. Pole Mac nyní ukládá čitelný stabilní klíč, například mini; soukromá tabulka jej převádí na UUID. Starší UUID zůstávají čitelná. Pro zobrazení názvu v editoru je nutné starou volbu jednou znovu vybrat. Klíč se nepoužije pro jiný Mac ani po odebrání či přejmenování hostitele.
 
 Pravý klik na plochu → **Upravit widgety → Thermo**. Velikosti S/M/L; každý widget má vlastní Mac a metriku. Výběr Macu potvrď Done. Oprava přepínání studio/mini byla ověřena uživatelem i diagnostikou skutečného timeline malého widgetu.
+
+Střední a velké přehledové widgety, Všechny Macy a střední Velká čísla zobrazují také **RAM v % a využité / celkové GB** (1 GB = 1 000 000 000 bajtů). Jde o stav paměti při pořízení snímku; CPU/GPU procenta dál znamenají vytížení. Starší hostitel bez tohoto údaje jej vynechá.
 
 WidgetKit aktualizuje **snímky**, četnost řídí macOS. Živá aplikace a menu měří 4 Hz; widget tuto četnost neslibuje. Ukazuje stáří a po 40 minutách označí stará data. Kliknutím otevře vybraný Mac v Thermo. Widget neprovádí síťové ani privilegované operace a čte jen vyhrazenou cache. Starý ThermoWidgetProbe je vyřazený.
 

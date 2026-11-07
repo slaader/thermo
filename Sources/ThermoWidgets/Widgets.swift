@@ -71,7 +71,12 @@ struct Bars:View {
  var body:some View{GeometryReader{g in HStack(alignment:.bottom,spacing:2){ForEach(Array(values.enumerated()),id:\.offset){_,value in ZStack(alignment:.bottom){RoundedRectangle(cornerRadius:2).fill(.primary.opacity(0.07));if let value{RoundedRectangle(cornerRadius:2).fill(color).frame(height:max(1,g.size.height*min(1,max(0,value/scale))))}}}}}}
 }
 struct WidgetView:View {
- @Environment(\.widgetFamily) var family
+ @Environment(\.widgetFamily) var widgetFamily
+ #if THERMO_WIDGET_RENDERER
+ var family:WidgetFamily = .systemMedium
+ #else
+ var family:WidgetFamily{widgetFamily}
+ #endif
  let entry:Entry
  var sample:WidgetSample?{entry.sample}
  func t(_ cs:String,_ en:String)->String{entry.language=="en" ? en:cs}
@@ -90,6 +95,7 @@ struct WidgetView:View {
     }else{Bars(values:metric == .gpu ? sample.gpuHistory:metric == .temperature ? sample.temperatureHistory:sample.cpuHistory,color:metric.color,scale:metric == .temperature ? 100:100)}
     if metric == .gpu,family == .systemLarge{Text(t("\(sample.host.gpuCores ?? 0) GPU jader · jednotlivá jádra nemají ověřený zdroj vytížení.","\(sample.host.gpuCores ?? 0) GPU cores · per-core utilization is unavailable.")).font(.caption).foregroundStyle(.secondary)}
    }
+   if family != .systemSmall,let memory=sample.memory{WidgetMemoryView(memory:memory,language:entry.language)}
    if family == .systemLarge{Text(t("Průměr za posledních 5 s při pořízení snímku. Historie: jeden sloupec = 10 s.","5 s average at capture time. History: one bar = 10 s.")).font(.caption).foregroundStyle(.secondary);Spacer(minLength:0)}
    HStack(spacing:4){Text(entry.expired ? t("Poslední snímek","Last snapshot"):t("Snímek","Snapshot"));Text(sample.updatedAt,style:.relative);Spacer(minLength:0)}.font(.caption2).foregroundStyle(.secondary).lineLimit(1)
   }else{Spacer();Text(t("Otevři Thermo a vyber hostitele.","Open Thermo and select a host.")).font(.caption).foregroundStyle(.secondary);Spacer()}

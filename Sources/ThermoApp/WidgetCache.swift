@@ -38,7 +38,7 @@ final class WidgetCache {
   let now=ContinuousTime.now
   guard s.spanNS>=5_000_000_000 else{return}
   guard now-(last[s.host.id] ?? -.infinity)>=25 else{return}
-  var w=WidgetSample();w.host=s.host;w.updatedAt=Date(timeIntervalSince1970:s.sampleUnix);w.coreLoads=s.cores.map{c in c.rolling.map{$0*c.sampleCoverage}};let values=w.coreLoads.compactMap{$0};w.cpu=values.count==s.host.cores ? values.reduce(0,+)/Double(values.count):nil;w.gpu=s.gpuRolling;w.temperature=s.temperatureRolling;w.cpuHistory=s.history.map(\.cpu);w.gpuHistory=s.history.map(\.gpu);w.temperatureHistory=s.history.map(\.temperature);w.power=s.power;w.topProcesses30=s.topProcesses30
+  var w=WidgetSample();w.host=s.host;w.updatedAt=Date(timeIntervalSince1970:s.sampleUnix);w.coreLoads=s.cores.map{c in c.rolling.map{$0*c.sampleCoverage}};let values=w.coreLoads.compactMap{$0};w.cpu=values.count==s.host.cores ? values.reduce(0,+)/Double(values.count):nil;w.gpu=s.gpuRolling;w.temperature=s.temperatureRolling;w.cpuHistory=s.history.map(\.cpu);w.gpuHistory=s.history.map(\.gpu);w.temperatureHistory=s.history.map(\.temperature);w.power=s.power;w.topProcesses30=s.topProcesses30;w.memory=s.memory
   // Use receiver-observed age rather than trusting the remote wall clock.
   w.updatedAt=Date().addingTimeInterval(-sourceAge)
   do{try w.validate();try FileManager.default.createDirectory(at:WidgetFiles.directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]);let firstSnapshot = !FileManager.default.fileExists(atPath:WidgetFiles.directory.appendingPathComponent(s.host.id+".json").path);let data=try JSONEncoder().encode(w);guard data.count<=65536 else{return};try PrivateFiles.write(data,to:WidgetFiles.directory.appendingPathComponent(s.host.id+".json"));last[s.host.id]=now

@@ -27,9 +27,13 @@ import ThermoCore
   for host in hosts {
    let e=hostEntry(host.id)
    guard let sample=e.sample else{continue}
-   checks.append(["host":host.name,"id":host.id,"power_w":sample.power?.values?.total ?? -1,"power_coverage":sample.power?.coveredSeconds ?? 0,"process_coverage_ns":sample.topProcesses30?.coveredNS ?? 0,"process_rows":sample.topProcesses30?.rows.count ?? 0,"temperature":sample.temperature ?? -1,"cpu":sample.cpu ?? -1])
+   checks.append(["memory_used_bytes":sample.memory?.usedBytes ?? 0,"memory_total_bytes":sample.memory?.totalBytes ?? 0,"host":host.name,"id":host.id,"power_w":sample.power?.values?.total ?? -1,"power_coverage":sample.power?.coveredSeconds ?? 0,"process_coverage_ns":sample.topProcesses30?.coveredNS ?? 0,"process_rows":sample.topProcesses30?.rows.count ?? 0,"temperature":sample.temperature ?? -1,"cpu":sample.cpu ?? -1])
    for family in [WidgetFamily.systemMedium,.systemLarge] {
     let size=family == .systemLarge ? "large":"medium"
+    for metric in [Metric.overview,.cpu,.gpu,.temperature]{
+     let standard=Entry(date:Date(),sample:sample,hostID:host.id,hostName:host.name,metric:metric,language:widgetLanguage())
+     try render(WidgetView(family:family,entry:standard),family,"monitor-\(metric.rawValue)-\(host.name)-\(size)")
+    }
     try render(PowerWidgetView(family:family,entry:e),family,"power-\(host.name)-\(size)")
     try render(ProcessesWidgetView(family:family,entry:e),family,"processes-\(host.name)-\(size)")
    }

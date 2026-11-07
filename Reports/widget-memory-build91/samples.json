@@ -1,0 +1,26 @@
+[
+  {
+    "cpu" : 21.514740287152268,
+    "host" : "studio",
+    "id" : "FD4E8D33-F145-4F22-B390-29F0FBBDA878",
+    "memory_total_bytes" : 274877906944,
+    "memory_used_bytes" : 78031536128,
+    "power_coverage" : 4.9214233326783869,
+    "power_w" : 44.994137557128298,
+    "process_coverage_ns" : 30000000000,
+    "process_rows" : 5,
+    "temperature" : 73.833435470840627
+  },
+  {
+    "cpu" : 26.509091781853549,
+    "host" : "mini",
+    "id" : "64BE5816-A035-42A4-9DD7-908721EFC9D4",
+    "memory_total_bytes" : 68719476736,
+    "memory_used_bytes" : 57652690944,
+    "power_coverage" : 4.9814944576792186,
+    "power_w" : 0.92693365682759421,
+    "process_coverage_ns" : 30000000000,
+    "process_rows" : 5,
+    "temperature" : 47.509320121024253
+  }
+]

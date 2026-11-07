@@ -58,8 +58,16 @@ public struct HistoryReading:Codable,Sendable {
  public var temperature:Double?
  public init(id:UInt64,cpu:Double?,gpu:Double?,temperature:Double?){self.id=id;self.cpu=cpu;self.gpu=gpu;self.temperature=temperature}
 }
+// Physical memory at capture time, distinct from CPU/GPU utilization.
+public struct MemoryReading:Codable,Sendable {
+ public let usedBytes:UInt64
+ public let totalBytes:UInt64
+ public init(usedBytes:UInt64,totalBytes:UInt64){self.usedBytes=usedBytes;self.totalBytes=totalBytes}
+ public var percent:Double{totalBytes>0 ? Double(usedBytes)/Double(totalBytes)*100:0}
+ public func validate()throws{guard totalBytes>0,totalBytes<=1<<50,usedBytes<=totalBytes else{throw WireError.invalid}}
+}
 public struct SharedSnapshot:Codable,Sendable {
- public var major=1,minor=2
+ public var major=1,minor=3
  public var host=HostInfo()
  public var session=""
  public var sequence:UInt64=0
@@ -86,6 +94,7 @@ public struct SharedSnapshot:Codable,Sendable {
  public var history:[HistoryReading]=[]
  public var power:PowerSnapshot?
  public var topProcesses30:ProcessWindow?
+ public var memory:MemoryReading?
  public var thermal=0
  public init(){}
  public static func finite(_ x:Double,min low:Double=0,max high:Double=100)->Double?{x.isFinite && x>=low && x<=high ? x:nil}
@@ -104,7 +113,7 @@ public struct SharedSnapshot:Codable,Sendable {
   else{throw WireError.invalid}
   func valid(_ x:Double?,_ range:ClosedRange<Double>)->Bool{x.map{$0.isFinite && range.contains($0)} ?? true}
   guard valid(gpu,0...100),valid(gpuRolling,0...100),valid(cpuTemperature,(-30)...150),valid(gpuTemperature,(-30)...150),valid(temperatureRolling,(-30)...150) else{throw WireError.invalid}
-  try power?.validate();try topProcesses30?.validate(cores:host.cores)
+  try power?.validate();try topProcesses30?.validate(cores:host.cores);try memory?.validate()
   let kinds:Set<String>=["application","idle","system","interrupt","unattributed","other"]
   guard Set(owners.map(\.identity)).count==owners.count,
         owners.allSatisfy({$0.name.utf8.count<=256 && !$0.name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) && kinds.contains($0.identity.kind) && (-8...Int(Int32.max)).contains($0.identity.pid)}),
@@ -190,9 +199,10 @@ public struct WidgetSample:Codable,Sendable {
  public var cpuHistory:[Double?]=[],gpuHistory:[Double?]=[],temperatureHistory:[Double?]=[]
  public var power:PowerSnapshot?
  public var topProcesses30:ProcessWindow?
+ public var memory:MemoryReading?
  public init(){}
  public func validate()throws{
-  try power?.validate();try topProcesses30?.validate(cores:host.cores)
+  try power?.validate();try topProcesses30?.validate(cores:host.cores);try memory?.validate()
   guard major==1,UUID(uuidString:host.id) != nil,(1...64).contains(host.cores),coreLoads.count==host.cores,host.groups.flatMap(\.ids).count==host.cores,Set(host.groups.flatMap(\.ids))==Set(0..<host.cores),host.name.utf8.count<=256,cpuHistory.count<=60,gpuHistory.count<=60,temperatureHistory.count<=60,
         updatedAt.timeIntervalSince1970.isFinite,
         (coreLoads+cpuHistory+gpuHistory+[cpu,gpu]).allSatisfy({$0.map{$0.isFinite && (0...100).contains($0)} ?? true}),
