@@ -18,7 +18,7 @@ What comparable tools do, and what Thermo takes from them:
 | `gh`, `tailscale`, `brew`, `kubectl` | noun → verb subcommands (`gh repo list`, `brew services list`); `help <cmd>` and `<cmd> --help` | `thermo hosts list`, `thermo help update` |
 | `gh` | `--json` for machine output, human tables by default; non-zero exit when a check fails | `--json` on every read command |
 | `tailscale status`, `brew doctor`, `flutter doctor` | one-screen status + a doctor that prints fixes and exits non-zero on failures | `thermo status`, `thermo doctor` |
-| `tailscale update`, `brew upgrade` | `update` checks and installs, asks for confirmation, `--yes` for scripts, `--dry-run`/tracks (stable/unstable) | `thermo update [check|apply|rollback]`, `--yes`, `--channel stable|beta`, `--simulate` |
+| `tailscale update`, `brew upgrade` | `update` checks and installs, asks for confirmation, `--yes` for scripts, `--dry-run`/tracks (stable/unstable) | `thermo update [check|apply|rollback]`, `--yes`, `--simulate` (a single channel, stable) |
 | `softwareupdate -l`, `git diff --exit-code` | "something to do" reported via a dedicated exit code, distinct from errors | `update check` exits **10** when a build is available |
 | `launchctl`, `systemctl` | inspect service state rather than guess it | `status`/`doctor` read `launchctl print gui/<uid>/cz.sgdovin.Thermo` |
 | BSD `sysexits.h`, POSIX utilities | 0 ok, 1 failure, 2 usage | same, plus Thermo-specific codes ≥ 10 for update outcomes |
@@ -26,7 +26,10 @@ What comparable tools do, and what Thermo takes from them:
 
 Rules followed: secrets are never taken from arguments (passwords come from stdin or a no-echo
 prompt); commands that change pairing state refuse while the app runs (exit 5) instead of racing it;
-interactive confirmation only on a terminal, `--yes` otherwise (no prompt from a background process).
+interactive confirmation only on a terminal, `--yes` otherwise (no prompt from a background process);
+arguments are strict: each command accepts exactly the positional arguments, flags and options of
+its usage line (`thermo help <command>`), so a typo such as `thermo update chekc` is a usage error
+(exit 2) before anything touches the network or the installation.
 
 ## Installing the `thermo` command
 
@@ -65,18 +68,25 @@ The link survives updates because the bundle path does not change.
 | `thermo sharing enable\|export-invite <file> --hostname <h> [--client-id]\|import-invite <file>\|revoke-legacy` | = `--enable-sharing`, `--export-invite`, `--import-invite`, `--revoke-legacy-pairings` |
 | `thermo widgets reload` | = `--reload-widgets` |
 | `thermo debug askpass-self-test` | = `--askpass-self-test` |
-| `thermo update check [--feed <url>] [--channel stable\|beta] [--json]` | Fetch + verify the signed manifest, compare builds |
-| `thermo update [apply] [--yes] [--no-wait] [--timeout <s>]` | Download, verify, install, health-check, auto-rollback |
-| `thermo update rollback [--yes]` | Swap back to the previous copy (again = roll forward) |
-| `thermo update status [--json]` | Feed, channel, keys, last check, last install result, log path |
+| `thermo update check [--feed <url>] [--allow-quarantined] [--json]` | Fetch + verify the signed envelope, compare builds |
+| `thermo update [apply] [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--no-wait] [--no-detach]` | Download, verify, install app + helpers as one transaction, health-check, auto-rollback |
+| `thermo update rollback [--yes] [--to <build>] [--timeout <s>] [--no-wait] [--no-detach]` | Restore the previous copy; rolling *forward* needs an explicit `--to`; repeating is a no-op |
+| `thermo update status [--json]` | Feed, keys, root installer, last check, last transaction, quarantine; recovers an interrupted update |
 
 `<id|name>` accepts the host UUID, its name or its hostname (case-insensitive) as shown by `hosts list`.
 Hosts can be addressed in `hosts test/pull-test/remove` and `samples --host`.
 
-Testing options of `update` (see [UPDATES.md](UPDATES.md)): `--simulate --prefix <dir>` installs into
-`<dir>/Thermo.app` without launchd, LaunchServices, WidgetKit, process kills or sudo;
-`--trust-key <base64|file>` adds a trusted public key (only with `--simulate` when installing);
-`--no-detach` runs the installer inline; `--test-fail-health` forces a failed health check (simulation only).
+`apply` and `rollback` start a coordinator that holds the update lock until the final health check
+or rollback (its own launchd job; `--no-detach` runs it in this process, `--no-wait` returns at once).
+A second `update`/`rollback` meanwhile exits 5. Details: [UPDATES.md](UPDATES.md).
+
+Testing options (see [UPDATES.md](UPDATES.md#testing-without-touching-the-installation)):
+`--simulate --prefix <dir>` installs into `<dir>/Thermo.app`, where `<dir>` must contain the marker
+file `.thermo-simulation-root` and must not be or lie in a production location; `--trust-key
+<base64|file>` adds a trusted public key (simulation only). Hidden simulation-only hooks:
+`--test-fail-health`, `--test-health-hang`, `--test-health-delay <s>`, `--test-no-sudo`,
+`--test-root-fail-install`, `--test-root-fail-restore`, `--test-no-atomic-swap`,
+`--test-inject crash-after:<step>|fail:<step>`.
 
 ## Legacy flags
 
@@ -106,13 +116,14 @@ only without `--json`.
 | 2 | Usage error or invalid data. Wrapped legacy operations keep their historical 2 for any failure |
 | 3 | Action required: confirm a fingerprint (`hosts login`), or `--yes` needed without a terminal / cancelled |
 | 4 | A test ran and reported a failed check (`hosts pull-test`) |
-| 5 | Busy: Thermo is running (pairing changes) or another update holds the lock |
+| 5 | Busy: Thermo is running (pairing changes) or another update, rollback or recovery holds the lock |
 | 10 | `update check`: a newer build is available |
-| 11 | Update needs the root helper step and `sudo -n` was not possible; the exact command is printed |
-| 12 | Verification failed: signature, archive size/SHA-256, bundle identity/version, code signature, helper hashes, or an inconsistent/wrong-channel manifest |
+| 11 | Update needs the root helper step and `sudo -n` of the root-owned installer was not possible (or it is not installed); nothing was changed, the exact command is printed |
+| 12 | Verification failed: envelope signature, archive size/SHA-256 or byte cap, bundle identity/version/revision/keys, code signature, helper hashes, an inconsistent version or a stale (replayed) feed |
 | 13 | The new build failed its health check and was rolled back |
 | 14 | The update feed or archive could not be fetched |
 | 15 | Updates are not configured (no feed URL or no trusted key) |
+| 16 | A rollback or recovery ran but the app or the root helpers could not be verified; it stays pending and `thermo update status` retries it |
 
 `hosts test` keeps its legacy codes (3 = no samples received).
 

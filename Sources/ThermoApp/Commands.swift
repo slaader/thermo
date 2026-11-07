@@ -269,6 +269,8 @@ enum ThermoCommands {
   let up=Updater.Settings(args:CLIArgs())
   add("update feed",up.feed==nil ? nil:true,up.feed?.absoluteString ?? "not configured","defaults write cz.sgdovin.Thermo updateFeedURL <url>, or Config/UpdateFeedURL.txt at build time")
   add("update keys",up.keys.isEmpty ? nil:true,"\(up.keys.count) trusted Ed25519 key(s) embedded","Add the public key to Config/UpdatePublicKeys.txt and rebuild")
+  add("update root installer",Updater.rootInstallerTrusted() ? true:nil,Updater.rootInstallerTrusted() ? Updater.rootInstaller:"not installed (updates that change the collector helpers cannot run)","Run Tools/install-local.sh once on this Mac")
+  if let p=Updater.pendingJournal(up){add("update transaction",false,"interrupted \(p.mode.rawValue) \(p.from.build)→\(p.to.build): \(p.result ?? p.phase.rawValue) \(p.message)","thermo update status (recovers it)")}
   add("thermo on PATH",launcherPath()==nil ? nil:true,launcherPath() ?? "no launcher","ln -s /Applications/Thermo.app/Contents/Resources/thermo /opt/homebrew/bin/thermo (or rerun the installer with THERMO_INSTALL_CLI=1)")
   let failed=checks.contains{$0["result"]=="fail"}
   if a.json{Out.json(["ok":!failed,"checks":checks])}

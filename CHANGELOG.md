@@ -10,9 +10,21 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 ### Added
 - `thermo` command-line interface with subcommands (`status`, `doctor`, `version`, `sensors`, `disks`,
   `minutes`, `samples`, `hosts …`, `accounts …`, `sharing …`, `update …`), `--json` output, documented
-  exit codes and `thermo help <command>`. All legacy flags keep working.
-- Signed self-update: `thermo update check|apply|rollback|status`, Ed25519-signed manifest, automatic
-  rollback when the new build fails its health check, "Check for Updates…/Update to …" in the app menu.
+  exit codes and `thermo help <command>`. Arguments are strict per command (typos exit 2). All legacy
+  flags keep working.
+- Signed self-update on a single `stable` channel: `thermo update check|apply|rollback|status`,
+  "Check for Updates…/Update to …" in the app menu. The feed's `stable.json` is one Ed25519-signed
+  envelope (manifest bytes + signatures). Downloads are streamed with byte caps and deadlines.
+- One update coordinator holds the update lock from the check to the final health check
+  (competitors exit 5). App and root helpers form one journaled transaction: the app is exchanged
+  with an atomic `RENAME_SWAP`, recovery is idempotent, and the app is rolled back automatically
+  (helpers included) when the new build fails its health check. A rollback whose result cannot be
+  verified exits 16 and is retried by `thermo update status`. Failed or rolled-back builds are
+  quarantined; replayed older feeds are refused.
+- Root-owned update installer `thermo-update-root`, installed by `Tools/install-local.sh`. It
+  verifies the signed manifest with root-owned keys and is the only code an update runs as root.
+- Reproducible root helpers, a build receipt with the source revision, and `Tools/publish-release.sh`,
+  which writes the static Caddy feed layout and refuses stale or unsigned-key builds.
 - Pull API: the `ready` reply carries optional `appVersion` and `appBuild`.
 
 ## [0.6.0] - 2026-11-07 (builds 97–98)

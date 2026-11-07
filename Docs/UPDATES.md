@@ -1,171 +1,426 @@
 # Updates
 
 Thermo updates itself from a signed feed: `thermo update` on the command line, or
-**Zkontrolovat aktualizace… / Aktualizovat na …** in the app menu. Versions: [VERSIONING.md](VERSIONING.md).
-Commands and exit codes: [CLI.md](CLI.md).
+**Zkontrolovat aktualizace… / Aktualizovat na …** in the app menu. Thermo is a private tool for
+three home Macs, so there is exactly **one channel (`stable`)** and no prereleases. Versions:
+[VERSIONING.md](VERSIONING.md). Commands and exit codes: [CLI.md](CLI.md).
 
-## Trust model
+## Threat model
 
-The app is ad-hoc signed (no Developer ID, no notarization), so Gatekeeper and code-signing
-identity cannot authenticate an update. Instead:
+The app is ad-hoc signed (no Developer ID, no notarization), so neither Gatekeeper nor a code-signing
+identity can authenticate an update. Trust comes from an **Ed25519 release key** instead.
 
-- Every release has a **manifest** (JSON) signed with an **Ed25519** key (CryptoKit
-  `Curve25519.Signing`). The signature covers the exact manifest bytes.
-- The **public** key(s) are embedded in the app at build time (`Config/UpdatePublicKeys.txt` →
-  Info.plist `ThermoUpdatePublicKeys`; several lines = key rotation). The private key stays in the
-  build Mac's login Keychain and never enters the repository.
-- The manifest pins the archive's **SHA-256 and size** and the **SHA-256 of the two root helpers**.
-- The transport (HTTPS, file share, mirror) is therefore not trusted. A malicious feed can only
-  withhold updates or replay an older signed manifest, which the client refuses as a downgrade.
-- After download the client also checks the bundle: identifier `cz.sgdovin.Thermo`, Info.plist
-  version/build equal to the manifest, `codesign --verify --deep --strict`, helper hashes equal to the
-  manifest.
+| Actor | Can | Cannot |
+| --- | --- | --- |
+| Network / feed host (LAN, tailnet, a compromised mini_server or Caddy) | withhold updates; serve garbage (rejected; byte caps stop oversize responses); replay an older signed release (refused: builds must increase, and a feed that goes back below a build it already offered is `stale-feed`) | install anything not signed with a trusted key |
+| **Same-user attacker** (malware running as the logged-in user) | everything the user can do: change `/Applications/Thermo.app` (admin users can write there), the LaunchAgent, `defaults` (feed URL), the update state under `~/Library/Caches`, and run `thermo update`. User-level integrity of Thermo cannot be defended against this attacker, and the updater does not try. | get **root** through the update path. Root only ever runs the root-owned `thermo-update-root`, which accepts nothing but a helper pair from a manifest it verifies itself with **root-owned** keys (build ≥ the highest it installed), or the **root-owned** previous pair. No script or binary from the downloaded bundle, the backup copy or any other user-writable path is executed as root, including in the printed manual command. Even if that attacker may run `sudo -n thermo-update-root`, the worst outcomes are reinstalling a validly signed helper pair or going back one step to the kept previous pair, and breaking the collector (denial of service). |
+| Holder of the release private key | sign a release; installed Macs install it, **including its root helpers** (root on every Mac at its next update) | — hence the key lives in the Keychain, with an encrypted offline backup and a rotation procedure ([Signing key](#signing-key)) |
+| Root / the build Mac | anything | out of scope |
 
-## Manifest
+Notes:
 
-`<feed>/<channel>/manifest.json` and `<feed>/<channel>/manifest.sig` (base64 Ed25519 signature):
+- If the user has **unrestricted passwordless sudo**, a same-user attacker is already root; the root
+  installer then adds nothing. Recommended instead: no general `NOPASSWD`, and optionally a narrow rule
+  that allows only the root installer ([Root installer](#root-installer)).
+- The first installation (`Tools/install-local.sh`, run by the user in a terminal with sudo) is the
+  trust anchor. It installs the root installer, its keys and the collector from a locally built app.
+
+## Feed layout and envelope
+
+The feed is a static directory with immutable artefacts and a single small mutable entry point:
+
+```
+<feed>/stable.json                                  signed envelope of the current release (mutable, tiny)
+<feed>/releases/<build>/Thermo-<version>-<build>.zip   immutable
+<feed>/releases/<build>/stable.json                 immutable copy of that release's envelope
+```
+
+`stable.json` is one JSON **envelope** that carries the exact manifest bytes and their signatures, so
+manifest and signature can never be replaced separately or out of order:
 
 ```json
 {
-  "schema": 1,
-  "channel": "stable",
-  "version": "0.7.0",
-  "build": 99,
-  "minimumOS": "15.0",
-  "url": "Thermo-0.7.0-99.zip",
-  "sha256": "…64 hex…",
-  "size": 5242880,
-  "helpers": { "traceSha256": "…", "agentSha256": "…" },
-  "notes": "### Added\n- …",
-  "publishedAt": "2026-11-07T20:00:00Z"
+  "format": "cz.sgdovin.Thermo.update-envelope",
+  "version": 1,
+  "manifest": "<base64 of the exact manifest bytes>",
+  "signatures": [ { "key": "<public key, base64>", "signature": "<Ed25519 over the manifest bytes, base64>" } ]
 }
 ```
 
-`url` may be relative to the manifest (as produced by default) or absolute (`--base-url`). Unknown
-fields are ignored, so the schema can grow compatibly; incompatible changes bump `schema`. The client
-rejects: an invalid signature, unknown schema, a version that is not semver, a prerelease on `stable`,
-a manifest for another channel, an archive > 512 MB, and a higher build carrying a lower version.
+The client verifies the signatures over the decoded bytes. At least one must come from a key it
+trusts, and up to 4 signatures are allowed (two-key rotation). Only then does it parse the manifest:
 
-Channels: `stable` (final releases only) and `beta` (prereleases and final releases). A Mac follows
-one channel: `--channel`, else `defaults write cz.sgdovin.Thermo updateChannel beta`, else `stable`.
-
-## Feed URL and hosting
-
-The feed is a base URL; the client reads `<feed>/<channel>/manifest.json`. Resolution order:
-`--feed <url>` → `defaults write cz.sgdovin.Thermo updateFeedURL <url>` → Info.plist
-`ThermoUpdateFeedURL` (from `Config/UpdateFeedURL.txt` at build time; empty = updates off).
-Supported schemes: `https://` and `file://` (file is used for tests and for a mounted share).
-
-Recommended hosting (to be decided):
-
-1. **Static directory served by Caddy on mini_server** (recommended): e.g.
-   `https://mini-server.home.sgdovin.xyz/thermo/updates/{stable,beta}/…`. Stable URL per channel,
-   atomic replace by uploading the zip first and then `manifest.sig` + `manifest.json` (`rsync` or
-   `scp` from the build Mac). No API tokens, works for every Mac on the LAN/tailnet.
-2. **Forgejo Releases** on the existing origin: attach the three files to release `vX.Y.Z`. Forgejo
-   has no per-channel "latest asset" URL that also distinguishes prereleases, so the manifest would
-   still need a fixed location (e.g. a `updates` branch served raw, or the Caddy directory above) and
-   point to the release asset via an absolute `url` (`--base-url`). Private repositories also need a
-   token for asset downloads.
-
-## Publishing (build Mac)
-
-One-time key setup:
-
-```sh
-swift Tools/release-key.swift keygen --keychain      # prints the public key
-echo '<public key>' >> Config/UpdatePublicKeys.txt   # commit; every later build trusts it
+```json
+{
+  "schema": 2, "product": "cz.sgdovin.Thermo", "channel": "stable",
+  "version": "0.7.1", "build": 100, "minimumOS": "15.0",
+  "url": "releases/100/Thermo-0.7.1-100.zip", "sha256": "…", "size": 5242880,
+  "helpers": { "traceSha256": "…", "agentSha256": "…" },
+  "keys": [ "<every update key the packaged app embeds>" ],
+  "source": { "revision": "<git SHA>", "dirty": false },
+  "notes": "### Added\n- …", "publishedAt": "2026-11-08T12:00:00Z"
+}
 ```
 
-Each release (after bumping `Config/Version.txt`, adding the CHANGELOG entry and committing):
+The client rejects:
 
-```sh
-Tools/publish-release.sh --channel stable                 # → Build/Releases/stable/
-Tools/publish-release.sh --channel beta --out /tmp/feed --dry-run --key-file /tmp/test.key
+- a bad signature, an unknown schema or product, a channel other than `stable`, a version that is
+  not final semver, or a dirty source;
+- a `url` that is not a relative path inside the feed (no `..`) or an absolute `https://` URL;
+- an archive over 512 MB, or a higher build with a lower version.
+
+Unknown fields are ignored. Limits: envelope ≤ 128 KiB, manifest ≤ 64 KiB, notes ≤ 16 KiB.
+
+## Hosting (Caddy on mini_server)
+
+Server directory, e.g. `/srv/thermo-updates/`, owned by a non-root deploy user, served read-only:
+
+```caddyfile
+mini-server.home.sgdovin.xyz {
+	handle_path /thermo/updates/* {
+		@outside not remote_ip private_ranges 100.64.0.0/10
+		respond @outside 403
+		root * /srv/thermo-updates
+		@entry path /stable.json
+		header @entry Cache-Control "no-cache"
+		@releases path /releases/*
+		header @releases Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+}
 ```
 
-`publish-release.sh` builds with the committed build number (`THERMO_BUILD`), or packages `--app`;
-refuses a dirty tree, a missing `## [x.y.z]` CHANGELOG entry, a version/build not newer than every
-`v*` tag and than the manifest already in the output directory, a prerelease on stable, and (unless
-`--dry-run`) a key not listed in `Config/UpdatePublicKeys.txt`; zips with `ditto -c -k --keepParent`,
-writes and signs the manifest, verifies the signature, and creates the annotated tag `vX.Y.Z` locally
-(not with `--dry-run`). It never uploads or pushes.
+Feed URL for the Macs: `https://mini-server.home.sgdovin.xyz/thermo/updates` (into
+`Config/UpdateFeedURL.txt` before building, or per Mac: `defaults write cz.sgdovin.Thermo updateFeedURL <url>`).
+TLS is nice to have but not relied on; the signature is.
+
+Upload order, from the build Mac (publish-release.sh prints these lines):
+
+```sh
+rsync -av --ignore-existing Build/Feed/releases/ mini_server:/srv/thermo-updates/releases/  # immutable: never overwrite
+rsync -av --delay-updates  Build/Feed/stable.json mini_server:/srv/thermo-updates/stable.json  # last; rsync renames atomically
+thermo update check        # on any Mac: exit 10 = the new build is visible
+```
+
+Keep `Build/Feed` (or rsync it back first). publish-release.sh compares a new release against the
+`stable.json` and `releases/*` already in the output directory.
 
 ## Client flow
 
-`thermo update check`: fetch `manifest.json` + `.sig` → verify the signature with the embedded keys →
-validate → compare with the installed app (`/Applications/Thermo.app` Info.plist):
-`available` (exit 10), `up-to-date`, `downgrade-refused`, `requires-newer-macos` (exit 0), or
-`inconsistent-version`/`wrong-channel` (exit 12). The result is cached in
-`~/Library/Caches/cz.sgdovin.Thermo/Updates/last-check.json`.
+### Coordinator and lock
 
-`thermo update` / `thermo update apply`:
+`thermo update apply` (or the menu item):
 
-1. Lock (`Updates/update.lock`), check, confirm (`--yes` without a terminal).
-2. Download to `~/Library/Caches/cz.sgdovin.Thermo/Updates/<build>/`, verify size and SHA-256.
-3. `ditto -x -k` into `<build>/unpacked/`; the archive must contain only `Thermo.app`.
-4. Verify bundle id, version, build, `codesign --verify --deep --strict`, helper hashes.
-5. **Root step** only if the manifest's helper hashes differ from
-   `/Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-{trace,agent}`: the new bundle's
-   `install-collector.sh` runs exactly as in `install-local.sh` via `sudo -n`. If that is not possible
-   the client prints the one command to run in a terminal and exits **11**; it never prompts for a
-   password (the GUI shows the command in an alert). Rerun `thermo update` afterwards.
-6. **Hand-off**: the client copies the NEW bundle's `Contents/Resources/update-install.sh` and starts it
-   as its own launchd job `cz.sgdovin.Thermo.updater` in `gui/<uid>`, so it survives the bootout of
-   the LaunchAgent (which kills the app, including the GUI that started the update).
-7. The installer: verifies the staged app → `launchctl bootout gui/<uid>/cz.sgdovin.Thermo`, stops
-   other Thermo GUI processes (not the waiting CLI) → moves the current app to
-   `~/Library/Caches/ThermoBuildTests/Thermo-previous.app` (shared with `install-local.sh`) → moves
-   the staged copy into `/Applications/Thermo.app` → stops the old widget extension, `lsregister`,
-   bootstrap + kickstart the LaunchAgent → **health check**.
-8. Health check: Info.plist build = expected; code signature valid; the new binary's
-   `version --json` reports the build; `launchctl print` shows the agent `running` within `--timeout`
-   seconds (default 60) with its executable inside the new bundle; the same pid is still alive 5 s later.
-9. On failure: automatic **rollback** — the failed copy goes to `Updates/failed-<build>-<ts>.app`, the
-   previous copy is restored, its helpers are restored with `sudo -n` if they differ (otherwise the
-   command is logged and reported), the agent is restarted and checked (exit **13**).
-10. The result is written to `Updates/state.json` (`installed`, `rolled_back`, `rollback_failed`,
-    `failed`, `restored`); the CLI waits for it unless `--no-wait`.
+1. Probes `~/Library/Caches/cz.sgdovin.Thermo/Updates/update.lock`; if it is held, exit 5.
+2. Checks the feed and shows the release notes. Asks for confirmation (`--yes` without a terminal).
+3. Starts the **coordinator** (`Thermo update _run`), by default as its own launchd job
+   `cz.sgdovin.Thermo.updater.<run id>`, so it survives the bootout of the LaunchAgent it replaces.
+   `--no-detach` runs it in the CLI process instead.
 
-`thermo update rollback` swaps `/Applications/Thermo.app` with `Thermo-previous.app` using the same
-installer (so running it again rolls forward), restarts and checks the agent.
+The coordinator acquires the lock (non-blocking) and holds it from the check through the final
+health check or rollback. A competing invocation gets exit 5. Labels are unique, so nobody ever
+boots out another run's job. The CLI waits for `Updates/runs/<run id>.json` unless `--no-wait`.
+A finished coordinator unloads its own job. A crashed one is restarted by launchd
+(`KeepAlive.SuccessfulExit = false`) and then **only recovers**; it gives up after 4 attempts
+(`recovery_failed`, exit 16).
 
-Logs: `~/Library/Logs/Thermo/update.log` (client and installer); simulation uses `update-simulate.log`.
+Inside the coordinator:
+
+1. **Recovery** of an interrupted transaction (see below), before anything else. If it cannot be
+   completed, the update stops with exit 16.
+2. **Check**: fetch `stable.json` (≤ 128 KiB, 30 s), verify, evaluate. The offered build must be the
+   one the user confirmed.
+3. **Download** `releases/<build>/…zip` into `Updates/staged/<build>/`. The download is streamed;
+   an announced or actual size above the signed size cancels it, there is an overall deadline, and
+   partial files are deleted. Then size and SHA-256 are verified.
+4. **Unpack** with `ditto -x -k` (the archive must contain only `Thermo.app`) and verify the bundle:
+   identifier, version/build, `ThermoSourceRevision`, embedded update keys equal to the manifest's
+   `keys` (never empty), `codesign --verify --deep --strict`, helper hashes, and the presence of
+   `thermo-update-root`.
+5. **Root step decision** (helpers change?). If yes, preflight `sudo -n thermo-update-root preflight`
+   **before any change**. If the root installer is missing, the fix is `Tools/install-local.sh`.
+   If `sudo -n` is not allowed, the update exits **11** with the one command to run in a terminal
+   (it names only the root-owned installer and the staged files, which it verifies itself);
+   afterwards rerun `thermo update`.
+6. **Transaction** (below), then the result. A build that failed its health check is quarantined.
+
+### Transaction and journal
+
+App and helpers are **one recoverable transaction**. Every participant is on the same file system,
+which is checked before the first change:
+
+- `dest`: `/Applications/Thermo.app`;
+- `candidate`: the verified new bundle in `Updates/txn/<id>/Thermo.app`;
+- `previous`: `~/Library/Caches/ThermoBuildTests/Thermo-previous.app`;
+- `Updates/failed/`: failed builds kept for diagnosis (the last two).
+
+`Updates/state.json` is the journal. It is written atomically before or after each step: temporary
+file, fsync, rename, fsync of the directory.
+
+| Phase | Step |
+| --- | --- |
+| `prepared` | journal written (from/to builds, paths, helper pairs before/after) |
+| `agent_stopped` | `launchctl bootout gui/<uid>/cz.sgdovin.Thermo`; other Thermo GUI processes stopped (CLI processes are left alone) |
+| `helpers_applying` → `helpers_applied` | root installer: `install-helpers` (keeps the old pair root-owned) |
+| `swapping` → `swapped` | `renamex_np(candidate, dest, RENAME_SWAP)`: **atomic exchange**, so `dest` always holds a complete app. If the volume cannot swap, a journaled 3-rename fallback that recovery can repair is used. |
+| `started` | LaunchAgent bootstrapped and kickstarted, then the health check |
+| `committing` → `done` (`installed`) | the replaced app (now in `candidate`) becomes `Thermo-previous.app` (old previous copy is discarded) |
+| `undoing` … → `done` | on failure: swap back, `restore-helpers` to the old pair, move the failed copy aside, start the agent, health-check the old build |
+
+Results:
+
+| Result | Meaning | Exit |
+| --- | --- | --- |
+| `installed`, `restored` | done | 0 |
+| `rolled_back` | health check failed, old build restored and healthy | 13 |
+| `aborted` | a step failed or was interrupted before commit; old build restored | 1 |
+| `rollback_incomplete` | the app is back, but the old helpers or the old build could not be verified | 16 |
+
+`rollback_incomplete` stays **pending** with the exact manual command in the message.
+
+Recovery runs at the start of every `apply`/`rollback`, on `thermo update status`, and when the app
+starts with a pending journal and a free lock. It inspects the bundles (Info.plist builds) instead
+of trusting the last journaled phase:
+
+- an interrupted 3-rename exchange is repaired first;
+- a transaction that had reached `committing` is finished;
+- anything earlier is undone.
+
+Every step is idempotent: the swap-back happens only if `dest` holds the new build, and
+`restore-helpers` is a no-op when the pair is already active. Recovery can be retried after a crash
+at any point, including during recovery itself. The unit tests crash after every step (both
+exchange kinds, plus crashes during recovery) and inject failures at every step (disk full, failed
+renames, failed journal writes, failed helper restore). They check that an app is always at
+`dest` after recovery and that the installed build and the helpers match.
+
+### Health check
+
+Every subprocess has a hard deadline and runs in its own process group, which is killed (TERM, then
+KILL) on timeout; a timeout counts as a failure and leads to rollback. Checks:
+
+- Info.plist build;
+- `codesign --verify` (120 s);
+- `Thermo version --json` reports the build (≤ 30 s);
+- `launchctl print` shows the agent running from the new bundle within `--timeout` seconds
+  (default 60);
+- the same pid is still alive 5 s later.
+
+### Quarantine, stale feed, rollback
+
+- A build that failed its health check, or that was rolled back manually, is **quarantined**
+  (`Updates/policy.json`) and not offered again until a newer build is published.
+  `--allow-quarantined` retries it on purpose.
+- `highestSeenBuild` in the same file is the client-side security floor: a verified envelope offering
+  a lower build is refused as `stale-feed` (exit 12).
+- `thermo update rollback` swaps `/Applications/Thermo.app` with `Thermo-previous.app` as the same
+  kind of transaction (helpers via `restore-helpers`). It targets a specific build:
+  - the confirmed `from`/`to` builds are checked again under the lock;
+  - when the previous copy is **newer** than the installed build (i.e. after an earlier rollback),
+    it refuses unless `--to <build>` names it;
+  - `--to` equal to the installed build is a no-op.
+
+  A retried rollback can therefore never silently roll forward.
+
+Logs: `~/Library/Logs/Thermo/update.log` (simulation: `<prefix>/.thermo-updates/update.log`).
+
+## Root installer
+
+`/Library/PrivilegedHelperTools/cz.sgdovin.Thermo/` (root:wheel 0755) contains:
+
+| File | Mode | Installed by |
+| --- | --- | --- |
+| `thermo-trace`, `thermo-agent` | 0755 | install-collector.sh (the collector) |
+| `thermo-update-root` | 0755 | install-local.sh → install-update-root.sh |
+| `update-keys.txt` | 0644 | same; the app's embedded `ThermoUpdatePublicKeys` at install time |
+| `install-collector.sh` | 0755 | same; a root-owned copy |
+| `update/` | 0700 | thermo-update-root: `previous/` pair, `floor`, `lock`, staging |
+
+`thermo-update-root` refuses to run unless every path component is root-owned and not group/other
+writable. Its commands:
+
+- `install-helpers --envelope F --trace F --agent F --trace-sha H --agent-sha H --uid N`:
+  1. verifies the envelope with `update-keys.txt`;
+  2. requires the hashes to equal the signed manifest's;
+  3. refuses a build below `floor`;
+  4. copies both candidates into root-owned staging without following symlinks (regular files only,
+     ≤ 32 MiB) and checks their SHA-256;
+  5. snapshots the active pair, then runs the root-owned `install-collector.sh`, which replaces the
+     daemons and verifies that both run (and restores the old pair itself on failure);
+  6. only then keeps the snapshot as `update/previous` and raises `floor`.
+
+  If the pair is already active, it only checks the collector.
+- `restore-helpers --trace-sha H --agent-sha H --uid N`: a no-op if the pair is active (the
+  collector is still verified); otherwise it installs the root-owned `update/previous` pair if it
+  matches, or exits 5.
+- `preflight` and `status`.
+
+Exit codes: 0 ok, 2 usage, 3 refused, 4 collector install/verification failed, 5 pair not
+available, 6 busy.
+
+**Changing the root installer or its keys always takes a manual `Tools/install-local.sh` run** (with
+sudo) on each Mac. Updates never modify them.
+
+Optional narrow sudo rule (instead of general `NOPASSWD`), so detached updates can do the helper step
+without a terminal. Create it with `sudo visudo -f /etc/sudoers.d/thermo-update`:
+
+```
+sgdovin ALL=(root) NOPASSWD: /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root
+```
+
+Without it, an update that changes helpers exits 11 and prints the command to run in a terminal.
 
 ## GUI
 
-`UpdateMonitor` checks 2 minutes after launch and every 4 hours (only when a feed and a key are
-configured). The app menu shows **Zkontrolovat aktualizace…** (Check for Updates…) or, when a build is
-available, **Aktualizovat na 0.7.1 (build 100)…**. Choosing it shows the release notes, then runs the
-same stage → root step → hand-off path as the CLI; the installer then restarts Thermo.
+`UpdateMonitor` checks 2 minutes after launch and every 4 hours, but only when a feed and a key are
+configured. At launch it also starts a recovery coordinator if a transaction is pending and nobody
+holds the lock. The app menu shows **Zkontrolovat aktualizace…** (Check for Updates…) or, when a
+build is available, **Aktualizovat na 0.7.1 (build 100)…**. That item shows the release notes, then
+starts the same coordinator as the CLI.
+
+## Building a release
+
+`Tools/build-app.sh` (with `THERMO_BUILD=<committed build>` for a release) produces
+`Build/Thermo.app` and `Build/Thermo.app.receipt.json`:
+
+- **Reproducible helpers.**
+  - `ExpectedHelper.h` (the trace hash pinned into `thermo-agent`) is generated into
+    `Build/Derived/`, never into the tracked tree. Without it the agent refuses to run the collector.
+  - Helpers are built with `-ffile-prefix-map=<checkout>=/thermo` and `-Xlinker -S` (no debug map /
+    object paths), and `ZERO_AR_DATE=1`.
+  - Same commit plus the same toolchain (`Config/Toolchain.txt`) gives byte-identical helpers in
+    any checkout; this was verified with two clones at different paths.
+  - A release is built once, and those exact bytes go to all Macs.
+- **Provenance.** Info.plist gets `ThermoSourceRevision` (git SHA) and `ThermoSourceDirty`. The
+  receipt binds revision, dirty flag, version/build, the app's CDHash (which covers Info.plist,
+  executable and, through sealed resources, every nested binary), the helper and update-installer
+  hashes, the embedded keys and the toolchain. `Tools/build-receipt.py --check` re-verifies an app
+  against its receipt.
+
+## Publishing (build Mac)
+
+```sh
+# bump Config/Version.txt + Config/BuildNumber.txt, add the CHANGELOG entry, commit
+Tools/publish-release.sh                          # builds, signs with the Keychain key → Build/Feed
+Tools/publish-release.sh --app Build/Thermo.app   # package an existing build (receipt must match HEAD)
+```
+
+publish-release.sh refuses:
+
+- a dirty tree or a prerelease;
+- a version or build not strictly greater than every `v*` tag, the feed's `stable.json` and every
+  `releases/<build>` (artefacts are immutable);
+- a missing CHANGELOG entry;
+- a receipt that does not match HEAD, is dirty, used another toolchain or no longer matches the
+  app; an Info.plist revision other than HEAD;
+- an app that embeds **no** key, a key set different from `Config/UpdatePublicKeys.txt`, or none of
+  the signing keys;
+- (if a release exists) a release signed by no key that the previous release trusts;
+- without `--dry-run`, any signing key that is not in `Config/UpdatePublicKeys.txt`.
+
+It writes the release into a private staging directory, verifies the envelope with the new app's
+keys and with the previous release's keys, publishes `releases/<build>/`, and replaces `stable.json`
+last (atomic rename). It then creates the local tag `vX.Y.Z` (not with `--dry-run`). It never
+uploads or pushes.
+
+## Signing key
+
+**Setup (once, build Mac):**
+
+```sh
+swift Tools/release-key.swift keygen --keychain        # login Keychain, account ed25519; prints the public key
+echo '<public key>' >> Config/UpdatePublicKeys.txt     # commit; builds embed it
+```
+
+**Encrypted offline backup (right after keygen and after every rotation):**
+
+```sh
+swift Tools/release-key.swift export --keychain \
+  | /usr/bin/openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -out thermo-release-key-$(date +%Y%m%d).enc
+```
+
+`export` refuses to write to a terminal, so the key goes only through the pipe. Copy the `.enc`
+file to two offline media (e.g. a USB stick in a drawer and a second one off-site). Keep the
+passphrase separately in the password manager. Never commit or sync the file unencrypted.
+
+**Tested recovery (immediately after making the backup, then yearly).** This only decrypts and
+derives the public key, and writes nothing:
+
+```sh
+/usr/bin/openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in thermo-release-key-YYYYMMDD.enc \
+  | swift Tools/release-key.swift pubkey --stdin       # must print the key in Config/UpdatePublicKeys.txt
+```
+
+**Restore on a new or reinstalled build Mac:**
+
+```sh
+/usr/bin/openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in thermo-release-key-YYYYMMDD.enc \
+  | swift Tools/release-key.swift import               # prints the public key; compare with Config/UpdatePublicKeys.txt
+```
+
+**Rotation with two-key overlap (old K1 → new K2):**
+
+1. `swift Tools/release-key.swift keygen --keychain --account ed25519-next` → K2. Back it up and
+   test the backup as above.
+2. Add K2 to `Config/UpdatePublicKeys.txt` (now K1 + K2), commit, and publish release N signed by
+   **both** keys: `Tools/publish-release.sh --keychain --keychain:ed25519-next`. Macs that trust K1
+   accept it; release N embeds K1 + K2.
+3. Once every Mac runs ≥ N, run `Tools/install-local.sh` with build N on each Mac. That replaces the
+   root-owned `update-keys.txt`; until then, keep signing with both keys so the root installer
+   (which still trusts only K1) accepts helper changes.
+4. Remove K1 from `Config/UpdatePublicKeys.txt` and publish N+1 signed by K2 only
+   (`--keychain:ed25519-next`). publish-release.sh checks that K2 is trusted by release N.
+5. Make K2 the default account:
+   `swift Tools/release-key.swift export --account ed25519-next | swift Tools/release-key.swift import --account ed25519 --force`.
+   Then delete the `ed25519-next` item and, after a grace period, the K1 backups.
+
+**Compromise of K1:** do the rotation immediately, but do not dual-sign longer than needed. The
+fastest way to stop trusting K1 is a K2-only build installed with `Tools/install-local.sh` on all
+three Macs (this also replaces the root keys). Until then, whoever controls the feed and holds K1
+can push releases.
+
+**Loss without a backup:** installed Macs can no longer be updated from the feed. Generate a new key
+and install a build embedding it with `Tools/install-local.sh` on each Mac.
 
 ## Home Hub
 
 Since 0.7.0 the pull API's `ready` reply contains optional `appVersion` (semver) and `appBuild`.
-Home Hub can compare them with the feed manifest to show "update available" per Mac. Older Thermo
-builds omit the fields.
+Home Hub can compare them with the feed's `stable.json` to show "update available" per Mac. Older
+Thermo builds omit the fields.
 
 ## Testing without touching the installation
 
-`--simulate --prefix <dir>` installs into `<dir>/Thermo.app` and keeps state, staging and the
-previous copy under `<dir>/.thermo-updates` and `<dir>/.thermo-backup`. It skips launchd for the
-agent, LaunchServices, WidgetKit, process kills and every sudo step (the root-step decision is still
-reported). `--trust-key <base64|file>` adds a test public key; `--test-fail-health` injects a failed
-health check to exercise the automatic rollback.
+`--simulate --prefix <dir>` works only on a dedicated directory:
+
+- `<dir>` must contain the marker file `.thermo-simulation-root`;
+- it must not be or lie inside `/Applications`, `/System`, `/Library`, `/usr`, `~/Library`,
+  `~/Applications` (compared by inode, so symlinks and firmlinks are caught), nor be `/` or `~`;
+- `<dir>/Thermo.app` must not be a symlink to the installed app.
+
+The simulated layout:
+
+- the app is `<dir>/Thermo.app`;
+- state, journal, staging and log are in `<dir>/.thermo-updates`;
+- the previous copy is in `<dir>/.thermo-backup`;
+- `<dir>/root` stands in for the root directory: the coordinator runs `thermo-update-root
+  --sim-root <dir>/root` without sudo (refused as root).
+
+launchd, LaunchServices, WidgetKit and process kills are skipped. `--trust-key <base64|file>` adds a
+test key. Hidden hooks (simulation only): `--test-fail-health`, `--test-health-hang`,
+`--test-health-delay <s>`, `--test-no-sudo`, `--test-root-fail-install`, `--test-root-fail-restore`,
+`--test-no-atomic-swap`, `--test-inject crash-after:<step>|fail:<step>`.
 
 ```sh
-T=$(mktemp -d)
-swift Tools/release-key.swift keygen --out $T/test.key > $T/test.pub
-Tools/publish-release.sh --dry-run --app Build/Thermo.app --out $T/feed --key-file $T/test.key
-mkdir $T/prefix && ditto /Applications/Thermo.app $T/prefix/Thermo.app      # an older build
-thermo update check --feed file://$T/feed --trust-key $T/test.pub --simulate --prefix $T/prefix   # exit 10
-thermo update apply --yes --feed file://$T/feed --trust-key $T/test.pub --simulate --prefix $T/prefix
-thermo update rollback --yes --simulate --prefix $T/prefix
+swift test -c release                     # unit tests incl. the transaction fault-injection matrix
+THERMO_BUILD=$(cat Config/BuildNumber.txt) Tools/build-app.sh
+python3 -I Tools/test-update-sim.py       # publish → check → apply → rollback, crashes, busy, CLI, prefix safety
 ```
 
-## Open decisions
+Manual example:
 
-- Hosting: Caddy static directory (recommended) or Forgejo Releases.
-- Key storage: login Keychain of the build Mac (implemented) vs. a hardware-backed key / offline
-  backup of the private key (losing it means shipping a build with a new public key via a manual install).
-- Channel names: `stable` and `beta` implemented.
+```sh
+T=$(mktemp -d); swift Tools/release-key.swift keygen --out $T/test.key > $T/test.pub
+mkdir $T/p && touch $T/p/.thermo-simulation-root && ditto <older Thermo.app> $T/p/Thermo.app
+thermo update check --simulate --prefix $T/p --feed file://<feed dir> --trust-key $T/test.pub      # exit 10
+thermo update apply --yes --simulate --prefix $T/p --feed file://<feed dir> --trust-key $T/test.pub
+thermo update rollback --yes --simulate --prefix $T/p
+```
