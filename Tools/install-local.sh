@@ -46,7 +46,8 @@ chmod 600 "$AGENT"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Thermo.app
 if [[ "${THERMO_INSTALL_DEFER_START:-0}" != 1 ]];then
 launchctl enable "gui/$(id -u)/$LABEL"
-launchctl bootstrap "gui/$(id -u)" "$AGENT"
+# Bootstrap right after bootout can fail once with error 5; retry after a moment.
+launchctl bootstrap "gui/$(id -u)" "$AGENT" || { sleep 1; launchctl bootstrap "gui/$(id -u)" "$AGENT"; }
 # RunAtLoad may be deferred by launchd on a headless Mac; explicitly start the
 # job after an installation, then verify it instead of treating registration as launch.
 launchctl kickstart "gui/$(id -u)/$LABEL"

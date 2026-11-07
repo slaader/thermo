@@ -33,6 +33,42 @@ enum ThermoCLI {
    if let user=value("--add-account"){guard let secret=readLine(strippingNewline:true) else{throw ThermoCore.WireError.invalid};try PrivateFiles.setAccount(username:user.lowercased(),password:secret);print("Account "+user.lowercased()+" saved");return true}
    if let user=value("--remove-account"){print(try PrivateFiles.removeAccount(user.lowercased()) ? "Account removed":"No such account");return true}
    if args.contains("--list-accounts"){print(String(data:try JSONSerialization.data(withJSONObject:try PrivateFiles.loadAccounts().accounts.map(\.username).sorted()),encoding:.utf8)!);return true}
+   if args.contains("--disks"){print(String(data:try JSONEncoder().encode(DiskSampler.read()),encoding:.utf8)!);return true}
+   // Polls a paired host like Home Hub: "samples" after the last cursor every --interval s, then minutes and disks.
+   if let id=value("--pull-test"){
+    let c=PrivateFiles.load();guard let invite=c.peers.first(where:{$0.hostID==id}) else{throw ThermoCore.WireError.invalid}
+    let seconds=min(3600,max(5,Double(value("--seconds") ?? "45") ?? 45)),interval=min(60,max(0.5,Double(value("--interval") ?? "15") ?? 15))
+    let peer=RemotePeer(invite);var cursor:ReadingCursor?,last:Reading?,session=""
+    var polls=0,readings=0,gaps=0,breaks=0,busy=0,failed=0,maxBatch=0,ages:[Double]=[]
+    peer.start();peer.subscribe(selection:nil,active:false,core:nil)
+    func poll(){var r=Subscription();r.type="samples";r.after=cursor;r.max=600
+     peer.request(r){m in polls+=1
+      guard let m else{failed+=1;return};if m.type=="busy"{busy+=1;return};guard let s=m.samples else{failed+=1;return}
+      if s.gap && cursor != nil{gaps+=1}
+      for x in s.readings{if s.session==session,let previous=last?.seq,x.seq != previous+1{breaks+=1};last=x}
+      session=s.session;readings+=s.readings.count;maxBatch=max(maxBatch,s.readings.count)
+      if let newest=s.readings.last{cursor=ReadingCursor(session:s.session,seq:newest.seq);ages.append(s.observedAt-newest.t)}
+     }}
+    let began=Date()
+    let timer=DispatchSource.makeTimerSource(queue:.main);timer.schedule(deadline:.now()+2,repeating:interval);timer.setEventHandler{poll()};timer.resume()
+    DispatchQueue.main.asyncAfter(deadline:.now()+seconds+2.5){
+     timer.cancel()
+     var m=Subscription();m.type="minutes";m.afterMinute=Date().timeIntervalSince1970-900;m.max=30
+     peer.request(m){minutes in
+      var d=Subscription();d.type="disks"
+      peer.request(d){disks in
+       peer.stop()
+       let lastRow=minutes?.minutes?.rows.last
+       let info:[String:Any]=["seconds":Date().timeIntervalSince(began),"polls":polls,"readings":readings,"max_batch":maxBatch,"gaps":gaps,"sequence_breaks":breaks,"busy":busy,"failed":failed,
+        "max_newest_age_s":ages.max() ?? -1,"last_reading":last.flatMap{try? JSONSerialization.jsonObject(with:JSONEncoder().encode($0))} ?? NSNull(),
+        "minute_rows_last_15m":minutes?.minutes?.rows.count ?? -1,"last_minute_row":lastRow.flatMap{try? JSONSerialization.jsonObject(with:JSONEncoder().encode($0))} ?? NSNull(),
+        "disks":disks?.disks.map{d in d.disks.map{["name":$0.name,"mount":$0.mount,"total_gb":Double($0.total)/1e9,"free_gb":Double($0.free)/1e9,"used_gb":Double($0.used)/1e9]}} ?? []]
+       print(String(data:(try? JSONSerialization.data(withJSONObject:info,options:[.sortedKeys,.prettyPrinted])) ?? Data(),encoding:.utf8) ?? "");exit(failed==0 && gaps==0 && breaks==0 ? 0:4)
+      }
+     }
+    }
+    dispatchMain()
+   }
    // --login-test signs in without saving (own label, so it never replaces a real token).
    if let host=value("--login-host") ?? value("--login-test"),let user=value("--username"){
     let save=args.contains("--login-host"),task=AccountLogin(host:host),label=value("--label") ?? (save ? HostFormController.label():"login-test")

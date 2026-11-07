@@ -98,6 +98,9 @@ final class ShareHub {
  var onSelection:((ShareSelection)->Void)?
  var onDemand:((Bool)->Void)?
  var history:((Int,@escaping(CoreHistory)->Void)->Void)?
+ var samples:((ReadingCursor?,Int,@escaping(SamplesReply)->Void)->Void)?
+ var minutes:((Double?,Int,@escaping(MinutesReply)->Void)->Void)?
+ var disks:((@escaping(DisksReply)->Void)->Void)?
  var onStatus:((String)->Void)?
  init(config:ShareConfig){self.config=config}
   func start(){queue.async{[self] in
@@ -224,14 +227,14 @@ private final class ServerPeer {
  private var lastReceived=ContinuousTime.now
  private var messageWindow=ContinuousTime.now,messageCount=0
  private var liveness:DispatchSourceTimer?
- private var codec=FrameCodec(),sending=false,pending:Data?,controls:[Data]=[],closed=false,sendGeneration=0,lastSend=0.0,lastHistory=0.0
+ private var codec=FrameCodec(),sending=false,pending:Data?,controls:[Data]=[],closed=false,sendGeneration=0,lastSend=0.0,lastHistory=0.0,lastPull=0.0
  init(_ c:NWConnection,hub:ShareHub){connection=c;self.hub=hub}
  func start(){let t=DispatchSource.makeTimerSource(queue:hub.queue);t.schedule(deadline:.now()+30,repeating:30);t.setEventHandler{[weak self] in guard let self,ContinuousTime.now-lastReceived>90 else{return};close()};liveness=t;t.resume();connection.stateUpdateHandler={[weak self] s in if case .failed=s{self?.close()}else if case .cancelled=s{self?.close()}};connection.start(queue:hub.queue);receive();hub.queue.asyncAfter(deadline:.now()+2){[weak self] in guard let self,!authenticated,!loginPending else{return};close(failed:true)};hub.queue.asyncAfter(deadline:.now()+15){[weak self] in guard let self,!authenticated else{return};close(failed:true)}}
  var isClosed:Bool{closed}
  func loggedIn(tokenHash:String,token:String,hostID:String,name:String){loginPending=false;self.tokenHash=tokenHash;authenticated=true;reply(ServerMessage(type:"token",serverContinuous:ContinuousTime.now,nonce:subscription.nonce,token:token,hostID:hostID,name:name))}
  // Same reply for unknown user, wrong password and lockout; the address failure counter also applies.
  func deny(){loginPending=false;reply(ServerMessage(type:"denied"));hub.queue.asyncAfter(deadline:.now()+0.3){[weak self] in self?.close(failed:true)}}
- func due(now:Double)->Bool{if subscription.cadenceMS==250{return true};if now-lastSend>=Double(subscription.cadenceMS)/1000-1{lastSend=now;return true};return false}
+ func due(now:Double)->Bool{if subscription.cadenceMS==0{return false};if subscription.cadenceMS==250{return true};if now-lastSend>=Double(subscription.cadenceMS)/1000-1{lastSend=now;return true};return false}
  func receive(){guard !closed else{return};connection.receive(minimumIncompleteLength:1,maximumLength:65536){[weak self] data,_,done,error in
   guard let self,!closed else{return}
   do{if let data{for packet in try codec.append(data,maxLength:16384){guard !closed else{break};let request=try JSONDecoder().decode(Subscription.self,from:packet);try request.validate();try process(request)}}}catch{close(failed:!authenticated);return}
@@ -250,6 +253,15 @@ private final class ServerPeer {
   case "history":
    guard let core=r.core,ContinuousTime.now-lastHistory>=1 else{return};lastHistory=ContinuousTime.now
    hub.history?(core){[weak self] history in guard let self else{return};hub.queue.async{[weak self] in guard let self,(try? history.validate(coreCount:hub.lastSnapshot?.host.cores ?? 64)) != nil else{return};reply(ServerMessage(type:"history",history:history))}}
+  case "samples","minutes","disks":
+   // Pull API, at most five requests per second per connection.
+   let now=ContinuousTime.now;guard now-lastPull>=0.2 else{reply(ServerMessage(type:"busy",nonce:r.nonce));return};lastPull=now
+   let nonce=r.nonce,send:(ServerMessage)->Void={[weak self] m in guard let self else{return};hub.queue.async{[weak self] in self?.reply(m)}}
+   switch r.type{
+   case "samples":guard let read=hub.samples else{throw ThermoCore.WireError.invalid};read(r.after,min(r.max ?? 300,600)){send(ServerMessage(type:"samples",nonce:nonce,samples:$0))}
+   case "minutes":guard let read=hub.minutes else{throw ThermoCore.WireError.invalid};read(r.afterMinute,min(r.max ?? 720,720)){send(ServerMessage(type:"minutes",nonce:nonce,minutes:$0))}
+   default:guard let read=hub.disks else{throw ThermoCore.WireError.invalid};read{send(ServerMessage(type:"disks",nonce:nonce,disks:$0))}
+   }
   case "revoke":hub.revokeOwn(self)
   case "bye":close()
   default:throw ThermoCore.WireError.invalid
@@ -267,6 +279,7 @@ final class RemotePeer {
  let invite:PeerInvite,queue:DispatchQueue
  var onSnapshot:((SharedSnapshot,Double)->Void)?,onHistory:((CoreHistory)->Void)?,onState:((String)->Void)?
  private var revokeCompletion:((Bool)->Void)?
+ private var pendingRequests:[String:(ServerMessage?)->Void]=[:]
  private let deliveryLock=NSLock()
  private var pendingDelivery:(SharedSnapshot,ClockReference)?
  private var deliveryScheduled=false
@@ -277,8 +290,15 @@ final class RemotePeer {
  private var selection:OwnerIdentity?,cadence=30000,selectedCore:Int?,lastError=""
  init(_ invite:PeerInvite){self.invite=invite;queue=DispatchQueue(label:"cz.thermo.remote."+invite.hostID,qos:.utility,autoreleaseFrequency:.workItem)}
  func start(){queue.async{[self] in stopped=false;connect();let t=DispatchSource.makeTimerSource(queue:queue);t.schedule(deadline:.now()+1,repeating:1);t.setEventHandler{[weak self] in self?.tick()};timer=t;t.resume()}}
- func stop(){queue.async{[self] in stopped=true;timer?.cancel();timer=nil;generation+=1;connection?.cancel();connection=nil}}
+ func stop(){queue.async{[self] in failRequests();stopped=true;timer?.cancel();timer=nil;generation+=1;connection?.cancel();connection=nil}}
  func revoke(completion:@escaping(Bool)->Void){queue.async{[self] in guard ready else{DispatchQueue.main.async{completion(false)};return};revokeCompletion=completion;var r=Subscription();r.type="revoke";send(r);queue.asyncAfter(deadline:.now()+3){[weak self] in guard let self,let callback=revokeCompletion else{return};revokeCompletion=nil;DispatchQueue.main.async{callback(false)}}}}
+ // One request ("samples", "minutes", "disks"); done(nil) on timeout or disconnect. Called back on main.
+ func request(_ request:Subscription,timeout:Double=10,_ done:@escaping(ServerMessage?)->Void){queue.async{[self] in
+  guard ready else{DispatchQueue.main.async{done(nil)};return}
+  var r=request;let nonce=UUID().uuidString;r.nonce=nonce;pendingRequests[nonce]=done;send(r)
+  queue.asyncAfter(deadline:.now()+timeout){[weak self] in guard let self,let callback=pendingRequests.removeValue(forKey:nonce) else{return};DispatchQueue.main.async{callback(nil)}}
+ }}
+ private func failRequests(){let callbacks=pendingRequests.values;pendingRequests=[:];for callback in callbacks{DispatchQueue.main.async{callback(nil)}}}
  func subscribe(selection:OwnerIdentity?,active:Bool,core:Int?){queue.async{[self] in
   let nextCadence=active ? 250:30000
   guard self.selection != selection || cadence != nextCadence || selectedCore != core else{return}
@@ -305,7 +325,7 @@ final class RemotePeer {
   c.start(queue:queue);status("Připojování…")
   queue.asyncAfter(deadline:.now()+5){[weak self] in guard let self,generation==g,!ready else{return};disconnected(g)}
  }
- private func disconnected(_ g:Int){guard generation==g,!stopped else{return};generation+=1;connection?.cancel();connection=nil;ready=false;status(lastError.isEmpty ? "Offline · zobrazen poslední vzorek":"Offline · "+lastError);let delay=retry;retry=min(30,retry*2);queue.asyncAfter(deadline:.now()+delay){[weak self] in self?.connect()}}
+ private func disconnected(_ g:Int){guard generation==g,!stopped else{return};failRequests();generation+=1;connection?.cancel();connection=nil;ready=false;status(lastError.isEmpty ? "Offline · zobrazen poslední vzorek":"Offline · "+lastError);let delay=retry;retry=min(30,retry*2);queue.asyncAfter(deadline:.now()+delay){[weak self] in self?.connect()}}
  private func status(_ text:String){DispatchQueue.main.async{[weak self] in self?.onState?(text)}}
  private func send(_ request:Subscription){guard ready || request.type=="hello" else{return};guard let c=connection,let data=try? JSONEncoder().encode(request),let packet=try? FrameCodec.packet(data) else{return};let g=generation;c.send(content:packet,completion:.contentProcessed{[weak self] error in if error != nil{self?.disconnected(g)}})}
  private func receive(_ g:Int){connection?.receive(minimumIncompleteLength:1,maximumLength:65536){[weak self] data,_,done,error in
@@ -315,6 +335,9 @@ final class RemotePeer {
    case "ready","pong":guard let sent=pingSent,m.nonce==sent.0,let remote=m.serverContinuous,remote.isFinite,remote>=0 else{throw ThermoCore.WireError.invalid};let now=ContinuousTime.now,rtt=now-sent.1;if rtt<=bestRTT*1.5 || now-lastClockUpdate>=600{clock=ClockReference(sent:sent.1,received:now,remote:remote);bestRTT=now-lastClockUpdate>=600 ? rtt:min(bestRTT,rtt);lastClockUpdate=now};pingSent=nil;ready=true;retry=1;lastPing=now;status(cadence==250 ? "Živě · 4 Hz · průměr 5 s":"Snímek pro widget · průměr 5 s")
    case "snapshot":guard ready,let s=m.snapshot,let clock else{throw ThermoCore.WireError.invalid};try s.validate(expectedHost:invite.hostID);try guardSequence.accept(session:s.session,sequence:s.sequence);latest=s;lastArrival=ContinuousTime.now;deliver(s,clock:clock)
    case "revoked","revoke-failed":let callback=revokeCompletion;revokeCompletion=nil;let success=m.type=="revoked";if success{stopped=true;ready=false;timer?.cancel();timer=nil;connection?.cancel()};DispatchQueue.main.async{callback?(success)}
+   case "samples","minutes","disks","busy":
+    guard let nonce=m.nonce,let callback=pendingRequests.removeValue(forKey:nonce) else{continue}
+    try m.samples?.validate();try m.minutes?.validate();try m.disks?.validate();DispatchQueue.main.async{callback(m)}
    case "history":guard let h=m.history else{throw ThermoCore.WireError.invalid};guard let latest else{continue};try h.validate(coreCount:latest.host.cores);DispatchQueue.main.async{[weak self] in self?.onHistory?(h)}
    default:throw ThermoCore.WireError.invalid
    }

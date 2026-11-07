@@ -127,7 +127,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   AppIconRegistration.refresh()
   measurementActivity=ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Thermo měří využití CPU čtyřikrát za sekundu")
   selectedHost=config.hostID
-  share=ShareHub(config:config);share.onDemand={ [weak self] in self?.telemetry.setShareDemand($0) };share.onSelection={ [weak self] in self?.telemetry.setShareSelections($0) };share.history={ [weak self] core,done in self?.telemetry.coreHistory(core,completion:done) };share.onStatus={ [weak self] in self?.shareStatus=$0;self?.sharingStatusItem?.title=$0 };share.start()
+  share=ShareHub(config:config);share.onDemand={ [weak self] in self?.telemetry.setShareDemand($0) };share.onSelection={ [weak self] in self?.telemetry.setShareSelections($0) };share.history={ [weak self] core,done in self?.telemetry.coreHistory(core,completion:done) };share.samples={ [weak self] after,limit,done in self?.telemetry.readings(after:after,limit:limit,completion:done) };share.minutes={ [weak self] after,limit,done in self?.telemetry.minuteRows(after:after,limit:limit,completion:done) };share.disks={ [weak self] done in self?.telemetry.disks(completion:done) };share.onStatus={ [weak self] in self?.shareStatus=$0;self?.sharingStatusItem?.title=$0 };share.start()
   telemetry.setSharing(true)
   _ = widgetCache
   telemetry.onShared={ [weak self] value in self?.share.publish(value) }

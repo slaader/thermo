@@ -56,6 +56,7 @@ final class Telemetry {
     private var temperatureWindow=ScalarRolling()
     private var host=HostInfo()
     private var session=UUID().uuidString
+    private lazy var historyEngine=HistoryEngine(queue:queue)
     private var shareSelections:[OwnerIdentity]=[]
     private var shareEnabled=false
     private var shareFast=false
@@ -157,6 +158,10 @@ final class Telemetry {
     func setShareDemand(_ fast:Bool){queue.async{[self] in shareFast=fast;lastSharedContinuous=0}}
     func setSharing(_ enabled:Bool){queue.async{[self] in shareEnabled=enabled}}
     func setShareSelections(_ selection:ShareSelection){queue.async{[self] in shareSelections=selection.owners}}
+    // Pull API: 1 s readings since a cursor, minute rows from disk, disk space.
+    func readings(after:ReadingCursor?,limit:Int,completion:@escaping(SamplesReply)->Void){queue.async{[self] in completion(historyEngine.samples(after:after,session:session,limit:limit))}}
+    func minuteRows(after:Double?,limit:Int,completion:@escaping(MinutesReply)->Void){queue.async{[self] in historyEngine.store.rows(after:after,limit:limit){rows,more in completion(MinutesReply(observedAt:Date().timeIntervalSince1970,rows:rows,more:more))}}}
+    func disks(completion:@escaping(DisksReply)->Void){queue.async{[self] in completion(historyEngine.diskReply())}}
     func coreHistory(_ core:Int,completion:@escaping(CoreHistory)->Void){queue.async{[self] in
         guard (0..<Int(count)).contains(core) else{completion(CoreHistory(core:core,bins:[]));return}
         let values=bins.values.sorted{$0.id<$1.id}.suffix(30).map{b -> CoreHistoryBin in
@@ -433,6 +438,14 @@ final class Telemetry {
         snapshot.gpuRolling = gpuWindow.average(end:sensorMidpoint,seconds:windowSeconds) ?? .nan
         if now >= nextDiagnostics { nextDiagnostics = now+30_000_000_000; writeDiagnostics() }
         snapshot.power=powerAccumulator.snapshot(now:ContinuousTime.now)
+        do {
+            let h=snapshot.hardware,fresh=snapshot.hardwareAge<=2,cpu=snapshot.cpu
+            let memory=fresh && h.memory_total>0 && h.memory_used<=h.memory_total
+            let power=snapshot.power.flatMap{p in (p.ageSeconds ?? .infinity)<=3 ? p.values?.total:nil}
+            historyEngine.ingest(Sample(unix:Date().timeIntervalSince1970,cpu:valid && cpu>=0 ? SharedSnapshot.finite(cpu):nil,gpu:fresh ? SharedSnapshot.finite(h.gpu_percent):nil,
+                cpuTemp:fresh ? SharedSnapshot.finite(h.cpu_temp,min:-30,max:150):nil,gpuTemp:fresh ? SharedSnapshot.finite(h.gpu_temp,min:-30,max:150):nil,
+                memUsed:memory ? h.memory_used:nil,memTotal:memory ? h.memory_total:nil,power:power))
+        }
         updateTop30()
         if shareFast || snapshot.sequence % 4 == 0 {publishShared()}
         deliver(snapshot)

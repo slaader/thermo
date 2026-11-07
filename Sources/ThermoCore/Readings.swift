@@ -1,0 +1,195 @@
+import Foundation
+
+// Pull API data: 1-second readings (5-minute ring with a cursor), 1-minute rows on disk,
+// and disk space. Averages and maxima are computed from every 250 ms sample.
+
+// One 250 ms input sample. Missing values stay nil.
+public struct Sample:Sendable {
+ public var unix:Double
+ public var cpu:Double?,gpu:Double?,cpuTemp:Double?,gpuTemp:Double?
+ public var memUsed:UInt64?,memTotal:UInt64?
+ public var power:Double?
+ public init(unix:Double,cpu:Double?=nil,gpu:Double?=nil,cpuTemp:Double?=nil,gpuTemp:Double?=nil,memUsed:UInt64?=nil,memTotal:UInt64?=nil,power:Double?=nil){self.unix=unix;self.cpu=cpu;self.gpu=gpu;self.cpuTemp=cpuTemp;self.gpuTemp=gpuTemp;self.memUsed=memUsed;self.memTotal=memTotal;self.power=power}
+}
+public struct Reading:Codable,Sendable,Equatable {
+ public var seq:UInt64=0
+ public var t:Double          // Unix seconds at the start of this second
+ public var n:Int             // 250 ms samples in this second (normally 4)
+ public var cpu:Double?,cpuMax:Double?
+ public var gpu:Double?,gpuMax:Double?
+ public var cpuTemp:Double?,cpuTempMax:Double?
+ public var gpuTemp:Double?,gpuTempMax:Double?
+ public var memUsed:UInt64?,memTotal:UInt64?
+ public var power:Double?,powerMax:Double?   // Watts, CPU+GPU+ANE estimate
+ public init(t:Double,n:Int){self.t=t;self.n=n}
+ public func validate()throws{
+  func ok(_ x:Double?,_ r:ClosedRange<Double>)->Bool{x.map{$0.isFinite && r.contains($0)} ?? true}
+  guard t.isFinite,t>0,(1...8).contains(n),ok(cpu,0...100),ok(cpuMax,0...100),ok(gpu,0...100),ok(gpuMax,0...100),
+        ok(cpuTemp,(-30)...150),ok(cpuTempMax,(-30)...150),ok(gpuTemp,(-30)...150),ok(gpuTempMax,(-30)...150),ok(power,0...2000),ok(powerMax,0...2000),
+        memTotal.map({$0>0 && $0<=1<<50}) ?? true,memUsed.map({$0<=(memTotal ?? 0)}) ?? true else{throw WireError.invalid}
+ }
+}
+struct Stat:Sendable {
+ var sum=0.0,weight=0.0,max:Double?=nil
+ mutating func add(_ x:Double?,weight w:Double=1){guard let x,x.isFinite else{return};sum+=x*w;weight+=w;max=Swift.max(max ?? x,x)}
+ mutating func add(average x:Double?,max m:Double?,weight w:Double){guard let x,x.isFinite,w>0 else{return};sum+=x*w;weight+=w;if let m,m.isFinite{max=Swift.max(max ?? m,m)}}
+ var mean:Double?{weight>0 ? sum/weight:nil}
+}
+public struct SecondAggregator:Sendable {
+ private var second:Int64?
+ private var n=0,cpu=Stat(),gpu=Stat(),cpuTemp=Stat(),gpuTemp=Stat(),power=Stat()
+ private var memUsed:UInt64?,memTotal:UInt64?
+ public init(){}
+ // Returns the finished previous second when a sample starts a new one.
+ public mutating func add(_ s:Sample)->Reading?{
+  guard s.unix.isFinite,s.unix>0 else{return nil}
+  let id=Int64(s.unix.rounded(.down))
+  var done:Reading?
+  if let current=second,id != current{
+   if id>current{done=finish()}
+   reset() // A clock step backwards drops the open second instead of mixing times.
+  }
+  second=id;n+=1
+  cpu.add(s.cpu);gpu.add(s.gpu);cpuTemp.add(s.cpuTemp);gpuTemp.add(s.gpuTemp);power.add(s.power)
+  if let used=s.memUsed,let total=s.memTotal,total>0,used<=total{memUsed=used;memTotal=total}
+  return done
+ }
+ private mutating func reset(){n=0;cpu=Stat();gpu=Stat();cpuTemp=Stat();gpuTemp=Stat();power=Stat();memUsed=nil;memTotal=nil}
+ private func finish()->Reading?{
+  guard let second,n>0 else{return nil}
+  var r=Reading(t:Double(second),n:min(n,8))
+  r.cpu=cpu.mean;r.cpuMax=cpu.max;r.gpu=gpu.mean;r.gpuMax=gpu.max
+  r.cpuTemp=cpuTemp.mean;r.cpuTempMax=cpuTemp.max;r.gpuTemp=gpuTemp.mean;r.gpuTempMax=gpuTemp.max
+  r.power=power.mean;r.powerMax=power.max;r.memUsed=memUsed;r.memTotal=memTotal
+  return r
+ }
+}
+public struct ReadingCursor:Codable,Sendable,Equatable {
+ public var session:String
+ public var seq:UInt64
+ public init(session:String,seq:UInt64){self.session=session;self.seq=seq}
+}
+public struct ReadingRing:Sendable {
+ public let capacity:Int
+ public private(set) var items:[Reading]=[]
+ private var nextSeq:UInt64=1
+ public init(capacity:Int=300){self.capacity=max(1,capacity)}
+ @discardableResult public mutating func append(_ r:Reading)->Reading{
+  var stored=r;stored.seq=nextSeq;nextSeq+=1;items.append(stored)
+  if items.count>capacity{items.removeFirst(items.count-capacity)}
+  return stored
+ }
+ // gap = the client asked for readings this ring no longer has (or never had).
+ public func since(_ after:UInt64?,max limit:Int)->(readings:[Reading],gap:Bool){
+  let limit=max(1,limit)
+  guard let after else{return (Array(items.suffix(limit)),false)}
+  guard let oldest=items.first?.seq,let newest=items.last?.seq else{return ([],after>=nextSeq)}
+  if after>newest{return ([],true)}
+  let gap=after+1<oldest
+  return (Array(items.lazy.filter{$0.seq>after}.prefix(limit)),gap)
+ }
+}
+public struct DiskSpace:Codable,Sendable,Equatable {
+ public var name:String
+ public var mount:String
+ public var fs:String
+ public var total:UInt64
+ public var free:UInt64
+ public var used:UInt64
+ public init(name:String,mount:String,fs:String,total:UInt64,free:UInt64){self.name=name;self.mount=mount;self.fs=fs;self.total=total;self.free=min(free,total);self.used=total-min(free,total)}
+ public func validate()throws{guard name.utf8.count<=256,mount.utf8.count<=1024,fs.utf8.count<=32,total<=1<<60,free<=total,used==total-free else{throw WireError.invalid}}
+}
+public struct MountInfo:Sendable {
+ public var mount:String,device:String,fs:String,total:UInt64,free:UInt64,local:Bool
+ public var readOnly:Bool,browsable:Bool,image:Bool
+ public init(mount:String,device:String,fs:String,total:UInt64,free:UInt64,local:Bool,readOnly:Bool=false,browsable:Bool=true,image:Bool=false){self.mount=mount;self.device=device;self.fs=fs;self.total=total;self.free=free;self.local=local;self.readOnly=readOnly;self.browsable=browsable;self.image=image}
+}
+public enum DiskGrouping {
+ static let ignoredFS:Set<String>=["devfs","devicefs","autofs","nullfs","fdesc","lifs","synthfs","tmpfs","bindfs"]
+ static func hidden(_ mount:String)->Bool{mount.hasPrefix("/System/Volumes/") || mount.hasPrefix("/private/var/") || mount=="/dev"}
+ // APFS volumes share their container's space, so one row per container (for example disk3),
+ // shown under its most visible mount ("/" first). Containers with only system mounts are skipped.
+ public static func containerKey(_ m:MountInfo)->String{
+  if m.fs=="apfs",let r=m.device.range(of:"^/dev/disk[0-9]+",options:.regularExpression){return String(m.device[r])}
+  return m.device
+ }
+ public static func group(_ mounts:[MountInfo])->[(primary:MountInfo,mounts:[String])]{
+  var groups:[String:[MountInfo]]=[:],order:[String]=[]
+  // Real disks only: no network shares, virtual file systems, disk images, hidden or read-only mounts
+  // ("/" is the read-only sealed system volume, so it stays).
+  for m in mounts where m.local && !ignoredFS.contains(m.fs) && m.total>0 && !m.image && (m.mount=="/" || (m.browsable && !m.readOnly)){let k=containerKey(m);if groups[k]==nil{order.append(k)};groups[k,default:[]].append(m)}
+  return order.compactMap{k in
+   let all=groups[k]!,visible=all.filter{!hidden($0.mount)}
+   guard let primary=visible.first(where:{$0.mount=="/"}) ?? visible.min(by:{$0.mount.count<$1.mount.count}) else{return nil}
+   return (primary,visible.map(\.mount))
+  }
+ }
+}
+public struct MinuteRow:Codable,Sendable,Equatable {
+ public var t:Double          // Unix seconds at the start of the minute
+ public var seconds:Int       // seconds with data (coverage = seconds / 60)
+ public var cpu:Double?,cpuMax:Double?
+ public var gpu:Double?,gpuMax:Double?
+ public var cpuTemp:Double?,cpuTempMax:Double?
+ public var gpuTemp:Double?,gpuTempMax:Double?
+ public var memUsed:UInt64?,memUsedMax:UInt64?,memTotal:UInt64?
+ public var power:Double?,powerMax:Double?
+ public var disks:[DiskSpace]?
+ public init(t:Double,seconds:Int){self.t=t;self.seconds=seconds}
+ public func validate()throws{
+  func ok(_ x:Double?,_ r:ClosedRange<Double>)->Bool{x.map{$0.isFinite && r.contains($0)} ?? true}
+  guard t.isFinite,t>0,(1...61).contains(seconds),ok(cpu,0...100),ok(cpuMax,0...100),ok(gpu,0...100),ok(gpuMax,0...100),ok(cpuTemp,(-30)...150),ok(cpuTempMax,(-30)...150),
+        ok(gpuTemp,(-30)...150),ok(gpuTempMax,(-30)...150),ok(power,0...2000),ok(powerMax,0...2000),(disks?.count ?? 0)<=32 else{throw WireError.invalid}
+  try disks?.forEach{try $0.validate()}
+ }
+}
+public struct MinuteAggregator:Sendable {
+ private var minute:Int64?,seconds=0
+ private var cpu=Stat(),gpu=Stat(),cpuTemp=Stat(),gpuTemp=Stat(),power=Stat()
+ private var memSum=0.0,memCount=0.0,memMax:UInt64?,memTotal:UInt64?
+ public init(){}
+ public mutating func add(_ r:Reading)->MinuteRow?{
+  let id=Int64((r.t/60).rounded(.down))
+  var done:MinuteRow?
+  if let current=minute,id != current{if id>current{done=finish()};reset()}
+  minute=id;seconds+=1
+  let w=Double(r.n)
+  cpu.add(average:r.cpu,max:r.cpuMax,weight:w);gpu.add(average:r.gpu,max:r.gpuMax,weight:w);cpuTemp.add(average:r.cpuTemp,max:r.cpuTempMax,weight:w)
+  gpuTemp.add(average:r.gpuTemp,max:r.gpuTempMax,weight:w);power.add(average:r.power,max:r.powerMax,weight:w)
+  if let used=r.memUsed,let total=r.memTotal{memSum+=Double(used);memCount+=1;memMax=max(memMax ?? used,used);memTotal=total}
+  return done
+ }
+ private mutating func reset(){seconds=0;cpu=Stat();gpu=Stat();cpuTemp=Stat();gpuTemp=Stat();power=Stat();memSum=0;memCount=0;memMax=nil;memTotal=nil}
+ private func finish()->MinuteRow?{
+  guard let minute,seconds>0 else{return nil}
+  var row=MinuteRow(t:Double(minute)*60,seconds:min(seconds,61))
+  row.cpu=cpu.mean;row.cpuMax=cpu.max;row.gpu=gpu.mean;row.gpuMax=gpu.max;row.cpuTemp=cpuTemp.mean;row.cpuTempMax=cpuTemp.max
+  row.gpuTemp=gpuTemp.mean;row.gpuTempMax=gpuTemp.max;row.power=power.mean;row.powerMax=power.max
+  if memCount>0{row.memUsed=UInt64(memSum/memCount);row.memUsedMax=memMax;row.memTotal=memTotal}
+  return row
+ }
+}
+// Replies. observedAt is the server's Unix time when the reply was built.
+public struct SamplesReply:Codable,Sendable {
+ public var session:String
+ public var observedAt:Double
+ public var oldestSeq:UInt64?,newestSeq:UInt64?
+ public var gap:Bool
+ public var readings:[Reading]
+ public init(session:String,observedAt:Double,oldestSeq:UInt64?,newestSeq:UInt64?,gap:Bool,readings:[Reading]){self.session=session;self.observedAt=observedAt;self.oldestSeq=oldestSeq;self.newestSeq=newestSeq;self.gap=gap;self.readings=readings}
+ public func validate()throws{guard UUID(uuidString:session) != nil,observedAt.isFinite,readings.count<=600 else{throw WireError.invalid};try readings.forEach{try $0.validate()}}
+}
+public struct MinutesReply:Codable,Sendable {
+ public var observedAt:Double
+ public var rows:[MinuteRow]
+ public var more:Bool
+ public init(observedAt:Double,rows:[MinuteRow],more:Bool){self.observedAt=observedAt;self.rows=rows;self.more=more}
+ public func validate()throws{guard observedAt.isFinite,rows.count<=720 else{throw WireError.invalid};try rows.forEach{try $0.validate()}}
+}
+public struct DisksReply:Codable,Sendable {
+ public var observedAt:Double
+ public var measuredAt:Double?
+ public var disks:[DiskSpace]
+ public init(observedAt:Double,measuredAt:Double?,disks:[DiskSpace]){self.observedAt=observedAt;self.measuredAt=measuredAt;self.disks=disks}
+ public func validate()throws{guard observedAt.isFinite,disks.count<=32 else{throw WireError.invalid};try disks.forEach{try $0.validate()}}
+}

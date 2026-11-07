@@ -163,13 +163,19 @@ public struct Subscription:Codable,Sendable {
  public var username:String?
  public var password:String?
  public var label:String?
+ // "samples": readings after this cursor. "minutes": rows after this Unix time. Both: page size.
+ public var after:ReadingCursor?
+ public var afterMinute:Double?
+ public var max:Int?
  public init(){}
  public func validate()throws{
   guard major==1 else{throw WireError.version}
   let login=type=="login"
   guard login ? (token==nil && username != nil && password != nil && label != nil):(username==nil && password==nil && label==nil) else{throw WireError.invalid}
   guard username.map({$0.utf8.count<=32}) ?? true,password.map({$0.utf8.count<=256}) ?? true,label.map(AccountRules.validLabel) ?? true else{throw WireError.invalid}
-  guard ["hello","login","subscribe","history","ping","bye","revoke"].contains(type),[250,30000].contains(cadenceMS),windowSeconds==5,
+  guard after.map({UUID(uuidString:$0.session) != nil}) ?? true,afterMinute.map({$0.isFinite && $0>=0}) ?? true,max.map({(1...720).contains($0)}) ?? true else{throw WireError.invalid}
+  // cadenceMS 0 = pull-only: no pushed snapshots (Home Hub).
+  guard ["hello","login","subscribe","history","ping","bye","revoke","samples","minutes","disks"].contains(type),[0,250,30000].contains(cadenceMS),windowSeconds==5,
         token.map({$0.utf8.count<=128}) ?? true,nonce.map({$0.utf8.count<=64}) ?? true,
         core.map({(0..<64).contains($0)}) ?? true,
         selection.map({$0.kind=="application" && (0...Int(Int32.max)).contains($0.pid)}) ?? true else{throw WireError.invalid}
@@ -186,7 +192,10 @@ public struct ServerMessage:Codable,Sendable {
  public var token:String?
  public var hostID:String?
  public var name:String?
- public init(type:String,serverContinuous:Double?=nil,nonce:String?=nil,snapshot:SharedSnapshot?=nil,history:CoreHistory?=nil,token:String?=nil,hostID:String?=nil,name:String?=nil){self.type=type;self.serverContinuous=serverContinuous;self.nonce=nonce;self.snapshot=snapshot;self.history=history;self.token=token;self.hostID=hostID;self.name=name}
+ public var samples:SamplesReply?
+ public var minutes:MinutesReply?
+ public var disks:DisksReply?
+ public init(type:String,serverContinuous:Double?=nil,nonce:String?=nil,snapshot:SharedSnapshot?=nil,history:CoreHistory?=nil,token:String?=nil,hostID:String?=nil,name:String?=nil,samples:SamplesReply?=nil,minutes:MinutesReply?=nil,disks:DisksReply?=nil){self.type=type;self.serverContinuous=serverContinuous;self.nonce=nonce;self.snapshot=snapshot;self.history=history;self.token=token;self.hostID=hostID;self.name=name;self.samples=samples;self.minutes=minutes;self.disks=disks}
 }
 public struct PeerInvite:Codable,Sendable {
  public var major=1
