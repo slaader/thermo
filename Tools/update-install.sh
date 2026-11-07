@@ -154,7 +154,7 @@ if [[ $MODE == install ]];then
  if health "$EXPECTED_BUILD" 1;then
   # Keep the staged download only for the installed build.
   for d in "$UPDATES"/<->(/);do [[ ${d:t} == $EXPECTED_BUILD ]] || rm -rf -- "$d";done
-  rm -f -- "$UPDATES"/update-install-*.sh(.mmin+60)
+  rm -f -- "$UPDATES"/update-install-*.sh(N.mm+60)
   state installed "build $EXPECTED_BUILD ($EXPECTED_VERSION) installed and healthy"
   exit 0
  fi
