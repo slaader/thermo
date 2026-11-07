@@ -7,56 +7,16 @@ import Darwin
 // Anything that starts with "-" (or no arguments at all) is left to the legacy flag parser in
 // CLI.swift and then to the GUI, so `Thermo --background --no-widgets` keeps working unchanged.
 
-enum ExitCode {
- static let ok:Int32=0
- static let failure:Int32=1          // runtime failure: I/O, network, launchd
- static let usage:Int32=2            // invalid arguments or invalid data (legacy failures also use 2)
- static let actionRequired:Int32=3   // the user must confirm or do something first (e.g. --yes, fingerprint)
- static let checkFailed:Int32=4      // a test/diagnostic ran and reported a failed check
- static let busy:Int32=5             // locked: the app (or another update) is running
- static let updateAvailable:Int32=10 // `update check`: a newer build is available
- static let rootStepRequired:Int32=11// update needs the privileged helper step; `sudo -n` was not possible
- static let verificationFailed:Int32=12 // signature, hash, bundle or codesign verification failed
- static let rolledBack:Int32=13      // install failed its health check and was rolled back
- static let feedUnavailable:Int32=14 // the update feed could not be fetched
- static let notConfigured:Int32=15   // no feed URL or no trusted key configured
-}
-
-struct CLIArgs {
- static let valueOptions:Set<String>=["--feed","--channel","--prefix","--trust-key","--timeout","--username","--label","--accept-pin","--seconds","--interval","--select-pid","--dump-last","--client-id","--hostname","--limit","--last","--host"]
- var words:[String]=[]
- var options:[String:String]=[:]
- var flags:Set<String>=[]
- var json:Bool{flags.contains("--json")}
- func opt(_ name:String)->String?{options[name]}
- static func parse(_ list:[String])throws->CLIArgs{
-  var a=CLIArgs(),i=0,literal=false
-  while i<list.count{
-   let x=list[i];i+=1
-   if literal || !x.hasPrefix("-") || x=="-"{a.words.append(x);continue}
-   if x=="--"{literal=true;continue}
-   if x=="-h"{a.flags.insert("--help");continue}
-   if let eq=x.firstIndex(of:"="),x.hasPrefix("--"){let k=String(x[..<eq]);guard valueOptions.contains(k) else{throw CLIError.usage("option \(k) does not take a value")};a.options[k]=String(x[x.index(after:eq)...]);continue}
-   if valueOptions.contains(x){guard i<list.count else{throw CLIError.usage("option \(x) needs a value")};a.options[x]=list[i];i+=1;continue}
-   a.flags.insert(x)
-  }
-  return a
- }
-}
-
-enum CLIError:Error,CustomStringConvertible {
- case usage(String),failed(String,Int32)
- var description:String{switch self{case .usage(let s):return s;case .failed(let s,_):return s}}
- var code:Int32{switch self{case .usage:return ExitCode.usage;case .failed(_,let c):return c}}
-}
-
 struct CLICommand {
  let path:[String]
  let usage:String
  let summary:String
  var details:String=""
+ /// Extra accepted flags/options not shown in the usage line (test hooks, internal use).
  var flags:[String]=[]
+ var hidden=false
  let run:(CLIArgs)throws->Int32
+ var spec:CLISpec{CLISpec(usage:usage,path:path,extra:flags)}
 }
 
 enum Out {
@@ -111,8 +71,12 @@ enum ThermoCommands {
   }
   if args.flags.contains("--help"){return help(cmd.path)}
   var a=args;a.words=Array(args.words.dropFirst(cmd.path.count))
-  let known=Set(["--help","--json","--yes","--verbose"]+cmd.flags)
-  if let unknown=a.flags.subtracting(known).sorted().first{Out.err("unknown option \(unknown) for '\(cmd.path.joined(separator:" "))'");return ExitCode.usage}
+  // Strict: positional arity, flags and value options come from the usage line (plus hidden extras),
+  // so `thermo update chekc` is a usage error (exit 2) before anything touches the network or disk.
+  if let problem=cmd.spec.violation(a){
+   Out.err(problem+" for '"+cmd.path.joined(separator:" ")+"'\nUsage: "+cmd.usage)
+   return ExitCode.usage
+  }
   return guarded{try cmd.run(a)}
  }
  static func guarded(_ f:()throws->Int32)->Int32{
@@ -147,11 +111,13 @@ enum ThermoCommands {
   CLICommand(path:["sharing","revoke-legacy"],usage:"thermo sharing revoke-legacy",summary:"Drop pre-account pairing tokens; alias of --revoke-legacy-pairings",run:{_ in try legacy(["--revoke-legacy-pairings"])}),
   CLICommand(path:["widgets","reload"],usage:"thermo widgets reload",summary:"Ask WidgetKit to reload Thermo widgets; alias of --reload-widgets",run:{_ in try legacy(["--reload-widgets"])}),
   CLICommand(path:["debug","askpass-self-test"],usage:"thermo debug askpass-self-test",summary:"Askpass broker self-test; alias of --askpass-self-test",run:{_ in try legacy(["--askpass-self-test"])}),
-  CLICommand(path:["update"],usage:"thermo update [--yes] [apply options]",summary:"Same as 'thermo update apply'",flags:Updater.applyFlags,run:{try Updater.applyCommand($0)}),
-  CLICommand(path:["update","check"],usage:"thermo update check [--feed <url>] [--channel stable|beta] [--prefix <dir> --simulate] [--json]",summary:"Ask the update feed for a newer build; exit 0 up to date, 10 available",flags:Updater.commonFlags,run:{try Updater.checkCommand($0)}),
-  CLICommand(path:["update","apply"],usage:"thermo update apply [--yes] [--feed <url>] [--channel stable|beta] [--timeout <s>] [--no-wait] [--simulate --prefix <dir>] [--json]",summary:"Download, verify and install the newer build, then health-check it (auto-rollback)",flags:Updater.applyFlags,run:{try Updater.applyCommand($0)}),
-  CLICommand(path:["update","rollback"],usage:"thermo update rollback [--yes] [--no-wait] [--simulate --prefix <dir>]",summary:"Restore the previous installed copy",flags:Updater.applyFlags,run:{try Updater.rollbackCommand($0)}),
-  CLICommand(path:["update","status"],usage:"thermo update status [--json]",summary:"Last check and last install/rollback result",flags:["--simulate"],run:{try Updater.statusCommand($0)}),
+  CLICommand(path:["update"],usage:"thermo update [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--no-wait] [--no-detach] [--simulate --prefix <dir> --trust-key <key>] [--json]",summary:"Same as 'thermo update apply'",flags:Updater.testFlags,run:{try Updater.applyCommand($0)}),
+  CLICommand(path:["update","check"],usage:"thermo update check [--feed <url>] [--allow-quarantined] [--simulate --prefix <dir> --trust-key <key>] [--json]",summary:"Ask the update feed for a newer build; exit 0 up to date, 10 available",run:{try Updater.checkCommand($0)}),
+  CLICommand(path:["update","apply"],usage:"thermo update apply [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--no-wait] [--no-detach] [--simulate --prefix <dir> --trust-key <key>] [--json]",summary:"Download, verify and install the newer build, then health-check it (auto-rollback)",details:"A coordinator holds the update lock from the check to the final health check; it runs as its own launchd job (or in this process with --no-detach). --allow-quarantined retries a build that failed here before.",flags:Updater.testFlags,run:{try Updater.applyCommand($0)}),
+  CLICommand(path:["update","rollback"],usage:"thermo update rollback [--yes] [--to <build>] [--timeout <s>] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]",summary:"Restore the previous installed copy (a specific build with --to)",details:"Refuses to roll forward to a newer previous copy unless --to names it; rerunning a finished rollback with --to is a no-op.",flags:Updater.testFlags,run:{try Updater.rollbackCommand($0)}),
+  CLICommand(path:["update","status"],usage:"thermo update status [--simulate --prefix <dir>] [--json]",summary:"Last check, last transaction, quarantine; recovers an interrupted update",run:{try Updater.statusCommand($0)}),
+  CLICommand(path:["update","_run"],usage:"thermo update _run",summary:"Internal: the update coordinator",
+             flags:Updater.testFlags+["--simulate","--prefix","--trust-key","--feed","--timeout","--allow-quarantined","--run-id","--mode","--expect-build","--expect-current","--keep-pid","--to","--label"],hidden:true,run:{try Updater.runCommand($0)}),
  ]
 
  // MARK: - help
@@ -165,31 +131,31 @@ enum ThermoCommands {
 
   """
   var rows:[[String]]=[]
-  for c in commands{rows.append(["  "+c.path.joined(separator:" "),c.summary])}
+  for c in commands where !c.hidden{rows.append(["  "+c.path.joined(separator:" "),c.summary])}
   let w=rows.map{$0[0].count}.max() ?? 0
   s+=rows.map{$0[0].padding(toLength:w,withPad:" ",startingAt:0)+"  "+$0[1]}.joined(separator:"\n")
   s+="""
 
 
-  Global options: --json (machine output), --help, --yes (no confirmation prompt)
+  Global options: --json (machine output), --help. Commands that change things accept --yes.
   Exit codes: 0 ok, 1 failure, 2 usage/invalid data, 3 action required, 4 check failed, 5 busy,
               10 update available, 11 root step required, 12 verification failed, 13 rolled back,
-              14 feed unavailable, 15 updates not configured.
+              14 feed unavailable, 15 updates not configured, 16 rollback/recovery incomplete.
   Without a command the app starts (legacy flags such as --background still work).
   Run 'thermo help <command>' for details. Documentation: Docs/CLI.md.
   """
   return s
  }
- static func usageOf(group:String)->String{commands.filter{$0.path.first==group}.map{"  "+$0.usage}.joined(separator:"\n")}
+ static func usageOf(group:String)->String{commands.filter{$0.path.first==group && !$0.hidden}.map{"  "+$0.usage}.joined(separator:"\n")}
  static func help(_ path:[String])->Int32{
   if path.isEmpty{print(overview());return ExitCode.ok}
   if let c=commands.first(where:{$0.path==path}){
    print("Usage: "+c.usage+"\n\n"+c.summary+(c.details.isEmpty ? "":"\n\n"+c.details))
-   let subs=commands.filter{$0.path.count>path.count && $0.path.starts(with:path)}
+   let subs=commands.filter{$0.path.count>path.count && $0.path.starts(with:path) && !$0.hidden}
    if !subs.isEmpty{print("\nSubcommands:\n"+subs.map{"  "+$0.usage}.joined(separator:"\n"))}
    return ExitCode.ok
   }
-  let group=commands.filter{$0.path.starts(with:path)}
+  let group=commands.filter{$0.path.starts(with:path) && !$0.hidden}
   guard !group.isEmpty else{Out.err("no help for: "+path.joined(separator:" "));return ExitCode.usage}
   print("Usage:\n"+group.map{"  "+$0.usage+"\n      "+$0.summary}.joined(separator:"\n"))
   return ExitCode.ok
@@ -250,7 +216,7 @@ enum ThermoCommands {
   let agent=agentState(),helpers=helperState(app:"/Applications/Thermo.app")
   let raw=try? Data(contentsOf:PrivateFiles.root.appendingPathComponent("config.json")),config=raw.flatMap{try? JSONDecoder().decode(ShareConfig.self,from:$0)}
   let accounts=(try? PrivateFiles.loadAccounts())?.accounts.count ?? 0
-  let up=Updater.Settings(args:CLIArgs()),last=Updater.lastCheck(),result=Updater.lastResult(simulated:false)
+  let up=Updater.Settings(args:CLIArgs()),last=Updater.lastCheck(),result=Updater.lastResult()
   if a.json{
    var o:[String:Any]=[:]
    o["installed"]=installed.map{["version":$0.version,"build":$0.build,"path":"/Applications/Thermo.app"] as [String:Any]} ?? NSNull()
@@ -259,7 +225,7 @@ enum ThermoCommands {
    o["agent"]=agentInfo;o["helpers"]=helpers
    let sharing:[String:Any]=["enabled":config?.enabled ?? false,"host_id":config?.hostID ?? "","peers":config?.peers.count ?? 0,"accounts":accounts]
    o["sharing"]=sharing
-   let update:[String:Any]=["feed":up.feed?.absoluteString ?? NSNull(),"channel":up.channel.rawValue,"trusted_keys":up.keys.count,"last_check":last ?? NSNull(),"last_result":result ?? NSNull()]
+   let update:[String:Any]=["feed":up.envelopeURL?.absoluteString ?? NSNull(),"trusted_keys":up.keys.count,"last_check":last ?? NSNull(),"last_result":result ?? NSNull(),"pending_recovery":Updater.pendingJournal(up) != nil]
    o["update"]=update;o["launcher"]=launcherPath() ?? NSNull()
    Out.json(o)
    return ExitCode.ok
@@ -270,9 +236,9 @@ enum ThermoCommands {
   rows.append(["Agent",agent.running ? "running (pid \(agent.pid ?? 0))":agent.loaded ? "loaded, not running":"not loaded"])
   rows.append(["Helpers",helpers["state"] as? String ?? "?"])
   rows.append(["Sharing",config.map{($0.enabled ? "on":"off")+", \($0.peers.count) paired Mac(s), \(accounts) account(s)"} ?? "no configuration"])
-  rows.append(["Updates",up.feed.map{"\(up.channel.rawValue) · "+$0.absoluteString} ?? "not configured"])
+  rows.append(["Updates",up.envelopeURL?.absoluteString ?? "not configured"])
   if let last,let st=last["status"] as? String{let offered=(last["available"] as? String).map{" · offered "+$0} ?? "";rows.append(["Last check","\(st) · "+(last["checkedAt"] as? String ?? "")+offered])}
-  if let result{rows.append(["Last install","\(result["result"] as? String ?? "?") · \(result["message"] as? String ?? "")"])}
+  if let result{rows.append(["Last update","\(result["mode"] as? String ?? "?") \(result["result"] as? String ?? "running") · \(result["message"] as? String ?? "")"])}
   rows.append(["CLI",launcherPath() ?? "no thermo launcher on PATH (see Docs/CLI.md)"])
   Out.table(rows)
   return ExitCode.ok
@@ -397,7 +363,3 @@ enum ThermoCommands {
  }
 }
 
-extension CLIArgs {
- func word(_ i:Int,_ name:String)throws->String{guard i<words.count else{throw CLIError.usage("missing <\(name)>")};return words[i]}
- func need(_ option:String)throws->String{guard let v=options[option],!v.isEmpty else{throw CLIError.usage("missing \(option) <value>")};return v}
-}

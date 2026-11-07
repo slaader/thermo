@@ -1,8 +1,9 @@
 import Foundation
 import CryptoKit
 
-// Update model shared by the app CLI, the GUI and the unit tests. Nothing here performs I/O
-// except `UpdateHash.file`; fetching, staging and installing live in ThermoApp/Updater.swift.
+// Update model shared by the app CLI, the GUI, the root installer (thermo-update-root) and the
+// unit tests. Nothing here performs I/O except `UpdateHash.file`; the transaction engine is in
+// UpdateTransaction.swift, fetching and staging in ThermoApp/Updater.swift.
 // See Docs/UPDATES.md and Docs/VERSIONING.md.
 
 /// Semantic version MAJOR.MINOR.PATCH with an optional prerelease (e.g. 0.7.0-beta.2).
@@ -48,18 +49,29 @@ public struct SemVer:Comparable,CustomStringConvertible,Sendable,Hashable {
  }
 }
 
-public enum UpdateChannel:String,CaseIterable,Sendable {
- case stable,beta
- /// Prereleases are published only on beta; beta may also carry final releases.
- public func accepts(_ v:SemVer)->Bool{self == .beta || !v.isPrerelease}
+/// Thermo has a single update channel. The name is kept in the manifest so a manifest for another
+/// product or feed is rejected rather than misread.
+public enum UpdateFeed {
+ public static let channel="stable"
+ public static let product="cz.sgdovin.Thermo"
+ /// The only mutable file of a feed; everything under `releases/` is immutable (Docs/UPDATES.md).
+ public static let entryPoint="stable.json"
+ public static func releaseDirectory(build:Int)->String{"releases/\(build)"}
 }
 
 public struct UpdateManifest:Codable,Equatable,Sendable {
  public struct Helpers:Codable,Equatable,Sendable {
   public var traceSha256:String,agentSha256:String
   public init(traceSha256:String,agentSha256:String){self.traceSha256=traceSha256;self.agentSha256=agentSha256}
+  public var pair:HelperPair{HelperPair(trace:traceSha256,agent:agentSha256)}
+ }
+ /// Where the release was built from (Info.plist ThermoSourceRevision); published releases are never dirty.
+ public struct Source:Codable,Equatable,Sendable {
+  public var revision:String,dirty:Bool
+  public init(revision:String,dirty:Bool){self.revision=revision;self.dirty=dirty}
  }
  public var schema:Int
+ public var product:String
  public var channel:String
  public var version:String
  public var build:Int
@@ -68,16 +80,21 @@ public struct UpdateManifest:Codable,Equatable,Sendable {
  public var sha256:String
  public var size:Int64
  public var helpers:Helpers
+ /// Ed25519 public keys the packaged app trusts (its Info.plist ThermoUpdatePublicKeys).
+ public var keys:[String]
+ public var source:Source
  public var notes:String
  public var publishedAt:String
+ public static let schemaVersion=2
  public static let maxBytes=64*1024
  public static let maxArchive:Int64=512*1024*1024
- public init(schema:Int=1,channel:String,version:String,build:Int,minimumOS:String,url:String,sha256:String,size:Int64,helpers:Helpers,notes:String,publishedAt:String){
-  self.schema=schema;self.channel=channel;self.version=version;self.build=build;self.minimumOS=minimumOS;self.url=url;self.sha256=sha256;self.size=size;self.helpers=helpers;self.notes=notes;self.publishedAt=publishedAt
+ public init(version:String,build:Int,minimumOS:String,url:String,sha256:String,size:Int64,helpers:Helpers,keys:[String],source:Source,notes:String,publishedAt:String){
+  schema=Self.schemaVersion;product=UpdateFeed.product;channel=UpdateFeed.channel
+  self.version=version;self.build=build;self.minimumOS=minimumOS;self.url=url;self.sha256=sha256;self.size=size;self.helpers=helpers;self.keys=keys;self.source=source;self.notes=notes;self.publishedAt=publishedAt
  }
  public var semver:SemVer?{SemVer(version)}
- public var updateChannel:UpdateChannel?{UpdateChannel(rawValue:channel)}
  public static func isHex64(_ s:String)->Bool{s.utf8.count==64 && s.utf8.allSatisfy{(48...57).contains($0) || (97...102).contains($0)}}
+ public static func isRevision(_ s:String)->Bool{s.utf8.count==40 && s.utf8.allSatisfy{(48...57).contains($0) || (97...102).contains($0)}}
 
  public static func decode(_ data:Data)throws->UpdateManifest{
   guard data.count<=maxBytes else{throw UpdateError.invalidManifest("manifest too large")}
@@ -87,16 +104,26 @@ public struct UpdateManifest:Codable,Equatable,Sendable {
  }
  public func validate()throws{
   func bad(_ s:String)->UpdateError{.invalidManifest(s)}
-  guard schema==1 else{throw bad("unsupported schema \(schema)")}
-  guard let ch=updateChannel else{throw bad("unknown channel \(channel)")}
+  guard schema==Self.schemaVersion else{throw bad("unsupported schema \(schema)")}
+  guard product==UpdateFeed.product else{throw bad("manifest is for \(product)")}
+  guard channel==UpdateFeed.channel else{throw bad("unknown channel \(channel)")}
   guard let v=semver else{throw bad("version is not semver: \(version)")}
-  guard ch.accepts(v) else{throw bad("prerelease \(version) on stable channel")}
+  guard !v.isPrerelease else{throw bad("prerelease \(version): only final releases are published")}
   guard (1...10_000_000).contains(build) else{throw bad("invalid build")}
   guard Self.osVersion(minimumOS) != nil else{throw bad("invalid minimumOS")}
-  guard !url.isEmpty,url.utf8.count<=2048,!url.contains("\n") else{throw bad("invalid url")}
+  guard Self.validURL(url) else{throw bad("invalid url")}
   guard Self.isHex64(sha256),Self.isHex64(helpers.traceSha256),Self.isHex64(helpers.agentSha256) else{throw bad("invalid sha256")}
   guard size>0,size<=Self.maxArchive else{throw bad("invalid size")}
+  guard (1...8).contains(keys.count),UpdateSignature.publicKeys(keys).count==keys.count else{throw bad("invalid keys")}
+  guard Self.isRevision(source.revision),!source.dirty else{throw bad("release not built from a clean, committed tree")}
   guard notes.utf8.count<=16*1024 else{throw bad("notes too long")}
+ }
+ /// Relative path inside the feed (no "..", no query) or an absolute https URL.
+ static func validURL(_ s:String)->Bool{
+  guard !s.isEmpty,s.utf8.count<=2048,!s.contains(where:{$0.isWhitespace || $0=="?" || $0=="#" || $0=="\\"}) else{return false}
+  if s.hasPrefix("https://"){return URL(string:s) != nil}
+  if s.contains(":") || s.hasPrefix("/"){return false}
+  return !s.split(separator:"/",omittingEmptySubsequences:false).contains{$0==".." || $0=="." || $0.isEmpty}
  }
  public static func osVersion(_ s:String)->OperatingSystemVersion?{
   let p=s.split(separator:".",omittingEmptySubsequences:false).map{Int($0)}
@@ -106,9 +133,10 @@ public struct UpdateManifest:Codable,Equatable,Sendable {
 }
 
 public enum UpdateError:Error,Equatable,CustomStringConvertible,Sendable {
- case invalidManifest(String),badSignature,noTrustedKey,hashMismatch,sizeMismatch,bundleMismatch(String)
+ case invalidManifest(String),invalidEnvelope(String),badSignature,noTrustedKey,hashMismatch,sizeMismatch,bundleMismatch(String)
  public var description:String{switch self{
   case .invalidManifest(let s):return "invalid manifest: "+s
+  case .invalidEnvelope(let s):return "invalid signed envelope: "+s
   case .badSignature:return "manifest signature does not verify with any trusted key"
   case .noTrustedKey:return "no trusted update key is configured"
   case .hashMismatch:return "downloaded archive SHA-256 differs from the manifest"
@@ -117,25 +145,56 @@ public enum UpdateError:Error,Equatable,CustomStringConvertible,Sendable {
  }}
 }
 
-/// Ed25519 (RFC 8032) over the exact manifest bytes. The .sig file is the base64 signature.
+/// The feed's entry point is one JSON file carrying the exact manifest bytes (base64) and one or
+/// more Ed25519 signatures over those bytes, so manifest and signature can never be replaced
+/// separately. Several signatures allow a two-key overlap during key rotation.
+public struct UpdateEnvelope:Codable,Equatable,Sendable {
+ public struct Signature:Codable,Equatable,Sendable {
+  /// Base64 raw public key (informational; only keys the verifier already trusts count).
+  public var key:String
+  public var signature:String
+  public init(key:String,signature:String){self.key=key;self.signature=signature}
+ }
+ public static let formatName="cz.sgdovin.Thermo.update-envelope"
+ public static let maxBytes=128*1024
+ public var format:String
+ public var version:Int
+ public var manifest:String
+ public var signatures:[Signature]
+ public init(manifest:Data,signatures:[Signature]){format=Self.formatName;version=1;self.manifest=manifest.base64EncodedString();self.signatures=signatures}
+ public func encoded()->Data{let e=JSONEncoder();e.outputFormatting=[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes];return (try? e.encode(self)).map{$0+Data([10])} ?? Data()}
+}
+
+/// Ed25519 (RFC 8032) over the exact manifest bytes inside the envelope.
 public enum UpdateSignature {
  public static func publicKeys(_ base64:[String])->[Curve25519.Signing.PublicKey]{
   base64.compactMap{Data(base64Encoded:$0.trimmingCharacters(in:.whitespacesAndNewlines))}.compactMap{try? Curve25519.Signing.PublicKey(rawRepresentation:$0)}
  }
- public static func verify(manifest:Data,signature:Data,trustedKeys:[String])throws{
+ public static func keyString(_ k:Curve25519.Signing.PublicKey)->String{k.rawRepresentation.base64EncodedString()}
+ /// Parses the envelope and verifies at least one signature with a trusted key. Returns the exact
+ /// signed manifest bytes and the trusted keys that signed them; never decodes unsigned bytes.
+ public static func verify(envelope data:Data,trustedKeys:[String])throws->(manifest:Data,signers:[String]){
   let keys=publicKeys(trustedKeys)
   guard !keys.isEmpty else{throw UpdateError.noTrustedKey}
-  guard signature.count<=512,let text=String(data:signature,encoding:.utf8),
-        let raw=Data(base64Encoded:text.trimmingCharacters(in:.whitespacesAndNewlines)),raw.count==64 else{throw UpdateError.badSignature}
-  guard keys.contains(where:{$0.isValidSignature(raw,for:manifest)}) else{throw UpdateError.badSignature}
+  guard data.count<=UpdateEnvelope.maxBytes else{throw UpdateError.invalidEnvelope("too large")}
+  guard let env=try? JSONDecoder().decode(UpdateEnvelope.self,from:data) else{throw UpdateError.invalidEnvelope("not JSON")}
+  guard env.format==UpdateEnvelope.formatName,env.version==1 else{throw UpdateError.invalidEnvelope("unknown format")}
+  guard (1...4).contains(env.signatures.count) else{throw UpdateError.invalidEnvelope("expected 1–4 signatures")}
+  guard let manifest=Data(base64Encoded:env.manifest),manifest.count<=UpdateManifest.maxBytes else{throw UpdateError.invalidEnvelope("manifest is not base64 or too large")}
+  var signers:[String]=[]
+  for s in env.signatures{
+   guard let raw=Data(base64Encoded:s.signature),raw.count==64 else{throw UpdateError.badSignature}
+   for k in keys where k.isValidSignature(raw,for:manifest){let ks=keyString(k);if !signers.contains(ks){signers.append(ks)}}
+  }
+  guard !signers.isEmpty else{throw UpdateError.badSignature}
+  return (manifest,signers)
  }
- public static func sign(manifest:Data,privateKey:Curve25519.Signing.PrivateKey)throws->Data{
-  Data(try privateKey.signature(for:manifest).base64EncodedString().utf8)+Data([10])
+ /// Verify, then decode and validate.
+ public static func open(envelope:Data,trustedKeys:[String])throws->UpdateManifest{
+  try UpdateManifest.decode(verify(envelope:envelope,trustedKeys:trustedKeys).manifest)
  }
- /// Verify and decode in one step: never parse bytes whose signature has not been checked.
- public static func open(manifest:Data,signature:Data,trustedKeys:[String])throws->UpdateManifest{
-  try verify(manifest:manifest,signature:signature,trustedKeys:trustedKeys)
-  return try UpdateManifest.decode(manifest)
+ public static func seal(manifest:Data,keys:[Curve25519.Signing.PrivateKey])throws->Data{
+  UpdateEnvelope(manifest:manifest,signatures:try keys.map{UpdateEnvelope.Signature(key:keyString($0.publicKey),signature:try $0.signature(for:manifest).base64EncodedString())}).encoded()
  }
 }
 
@@ -162,9 +221,29 @@ public enum UpdateArchive {
  }
 }
 
-public struct InstalledVersion:Equatable,Sendable {
+public struct InstalledVersion:Codable,Equatable,Sendable {
  public var version:String,build:Int
  public init(version:String,build:Int){self.version=version;self.build=build}
+}
+
+/// Persistent client-side policy (Updates/policy.json): the highest build any verified manifest has
+/// offered (a feed that goes backwards is a replay or a withheld release) and builds that failed their
+/// health check or were rolled back, which are not offered again until a newer build exists.
+public struct UpdatePolicy:Codable,Equatable,Sendable {
+ public struct Quarantined:Codable,Equatable,Sendable {
+  public var build:Int,reason:String,at:String
+  public init(build:Int,reason:String,at:String){self.build=build;self.reason=reason;self.at=at}
+ }
+ public var highestSeenBuild=0
+ public var quarantine:[Quarantined]=[]
+ public init(){}
+ public func isQuarantined(_ build:Int)->Bool{quarantine.contains{$0.build==build}}
+ public mutating func see(_ build:Int){highestSeenBuild=max(highestSeenBuild,build)}
+ public mutating func quarantine(_ build:Int,reason:String,at:String){
+  quarantine.removeAll{$0.build==build};quarantine.append(.init(build:build,reason:reason,at:at))
+  quarantine=Array(quarantine.suffix(20))
+ }
+ public mutating func release(_ build:Int){quarantine.removeAll{$0.build==build}}
 }
 
 public enum UpdateDecision:Equatable,Sendable {
@@ -175,16 +254,25 @@ public enum UpdateDecision:Equatable,Sendable {
  case requiresNewerOS(String)
  /// A higher build must not carry a lower semver (build order and semver order must agree).
  case inconsistentVersion
- case wrongChannel
+ /// The feed offers an older build than one it already offered before (replay or rollback of the feed).
+ case staleFeed(Int)
+ /// The offered build failed its health check here or was rolled back (see UpdatePolicy).
+ case quarantined
 
- public static func evaluate(_ m:UpdateManifest,installed:InstalledVersion,channel:UpdateChannel,os:OperatingSystemVersion)->UpdateDecision{
-  guard m.updateChannel==channel,let offered=m.semver,channel.accepts(offered) else{return .wrongChannel}
+ public static func evaluate(_ m:UpdateManifest,installed:InstalledVersion,policy:UpdatePolicy=UpdatePolicy(),os:OperatingSystemVersion,allowQuarantined:Bool=false)->UpdateDecision{
+  guard let offered=m.semver else{return .inconsistentVersion}
+  if m.build<policy.highestSeenBuild{return .staleFeed(policy.highestSeenBuild)}
   if m.build<installed.build{return .downgradeRefused}
   if m.build==installed.build{return .upToDate}
   if let current=SemVer(installed.version),offered<current{return .inconsistentVersion}
+  if policy.isQuarantined(m.build) && !allowQuarantined{return .quarantined}
   if let min=UpdateManifest.osVersion(m.minimumOS),!ProcessInfo.compare(os,atLeast:min){return .requiresNewerOS(m.minimumOS)}
   return .available
  }
+ public var name:String{switch self{
+  case .upToDate:return "up-to-date";case .available:return "available";case .downgradeRefused:return "downgrade-refused"
+  case .requiresNewerOS:return "requires-newer-macos";case .inconsistentVersion:return "inconsistent-version"
+  case .staleFeed:return "stale-feed";case .quarantined:return "quarantined"}}
 }
 
 extension ProcessInfo {
@@ -193,13 +281,10 @@ extension ProcessInfo {
  }
 }
 
-/// Whether the root-owned collector helpers must be reinstalled (sudo) for this update.
-public enum HelperPlan:Equatable,Sendable {
- case unchanged
- case rootStepRequired(trace:Bool,agent:Bool)
- /// `installedTrace`/`installedAgent` are nil when the file is missing or unreadable.
- public static func decide(manifest:UpdateManifest.Helpers,installedTrace:String?,installedAgent:String?)->HelperPlan{
-  let t=installedTrace != manifest.traceSha256,a=installedAgent != manifest.agentSha256
-  return t || a ? .rootStepRequired(trace:t,agent:a):.unchanged
- }
+/// SHA-256 of the two root collector helpers (thermo-trace, thermo-agent).
+public struct HelperPair:Codable,Equatable,Hashable,Sendable,CustomStringConvertible {
+ public var trace:String,agent:String
+ public init(trace:String,agent:String){self.trace=trace;self.agent=agent}
+ public var isValid:Bool{UpdateManifest.isHex64(trace) && UpdateManifest.isHex64(agent)}
+ public var description:String{"trace \(trace.prefix(12))…, agent \(agent.prefix(12))…"}
 }
