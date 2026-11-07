@@ -557,8 +557,12 @@ enum Updater {
   let staged=try stage(s,c,say:say)
   o.envelopePath=staged.envelope.path
   // 2. Root step needed? Decide and preflight before any mutation.
-  let before=installedHelpers(s),after=c.manifest.helpers.pair
-  if before != after{
+  let installedNow=installedHelpers(s),after=c.manifest.helpers.pair
+  // Helpers already match the new build (the manual `sudo … install-helpers` fallback ran): the
+  // pair to restore on rollback is the one the installed app needs, which the root installer kept.
+  let before=installedNow==after ? (appHelpers(s.app) ?? installedNow):(installedNow ?? appHelpers(s.app))
+  if installedNow != after{
+   let before=installedNow
    let what=[before?.trace != after.trace ? "thermo-trace":nil,before?.agent != after.agent ? "thermo-agent":nil].compactMap{$0}.joined(separator:", ")
    let manualArgs=["install-helpers","--envelope",staged.envelope.path,"--trace",staged.app.path+"/Contents/Helpers/thermo-trace","--agent",staged.app.path+"/Contents/Helpers/thermo-agent","--trace-sha",after.trace,"--agent-sha",after.agent,"--uid",String(getuid())]
    let manual="sudo "+([rootInstaller]+manualArgs).map(shellQuote).joined(separator:" ")
@@ -579,7 +583,7 @@ enum Updater {
   guard Darwin.rename(staged.app.path,candidate.path)==0 else{throw CLIError.failed("cannot move the staged app into the transaction directory (\(String(cString:strerror(errno))))",ExitCode.failure)}
   let j=UpdateJournal(id:o.runID,mode:.install,from:c.installed,to:InstalledVersion(version:c.manifest.version,build:c.manifest.build),dest:s.app,candidate:candidate,workDir:work,
                       previous:s.previous,failedCopy:s.failedDir.appendingPathComponent("Thermo-\(c.manifest.build)-\(Int(Date().timeIntervalSince1970)).app"),
-                      helpersBefore:before ?? appHelpers(s.app),helpersAfter:before==after ? nil:after,simulate:s.simulate)
+                      helpersBefore:before,helpersAfter:before==after ? nil:after,simulate:s.simulate)
   say("Installing \(c.offered)\(s.simulate ? " into \(s.prefix.path)":""); Thermo restarts")
   let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,newBuild:c.manifest.build),journal:j)
   t.faults=o.faults;t.atomicSwap=o.atomicSwap

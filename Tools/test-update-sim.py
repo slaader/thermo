@@ -291,6 +291,20 @@ def _():
     check(build_of(p / 'Thermo.app') == 99 and state(p) is None, 'mutated')
 
 
+@case('manual root step (printed command), then apply; a failed health check still restores the old helpers')
+def _():
+    import shlex
+    p, sim = fresh()
+    r = thermo('update', 'apply', '--yes', '--no-detach', '--test-no-sudo', *sim)
+    line = next(l.strip() for l in r.stdout.splitlines() if l.strip().startswith('sudo /Library/'))
+    args = shlex.split(line)[2:]  # drop "sudo <root installer>"; run the simulated one instead
+    m = run([APP / 'Contents/Helpers/thermo-update-root', *args, '--sim-root', p / 'root'])
+    check(m.returncode == 0 and helpers(p) == NEW_HELPERS, f'manual step: {m.returncode} {m.stdout}{m.stderr}')
+    r = thermo('update', 'apply', '--yes', '--no-detach', '--test-fail-health', *sim)
+    check(r.returncode == 13, r.stdout + r.stderr)
+    check(consistent(p, 'manual') == 99 and helpers(p) == OLD_HELPERS, f'helpers after rollback: {helpers(p)}')
+
+
 @case('crash after every step, then recovery (status) leaves a consistent install')
 def _():
     for point in CRASH_POINTS:
