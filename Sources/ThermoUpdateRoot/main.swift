@@ -169,15 +169,20 @@ func installStaged(_ dir:String,_ pair:HelperPair,_ uid:uid_t,restoring:Bool=fal
  if !r.ok{FileHandle.standardError.write(Data(r.output.suffix(4000).utf8))}
  return r.ok && activePair()==pair && collectorRunning(uid)
 }
-/// Root-owned copy of the active pair, kept until the next helper change (for restore-helpers).
-func keepActiveAsPrevious(){
+/// Root-owned copy of the active pair (previous.new). It replaces the kept previous pair only after
+/// the new pair is installed and verified, so a failed install or restore never loses a pair.
+func snapshotActive(){
+ let next=state+"/previous.new";removeTree(next)
  guard activePair() != nil else{return}
- let next=state+"/previous.new";removeTree(next);makeDir(next)
+ makeDir(next)
  for name in ["thermo-trace","thermo-agent"]{writeRootFile(next+"/"+name,readCandidate(root+"/"+name,max:32<<20),mode:0o700)}
- removeTree(state+"/previous.old")
+}
+func commitSnapshot(){
  var st=stat()
+ guard lstat(state+"/previous.new",&st)==0 else{return}
+ removeTree(state+"/previous.old")
  if lstat(state+"/previous",&st)==0{guard rename(state+"/previous",state+"/previous.old")==0 else{fail(4,"rotate previous")}}
- guard rename(next,state+"/previous")==0 else{fail(4,"rotate previous")}
+ guard rename(state+"/previous.new",state+"/previous")==0 else{fail(4,"rotate previous")}
  removeTree(state+"/previous.old")
 }
 func previousPair()->HelperPair?{
@@ -216,9 +221,11 @@ case "install-helpers":
   writeRootFile(dir+"/"+name,bytes,mode:0o700)
   guard hashFile(dir+"/"+name)==sha else{fail(3,"\(name): staged copy differs")}
  }
- // 3. Keep the active pair, then install (install-collector.sh restores the old pair itself on failure).
- keepActiveAsPrevious()
- guard installStaged(dir,want,uid) else{fail(4,"collector installation or verification failed; the previous helpers stay active")}
+ // 3. Snapshot the active pair, install (install-collector.sh restores the old pair itself on
+ //    failure), and keep the snapshot as the previous pair only once the new pair runs.
+ snapshotActive()
+ guard installStaged(dir,want,uid) else{removeTree(state+"/previous.new");fail(4,"collector installation or verification failed; the previous helpers stay active")}
+ commitSnapshot()
  writeFloor(max(floor,m.build))
  say("installed helpers of build \(m.build)")
 case "restore-helpers":
@@ -232,8 +239,9 @@ case "restore-helpers":
  let dir=stage();defer{removeTree(dir)}
  for name in ["thermo-trace","thermo-agent"]{writeRootFile(dir+"/"+name,readCandidate(state+"/previous/"+name,max:32<<20),mode:0o700)}
  guard hashFile(dir+"/thermo-trace")==want.trace,hashFile(dir+"/thermo-agent")==want.agent else{fail(4,"previous copy changed while staging")}
- keepActiveAsPrevious() // so a later roll forward can restore the pair being replaced
- guard installStaged(dir,want,uid,restoring:true) else{fail(4,"collector installation or verification failed while restoring")}
+ snapshotActive() // becomes the previous pair, so a later roll forward can restore it
+ guard installStaged(dir,want,uid,restoring:true) else{removeTree(state+"/previous.new");fail(4,"collector installation or verification failed while restoring; the kept pair is unchanged, retry is possible")}
+ commitSnapshot()
  say("restored previous helpers")
 default:fail(2,"unknown command \(command)")
 }
