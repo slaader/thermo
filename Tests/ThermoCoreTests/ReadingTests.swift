@@ -84,4 +84,82 @@ final class ReadingTests:XCTestCase {
   try decoded.samples?.validate();XCTAssertEqual(decoded.samples?.readings.first,reading)
   var wrong=reading;wrong.cpu=120;XCTAssertThrowsError(try wrong.validate())
  }
+ func testMemoryPressureMapsKernelLevels(){
+  XCTAssertEqual(MemoryPressure.level(kernel:1),0);XCTAssertEqual(MemoryPressure.level(kernel:2),1);XCTAssertEqual(MemoryPressure.level(kernel:4),2)
+  XCTAssertNil(MemoryPressure.level(kernel:0));XCTAssertNil(MemoryPressure.level(kernel:3));XCTAssertNil(MemoryPressure.level(kernel:-1))
+ }
+ func testSecondAggregatesGPUMemoryPressureAndSwap(){
+  let gb:UInt64=1<<30
+  var a=SecondAggregator()
+  _=a.add(Sample(unix:300.00,memUsed:100*gb,memTotal:256*gb,gpuMem:150*gb,memPressure:0,swapUsed:1*gb))
+  _=a.add(Sample(unix:300.25,memUsed:100*gb,memTotal:256*gb,gpuMem:160*gb,memPressure:2,swapUsed:2*gb))
+  _=a.add(Sample(unix:300.50,memUsed:100*gb,memTotal:256*gb,gpuMem:155*gb,memPressure:1,swapUsed:3*gb))
+  _=a.add(Sample(unix:300.75,gpuMem:300*gb,memPressure:7))  // invalid level ignored; no memTotal here so 300 GiB passes the sample check...
+  let r=a.add(Sample(unix:301.0))!
+  // ...but exceeds the second's memTotal, so the reading drops GPU memory rather than becoming invalid.
+  XCTAssertNil(r.gpuMem);XCTAssertNil(r.gpuMemMax)
+  XCTAssertEqual(r.memPressure,2);XCTAssertEqual(r.swapUsed,3*gb)
+  XCTAssertNoThrow(try r.validate())
+  var b=SecondAggregator()
+  _=b.add(Sample(unix:400.00,memUsed:1,memTotal:256*gb,gpuMem:150*gb,memPressure:0))
+  _=b.add(Sample(unix:400.25,memUsed:1,memTotal:256*gb,gpuMem:160*gb,memPressure:0))
+  _=b.add(Sample(unix:400.50,memUsed:1,memTotal:256*gb,gpuMem:155*gb))
+  let q=b.add(Sample(unix:401.0))!
+  XCTAssertEqual(q.gpuMem,155*gb);XCTAssertEqual(q.gpuMemMax,160*gb)   // last value, max in the second
+  XCTAssertEqual(q.memPressure,0);XCTAssertNil(q.swapUsed)
+  XCTAssertNoThrow(try q.validate())
+ }
+ func testMinuteAggregatesGPUMemoryPressureAndSwap(){
+  let gb:UInt64=1<<30
+  var m=MinuteAggregator()
+  var a=Reading(t:600,n:4);a.memUsed=1;a.memTotal=256*gb;a.gpuMem=100*gb;a.gpuMemMax=120*gb;a.memPressure=0;a.swapUsed=5*gb
+  var b=Reading(t:601,n:4);b.memUsed=1;b.memTotal=256*gb;b.gpuMem=200*gb;b.gpuMemMax=210*gb;b.memPressure=1;b.swapUsed=2*gb
+  let c=Reading(t:602,n:4)   // older peer: none of the new fields
+  XCTAssertNil(m.add(a));XCTAssertNil(m.add(b));XCTAssertNil(m.add(c))
+  let row=m.add(Reading(t:660,n:4))!
+  XCTAssertEqual(row.gpuMem,150*gb);XCTAssertEqual(row.gpuMemMax,210*gb)
+  XCTAssertEqual(row.memPressureMax,1);XCTAssertEqual(row.swapUsed,5*gb)
+  XCTAssertNoThrow(try row.validate())
+  var none=MinuteAggregator();_=none.add(Reading(t:600,n:4))
+  let empty=none.add(Reading(t:660,n:4))!
+  XCTAssertNil(empty.gpuMem);XCTAssertNil(empty.memPressureMax);XCTAssertNil(empty.swapUsed)
+ }
+ func testGPUMemoryAndPressureValidation(){
+  let gb:UInt64=1<<30
+  var r=Reading(t:1_800_000_000,n:4);r.memUsed=1;r.memTotal=64*gb;r.gpuMem=32*gb;r.gpuMemMax=40*gb;r.memPressure=2;r.swapUsed=gb
+  XCTAssertNoThrow(try r.validate())
+  var over=r;over.gpuMemMax=65*gb;XCTAssertThrowsError(try over.validate())
+  var inverted=r;inverted.gpuMem=41*gb;XCTAssertThrowsError(try inverted.validate())
+  var level=r;level.memPressure=4;XCTAssertThrowsError(try level.validate())
+  var negative=r;negative.memPressure = -1;XCTAssertThrowsError(try negative.validate())
+  var swap=r;swap.swapUsed=(1<<50)+1;XCTAssertThrowsError(try swap.validate())
+  var noTotal=Reading(t:1_800_000_000,n:4);noTotal.gpuMem=32*gb;XCTAssertNoThrow(try noTotal.validate())
+  var row=MinuteRow(t:1_800_000_000,seconds:60);row.memTotal=64*gb;row.gpuMem=10*gb;row.gpuMemMax=20*gb;row.memPressureMax=1;row.swapUsed=gb
+  XCTAssertNoThrow(try row.validate())
+  var bigRow=row;bigRow.gpuMem=70*gb;bigRow.gpuMemMax=70*gb;XCTAssertThrowsError(try bigRow.validate())
+  var badRow=row;badRow.memPressureMax=3;XCTAssertThrowsError(try badRow.validate())
+ }
+ func testNewMemoryFieldsWireNamesAndOldPayloads()throws{
+  let gb:UInt64=1<<30
+  var reading=Reading(t:1_800_000_000,n:4);reading.seq=3;reading.memUsed=gb;reading.memTotal=64*gb;reading.gpuMem=8*gb;reading.gpuMemMax=9*gb;reading.memPressure=1;reading.swapUsed=gb
+  let json=try JSONSerialization.jsonObject(with:JSONEncoder().encode(reading)) as! [String:Any]
+  XCTAssertEqual(json["gpuMem"] as? UInt64,8*gb);XCTAssertEqual(json["gpuMemMax"] as? UInt64,9*gb)
+  XCTAssertEqual(json["memPressure"] as? Int,1);XCTAssertEqual(json["swapUsed"] as? UInt64,gb)
+  let message=ServerMessage(type:"samples",nonce:"n",samples:SamplesReply(session:UUID().uuidString,observedAt:1_800_000_001,oldestSeq:3,newestSeq:3,gap:false,readings:[reading]))
+  XCTAssertEqual(try JSONDecoder().decode(ServerMessage.self,from:JSONEncoder().encode(message)).samples?.readings.first,reading)
+  var row=MinuteRow(t:1_800_000_000,seconds:60);row.memTotal=64*gb;row.gpuMem=8*gb;row.gpuMemMax=9*gb;row.memPressureMax=2;row.swapUsed=gb
+  let rowJSON=try JSONSerialization.jsonObject(with:JSONEncoder().encode(row)) as! [String:Any]
+  XCTAssertEqual(rowJSON["memPressureMax"] as? Int,2);XCTAssertEqual(rowJSON["gpuMemMax"] as? UInt64,9*gb);XCTAssertEqual(rowJSON["swapUsed"] as? UInt64,gb)
+  XCTAssertEqual(try JSONDecoder().decode(MinuteRow.self,from:JSONEncoder().encode(row)),row)
+  // Absent values are omitted, not sent as null.
+  let bare=String(data:try JSONEncoder().encode(Reading(t:1_800_000_000,n:4)),encoding:.utf8)!
+  XCTAssertFalse(bare.contains("gpuMem"));XCTAssertFalse(bare.contains("memPressure"));XCTAssertFalse(bare.contains("swapUsed"))
+  // Payloads from builds before 97 (no new keys) still decode and validate.
+  let old=#"{"major":1,"type":"samples","nonce":"n","samples":{"session":"\#(UUID().uuidString)","observedAt":1800000001,"oldestSeq":1,"newestSeq":1,"gap":false,"readings":[{"seq":1,"t":1800000000,"n":4,"cpu":12.5,"memUsed":1,"memTotal":16}]}}"#
+  let decoded=try JSONDecoder().decode(ServerMessage.self,from:Data(old.utf8))
+  try decoded.samples?.validate();XCTAssertNil(decoded.samples?.readings.first?.gpuMem);XCTAssertNil(decoded.samples?.readings.first?.memPressure)
+  let oldRow=#"{"t":1800000000,"seconds":60,"cpu":5,"memUsed":1,"memUsedMax":2,"memTotal":16}"#
+  let decodedRow=try JSONDecoder().decode(MinuteRow.self,from:Data(oldRow.utf8))
+  try decodedRow.validate();XCTAssertNil(decodedRow.gpuMem);XCTAssertNil(decodedRow.memPressureMax);XCTAssertNil(decodedRow.swapUsed)
+ }
 }

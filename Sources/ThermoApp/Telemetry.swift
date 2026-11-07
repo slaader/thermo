@@ -444,7 +444,9 @@ final class Telemetry {
             let power=snapshot.power.flatMap{p in (p.ageSeconds ?? .infinity)<=3 ? p.values?.total:nil}
             historyEngine.ingest(Sample(unix:Date().timeIntervalSince1970,cpu:valid && cpu>=0 ? SharedSnapshot.finite(cpu):nil,gpu:fresh ? SharedSnapshot.finite(h.gpu_percent):nil,
                 cpuTemp:fresh && h.cpu_temp>0 ? SharedSnapshot.finite(h.cpu_temp,min:-30,max:150):nil,gpuTemp:fresh && h.gpu_temp>0 ? SharedSnapshot.finite(h.gpu_temp,min:-30,max:150):nil,
-                memUsed:memory ? h.memory_used:nil,memTotal:memory ? h.memory_total:nil,power:power))
+                memUsed:memory ? h.memory_used:nil,memTotal:memory ? h.memory_total:nil,power:power,
+                gpuMem:fresh && h.gpu_memory_used>0 && (h.memory_total==0 || h.gpu_memory_used<=h.memory_total) ? h.gpu_memory_used:nil,
+                memPressure:fresh ? MemoryPressure.level(kernel:h.memory_pressure):nil,swapUsed:fresh && h.swap_valid != 0 ? h.swap_used:nil))
         }
         updateTop30()
         if shareFast || snapshot.sequence % 4 == 0 {publishShared()}

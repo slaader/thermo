@@ -1,5 +1,6 @@
 import Foundation
 import ThermoCore
+import CThermo
 import Darwin
 import WidgetKit
 
@@ -33,6 +34,15 @@ enum ThermoCLI {
    if let user=value("--add-account"){guard let secret=readLine(strippingNewline:true) else{throw ThermoCore.WireError.invalid};try PrivateFiles.setAccount(username:user.lowercased(),password:secret);print("Account "+user.lowercased()+" saved");return true}
    if let user=value("--remove-account"){print(try PrivateFiles.removeAccount(user.lowercased()) ? "Account removed":"No such account");return true}
    if args.contains("--list-accounts"){print(String(data:try JSONSerialization.data(withJSONObject:try PrivateFiles.loadAccounts().accounts.map(\.username).sorted()),encoding:.utf8)!);return true}
+   // One sensor read, as the collector ingests it (GPU memory, memory pressure, swap; diagnostics only).
+   if args.contains("--sensors"){
+    guard let sensors=thermo_sensors_create() else{throw ThermoCore.WireError.invalid};defer{thermo_sensors_destroy(sensors)}
+    var h=thermo_hardware();thermo_sensors_read(sensors,&h)
+    let pressure=MemoryPressure.level(kernel:h.memory_pressure)
+    let info:[String:Any]=["gpuPercent":h.gpu_percent.isFinite ? h.gpu_percent:NSNull(),"gpuMem":h.gpu_memory_used>0 ? h.gpu_memory_used:NSNull(),"gpuMemAlloc":h.gpu_memory_alloc>0 ? h.gpu_memory_alloc:NSNull(),
+                           "memPressure":pressure.map{$0 as Any} ?? NSNull(),"memPressureKernel":h.memory_pressure,"swapUsed":h.swap_valid != 0 ? h.swap_used:NSNull(),"memUsed":h.memory_used,"memTotal":h.memory_total]
+    print(String(data:try JSONSerialization.data(withJSONObject:info,options:[.sortedKeys]),encoding:.utf8)!);return true
+   }
    if args.contains("--disks"){print(String(data:try JSONEncoder().encode(DiskSampler.read()),encoding:.utf8)!);return true}
    // Polls a paired host like Home Hub: "samples" after the last cursor every --interval s, then minutes and disks.
    if let id=value("--pull-test"){

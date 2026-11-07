@@ -22,6 +22,12 @@ typedef struct {
     double cpu_temp, gpu_temp, memory_temp, ssd_temp, fan0, fan1, gpu_percent;
     uint32_t cpu_sensors, gpu_sensors;
     uint64_t memory_used, memory_total, swap_used;
+    // GPU-held unified memory from IOAccelerator PerformanceStatistics, bytes; 0 = not available.
+    uint64_t gpu_memory_used, gpu_memory_alloc;
+    // Raw kern.memorystatus_vm_pressure_level (1 normal, 2 warning, 4 critical); 0 = not available.
+    int32_t memory_pressure;
+    // 1 when vm.swapusage was read (swap_used 0 is then a real value).
+    int32_t swap_valid;
     double smc_cpu_ms, gpu_cpu_ms, system_cpu_ms;
 } thermo_hardware;
 thermo_sensors *thermo_sensors_create(void);

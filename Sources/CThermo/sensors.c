@@ -78,6 +78,12 @@ void thermo_sensors_read(thermo_sensors *s,thermo_hardware *h) {
         if(stats && CFGetTypeID(stats)==CFDictionaryGetTypeID()){
             CFTypeRef value=CFDictionaryGetValue((CFDictionaryRef)stats,CFSTR("Device Utilization %"));double v;
             if(value && CFGetTypeID(value)==CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)value,kCFNumberDoubleType,&v) && isfinite(v) && v>=0 && v<=100)h->gpu_percent=v;
+            // Same dictionary: unified memory the GPU driver holds ("In use") and has reserved ("Alloc").
+            int64_t bytes;
+            value=CFDictionaryGetValue((CFDictionaryRef)stats,CFSTR("In use system memory"));
+            if(value && CFGetTypeID(value)==CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)value,kCFNumberSInt64Type,&bytes) && bytes>0)h->gpu_memory_used=(uint64_t)bytes;
+            value=CFDictionaryGetValue((CFDictionaryRef)stats,CFSTR("Alloc system memory"));
+            if(value && CFGetTypeID(value)==CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)value,kCFNumberSInt64Type,&bytes) && bytes>0)h->gpu_memory_alloc=(uint64_t)bytes;
         }if(stats)CFRelease(stats);
     }
     h->gpu_cpu_ms=(thermo_thread_cpu_ns()-phase)/1e6;phase=thermo_thread_cpu_ns();
@@ -89,6 +95,7 @@ void thermo_sensors_read(thermo_sensors *s,thermo_hardware *h) {
         if(pages>=vm.purgeable_count)pages-=vm.purgeable_count;
         h->memory_used=pages*page;
     }
-    struct xsw_usage swap;len=sizeof(swap);if(!sysctlbyname("vm.swapusage",&swap,&len,NULL,0))h->swap_used=swap.xsu_used;
+    struct xsw_usage swap;len=sizeof(swap);if(!sysctlbyname("vm.swapusage",&swap,&len,NULL,0)){h->swap_used=swap.xsu_used;h->swap_valid=1;}
+    int32_t pressure=0;len=sizeof(pressure);if(!sysctlbyname("kern.memorystatus_vm_pressure_level",&pressure,&len,NULL,0) && (pressure==1 || pressure==2 || pressure==4))h->memory_pressure=pressure;
     h->system_cpu_ms=(thermo_thread_cpu_ns()-phase)/1e6;
 }

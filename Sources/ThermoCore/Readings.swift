@@ -9,8 +9,19 @@ public struct Sample:Sendable {
  public var cpu:Double?,gpu:Double?,cpuTemp:Double?,gpuTemp:Double?
  public var memUsed:UInt64?,memTotal:UInt64?
  public var power:Double?
- public init(unix:Double,cpu:Double?=nil,gpu:Double?=nil,cpuTemp:Double?=nil,gpuTemp:Double?=nil,memUsed:UInt64?=nil,memTotal:UInt64?=nil,power:Double?=nil){self.unix=unix;self.cpu=cpu;self.gpu=gpu;self.cpuTemp=cpuTemp;self.gpuTemp=gpuTemp;self.memUsed=memUsed;self.memTotal=memTotal;self.power=power}
+ public var gpuMem:UInt64?        // bytes of unified memory the GPU holds ("In use system memory")
+ public var memPressure:Int?      // MemoryPressure level 0 normal, 1 warning, 2 critical
+ public var swapUsed:UInt64?      // bytes
+ public init(unix:Double,cpu:Double?=nil,gpu:Double?=nil,cpuTemp:Double?=nil,gpuTemp:Double?=nil,memUsed:UInt64?=nil,memTotal:UInt64?=nil,power:Double?=nil,gpuMem:UInt64?=nil,memPressure:Int?=nil,swapUsed:UInt64?=nil){self.unix=unix;self.cpu=cpu;self.gpu=gpu;self.cpuTemp=cpuTemp;self.gpuTemp=gpuTemp;self.memUsed=memUsed;self.memTotal=memTotal;self.power=power;self.gpuMem=gpuMem;self.memPressure=memPressure;self.swapUsed=swapUsed}
 }
+// Kernel memory pressure (kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical)
+// mapped to an ordered level 0 normal, 1 warning, 2 critical, so "max" means "worst".
+public enum MemoryPressure {
+ public static let levels:ClosedRange<Int>=0...2
+ public static func level(kernel raw:Int32)->Int?{switch raw{case 1:return 0;case 2:return 1;case 4:return 2;default:return nil}}
+}
+// Shared byte checks: GPU memory cannot exceed physical memory (when known); swap stays below 1 PiB.
+func validBytes(_ x:UInt64?,within total:UInt64?)->Bool{x.map{$0<=Swift.min(total ?? 1<<50,1<<50)} ?? true}
 public struct Reading:Codable,Sendable,Equatable {
  public var seq:UInt64=0
  public var t:Double          // Unix seconds at the start of this second
@@ -21,12 +32,18 @@ public struct Reading:Codable,Sendable,Equatable {
  public var gpuTemp:Double?,gpuTempMax:Double?
  public var memUsed:UInt64?,memTotal:UInt64?
  public var power:Double?,powerMax:Double?   // Watts, CPU+GPU+ANE estimate
+ // Optional since build 97; older peers omit them. Bytes, last value and maximum in the second.
+ public var gpuMem:UInt64?,gpuMemMax:UInt64?
+ public var memPressure:Int?   // worst MemoryPressure level (0...2) seen in the second
+ public var swapUsed:UInt64?   // bytes, last value
  public init(t:Double,n:Int){self.t=t;self.n=n}
  public func validate()throws{
   func ok(_ x:Double?,_ r:ClosedRange<Double>)->Bool{x.map{$0.isFinite && r.contains($0)} ?? true}
   guard t.isFinite,t>0,(1...8).contains(n),ok(cpu,0...100),ok(cpuMax,0...100),ok(gpu,0...100),ok(gpuMax,0...100),
         ok(cpuTemp,(-30)...150),ok(cpuTempMax,(-30)...150),ok(gpuTemp,(-30)...150),ok(gpuTempMax,(-30)...150),ok(power,0...2000),ok(powerMax,0...2000),
-        memTotal.map({$0>0 && $0<=1<<50}) ?? true,memUsed.map({$0<=(memTotal ?? 0)}) ?? true else{throw WireError.invalid}
+        memTotal.map({$0>0 && $0<=1<<50}) ?? true,memUsed.map({$0<=(memTotal ?? 0)}) ?? true,
+        validBytes(gpuMem,within:memTotal),validBytes(gpuMemMax,within:memTotal),gpuMem.map({$0<=(gpuMemMax ?? $0)}) ?? true,
+        memPressure.map(MemoryPressure.levels.contains) ?? true,validBytes(swapUsed,within:nil) else{throw WireError.invalid}
  }
 }
 struct Stat:Sendable {
@@ -39,6 +56,7 @@ public struct SecondAggregator:Sendable {
  private var second:Int64?
  private var n=0,cpu=Stat(),gpu=Stat(),cpuTemp=Stat(),gpuTemp=Stat(),power=Stat()
  private var memUsed:UInt64?,memTotal:UInt64?
+ private var gpuMem:UInt64?,gpuMemMax:UInt64?,memPressure:Int?,swapUsed:UInt64?
  public init(){}
  // Returns the finished previous second when a sample starts a new one.
  public mutating func add(_ s:Sample)->Reading?{
@@ -52,15 +70,21 @@ public struct SecondAggregator:Sendable {
   second=id;n+=1
   cpu.add(s.cpu);gpu.add(s.gpu);cpuTemp.add(s.cpuTemp);gpuTemp.add(s.gpuTemp);power.add(s.power)
   if let used=s.memUsed,let total=s.memTotal,total>0,used<=total{memUsed=used;memTotal=total}
+  if let g=s.gpuMem,validBytes(g,within:s.memTotal){gpuMem=g;gpuMemMax=max(gpuMemMax ?? g,g)}
+  if let p=s.memPressure,MemoryPressure.levels.contains(p){memPressure=max(memPressure ?? p,p)}
+  if let w=s.swapUsed,validBytes(w,within:nil){swapUsed=w}
   return done
  }
- private mutating func reset(){n=0;cpu=Stat();gpu=Stat();cpuTemp=Stat();gpuTemp=Stat();power=Stat();memUsed=nil;memTotal=nil}
+ private mutating func reset(){n=0;cpu=Stat();gpu=Stat();cpuTemp=Stat();gpuTemp=Stat();power=Stat();memUsed=nil;memTotal=nil;gpuMem=nil;gpuMemMax=nil;memPressure=nil;swapUsed=nil}
  private func finish()->Reading?{
   guard let second,n>0 else{return nil}
   var r=Reading(t:Double(second),n:min(n,8))
   r.cpu=cpu.mean;r.cpuMax=cpu.max;r.gpu=gpu.mean;r.gpuMax=gpu.max
   r.cpuTemp=cpuTemp.mean;r.cpuTempMax=cpuTemp.max;r.gpuTemp=gpuTemp.mean;r.gpuTempMax=gpuTemp.max
   r.power=power.mean;r.powerMax=power.max;r.memUsed=memUsed;r.memTotal=memTotal
+  // memTotal can be missing in a second where GPU memory was read; keep the reading valid.
+  if let total=memTotal,(gpuMemMax ?? 0)>total{r.gpuMem=nil;r.gpuMemMax=nil}else{r.gpuMem=gpuMem;r.gpuMemMax=gpuMemMax}
+  r.memPressure=memPressure;r.swapUsed=swapUsed
   return r
  }
 }
@@ -134,12 +158,18 @@ public struct MinuteRow:Codable,Sendable,Equatable {
  public var gpuTemp:Double?,gpuTempMax:Double?
  public var memUsed:UInt64?,memUsedMax:UInt64?,memTotal:UInt64?
  public var power:Double?,powerMax:Double?
+ // Optional since build 97. GPU memory: mean of per-second values and maximum, bytes.
+ public var gpuMem:UInt64?,gpuMemMax:UInt64?
+ public var memPressureMax:Int?   // worst MemoryPressure level (0...2) in the minute
+ public var swapUsed:UInt64?      // bytes, maximum in the minute
  public var disks:[DiskSpace]?
  public init(t:Double,seconds:Int){self.t=t;self.seconds=seconds}
  public func validate()throws{
   func ok(_ x:Double?,_ r:ClosedRange<Double>)->Bool{x.map{$0.isFinite && r.contains($0)} ?? true}
   guard t.isFinite,t>0,(1...61).contains(seconds),ok(cpu,0...100),ok(cpuMax,0...100),ok(gpu,0...100),ok(gpuMax,0...100),ok(cpuTemp,(-30)...150),ok(cpuTempMax,(-30)...150),
-        ok(gpuTemp,(-30)...150),ok(gpuTempMax,(-30)...150),ok(power,0...2000),ok(powerMax,0...2000),(disks?.count ?? 0)<=32 else{throw WireError.invalid}
+        ok(gpuTemp,(-30)...150),ok(gpuTempMax,(-30)...150),ok(power,0...2000),ok(powerMax,0...2000),(disks?.count ?? 0)<=32,
+        memTotal.map({$0>0 && $0<=1<<50}) ?? true,validBytes(gpuMem,within:memTotal),validBytes(gpuMemMax,within:memTotal),gpuMem.map({$0<=(gpuMemMax ?? $0)}) ?? true,
+        memPressureMax.map(MemoryPressure.levels.contains) ?? true,validBytes(swapUsed,within:nil) else{throw WireError.invalid}
   try disks?.forEach{try $0.validate()}
  }
 }
@@ -147,6 +177,7 @@ public struct MinuteAggregator:Sendable {
  private var minute:Int64?,seconds=0
  private var cpu=Stat(),gpu=Stat(),cpuTemp=Stat(),gpuTemp=Stat(),power=Stat()
  private var memSum=0.0,memCount=0.0,memMax:UInt64?,memTotal:UInt64?
+ private var gpuMemSum=0.0,gpuMemCount=0.0,gpuMemMax:UInt64?,memPressureMax:Int?,swapMax:UInt64?
  public init(){}
  public mutating func add(_ r:Reading)->MinuteRow?{
   let id=Int64((r.t/60).rounded(.down))
@@ -157,15 +188,21 @@ public struct MinuteAggregator:Sendable {
   cpu.add(average:r.cpu,max:r.cpuMax,weight:w);gpu.add(average:r.gpu,max:r.gpuMax,weight:w);cpuTemp.add(average:r.cpuTemp,max:r.cpuTempMax,weight:w)
   gpuTemp.add(average:r.gpuTemp,max:r.gpuTempMax,weight:w);power.add(average:r.power,max:r.powerMax,weight:w)
   if let used=r.memUsed,let total=r.memTotal{memSum+=Double(used);memCount+=1;memMax=max(memMax ?? used,used);memTotal=total}
+  if let g=r.gpuMem{gpuMemSum+=Double(g);gpuMemCount+=1;let m=max(r.gpuMemMax ?? g,g);gpuMemMax=max(gpuMemMax ?? m,m)}
+  if let p=r.memPressure{memPressureMax=max(memPressureMax ?? p,p)}
+  if let w=r.swapUsed{swapMax=max(swapMax ?? w,w)}
   return done
  }
- private mutating func reset(){seconds=0;cpu=Stat();gpu=Stat();cpuTemp=Stat();gpuTemp=Stat();power=Stat();memSum=0;memCount=0;memMax=nil;memTotal=nil}
+ private mutating func reset(){seconds=0;cpu=Stat();gpu=Stat();cpuTemp=Stat();gpuTemp=Stat();power=Stat();memSum=0;memCount=0;memMax=nil;memTotal=nil
+  gpuMemSum=0;gpuMemCount=0;gpuMemMax=nil;memPressureMax=nil;swapMax=nil}
  private func finish()->MinuteRow?{
   guard let minute,seconds>0 else{return nil}
   var row=MinuteRow(t:Double(minute)*60,seconds:min(seconds,61))
   row.cpu=cpu.mean;row.cpuMax=cpu.max;row.gpu=gpu.mean;row.gpuMax=gpu.max;row.cpuTemp=cpuTemp.mean;row.cpuTempMax=cpuTemp.max
   row.gpuTemp=gpuTemp.mean;row.gpuTempMax=gpuTemp.max;row.power=power.mean;row.powerMax=power.max
   if memCount>0{row.memUsed=UInt64(memSum/memCount);row.memUsedMax=memMax;row.memTotal=memTotal}
+  if gpuMemCount>0,let top=gpuMemMax,validBytes(top,within:row.memTotal){row.gpuMem=min(UInt64(gpuMemSum/gpuMemCount),top);row.gpuMemMax=top}
+  row.memPressureMax=memPressureMax;row.swapUsed=swapMax
   return row
  }
 }
