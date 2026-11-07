@@ -60,3 +60,26 @@ backups=("$HOME/Library/Caches/ThermoBuildTests"/Thermo-replaced-<->.app(Nom))
 if (( ${#backups} > 2 ));then
  for old in "${backups[@]:2}";do rm -rf -- "$old";done
 fi
+
+# Optional `thermo` command on PATH (Docs/CLI.md): a symlink to the launcher inside the bundle,
+# only into user-writable directories (no sudo). THERMO_INSTALL_CLI=1 installs, 0 skips; unset asks
+# on a terminal and skips otherwise. THERMO_CLI_DIR picks the directory.
+CLI_TARGET=/Applications/Thermo.app/Contents/Resources/thermo
+CLI_CHOICE=${THERMO_INSTALL_CLI:-ask}
+if [[ $CLI_CHOICE == ask && -t 0 && -t 1 ]];then
+ if read -q "?Install the 'thermo' command on PATH? [y/N] ";then CLI_CHOICE=1;else CLI_CHOICE=0;fi;print
+fi
+if [[ $CLI_CHOICE == 1 && -x $CLI_TARGET ]];then
+ CLI_DONE=0
+ for d in ${THERMO_CLI_DIR:-} /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin";do
+  [[ -n $d ]] || continue
+  [[ $d == "$HOME/.local/bin" ]] && mkdir -p "$d"
+  [[ -d $d && -w $d ]] || continue
+  if [[ -e $d/thermo && ! -L $d/thermo ]];then print -u2 "Not replacing $d/thermo (not a symlink)";continue;fi
+  ln -sfn "$CLI_TARGET" "$d/thermo";CLI_DONE=1
+  print "thermo -> $CLI_TARGET ($d)"
+  [[ ":$PATH:" == *":$d:"* ]] || print "Add $d to PATH to use it."
+  break
+ done
+ (( CLI_DONE )) || print -u2 "No user-writable PATH directory found; see Docs/CLI.md."
+fi

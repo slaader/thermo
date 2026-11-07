@@ -11,7 +11,7 @@ monotonically increasing build number for ordering builds.
 `Tools/generate-project.py` writes both into `Config/App-Info.plist` and `Config/Widget-Info.plist`;
 `Tools/build-app.sh` increments `Config/BuildNumber.txt` for every local build (or uses `THERMO_BUILD`).
 Nothing else hard-codes a version: `thermo version`, `thermo update check`, the update manifest, the
-app's menu and the pull API `ready` reply all read Info.plist (from 0.7.0).
+app's menu and the pull API `ready` reply all read Info.plist.
 
 ## Rules
 

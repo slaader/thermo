@@ -4,9 +4,12 @@ import CThermo
 import Darwin
 import WidgetKit
 
+// Legacy flag interface (kept verbatim; the LaunchAgent and test scripts depend on it).
+// The subcommand interface in Commands.swift translates several commands to these flags.
 enum ThermoCLI {
- static func run()->Bool{
-  let args=CommandLine.arguments
+ /// True while any CLI path (legacy flag or subcommand) runs: no GUI alerts.
+ static var active=false
+ static func run(_ args:[String]=CommandLine.arguments)->Bool{
   func value(_ flag:String)->String?{guard let i=args.firstIndex(of:flag),i+1<args.count else{return nil};return args[i+1]}
   var mutationLock:Int32 = -1
   let mutating=["--add-host","--login-host","--revoke-legacy-pairings","--export-invite","--import-invite","--enable-sharing"].contains{args.contains($0)}

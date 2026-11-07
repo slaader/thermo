@@ -1,0 +1,2 @@
+# Trusted Ed25519 release public keys, base64, one per line (Docs/UPDATES.md).
+# Create with: swift Tools/release-key.swift keygen --keychain

@@ -102,6 +102,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var accountsWindow:AccountsWindowController?
  var sharingToggle:NSMenuItem?
  var sharingStatusItem:NSMenuItem?
+ let updates=UpdateMonitor()
+ var updateItem:NSMenuItem?
  var instanceFD:Int32 = -1
  var measurementActivity:NSObjectProtocol?
  var main:PanelController?
@@ -139,6 +141,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   L.set(L.language)
   state.onChange={ [weak self] in guard let self else{return};self.processChanged();self.updateControls() }
   buildMenu();buildStatus()
+  updates.onChange={[weak self] in self?.refreshUpdateItem()};updates.start()
   telemetry.setWindow(seconds:state.seconds)
   telemetry.onSnapshot={ [weak self] value in self?.update(value) }
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.sleep()}
@@ -230,11 +233,14 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   appMenu.addItem(withTitle:L.text("Zapnout / vypnout rozpad tohoto Macu"),action:#selector(toggleTrace),keyEquivalent:"").target=self
   appMenu.addItem(withTitle:L.text("Obnovit pozice oken"),action:#selector(resetPositions),keyEquivalent:"").target=self
   appMenu.addItem(withTitle:L.language=="en" ? "Connection accounts…":"Účty pro připojení…",action:#selector(showAccounts),keyEquivalent:"").target=self
+  let update=appMenu.addItem(withTitle:updates.menuTitle,action:#selector(runUpdate),keyEquivalent:"");update.target=self;updateItem=update
   appMenu.addItem(.separator());appMenu.addItem(withTitle:L.text("Ukončit Thermo"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
   appItem.submenu=appMenu;root.addItem(appItem)
   let windows=NSMenuItem(),menu=NSMenu(title:L.text("Okno"));menu.addItem(withTitle:L.text("Zavřít"),action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w");windows.submenu=menu;root.addItem(windows);NSApp.mainMenu=root
  }
  @objc func openMain(){showMain()}
+ @objc func runUpdate(){updates.userAction()}
+ func refreshUpdateItem(){updateItem?.title=updates.menuTitle;updateItem?.isEnabled = !updates.busy}
  func buildStatus(){
   for (kind,width) in [(StatusIcon.Kind.temperature,CGFloat(66)),(.load,CGFloat(30)),(.cores,CGFloat(ProcessInfo.processInfo.processorCount*4+4))] {
    let item=NSStatusBar.system.statusItem(withLength:width)
@@ -302,6 +308,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply{ageTimer?.invalidate();if let measurementActivity{ProcessInfo.processInfo.endActivity(measurementActivity)};remotePeers.values.forEach{$0.stop()};share?.stop();telemetry.stop();if instanceFD>=0{close(instanceFD)};return .terminateNow}
 }
 umask(0o077)
+if let code=ThermoCommands.dispatch(CommandLine.arguments){exit(code)}
 if ThermoCLI.run(){exit(0)}
 let app=NSApplication.shared
 let delegate=AppDelegate();app.delegate=delegate;app.run()

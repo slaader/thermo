@@ -15,6 +15,10 @@ struct ShareConfig:Codable {
  var clients:[String:String]=[:] // SHA256(token) -> label; plaintext tokens are never retained here.
  var peers:[PeerInvite]=[]
 }
+// This app's semver and build (Info.plist), included in the "ready" reply since 0.7.0.
+enum AppVersion {
+ static let current:(version:String?,build:Int?)={let i=Bundle.main.infoDictionary ?? [:];return (i["CFBundleShortVersionString"] as? String,(i["CFBundleVersion"] as? String).flatMap(Int.init))}()
+}
 enum PrivateFiles {
  static let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Thermo/Sharing")
  static func prepare() throws {try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]);try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:root.path)}
@@ -26,7 +30,7 @@ enum PrivateFiles {
    guard UUID(uuidString:c.hostID) != nil,c.clients.count<=32,c.peers.count<=15,Set(c.peers.map(\.hostID)).count==c.peers.count,c.clients.allSatisfy({$0.key.count==64 && $0.key.allSatisfy{"abcdef0123456789".contains($0)} && $0.value.utf8.count<=256}) else{throw ThermoCore.WireError.invalid}
    for p in c.peers{try p.validate();guard p.hostID != c.hostID else{throw ThermoCore.WireError.invalid}}
    return c
-  }catch{fputs("Thermo: konfigurace není platná; původní soubor zůstává zachován.\n",stderr);let cli=["--network-test","--export-invite","--import-invite","--enable-sharing","--sharing-info","--login-host","--login-test","--revoke-legacy-pairings"].contains{CommandLine.arguments.contains($0)};if !cli{let alert=NSAlert();alert.messageText="Konfiguraci Thermo nelze načíst";alert.informativeText="Původní konfigurace zůstává zachována. Zkontrolujte soubor Library/Application Support/Thermo/Sharing/config.json.";alert.runModal()};exit(2)}
+  }catch{fputs("Thermo: konfigurace není platná; původní soubor zůstává zachován.\n",stderr);let cli=["--network-test","--export-invite","--import-invite","--enable-sharing","--sharing-info","--login-host","--login-test","--revoke-legacy-pairings"].contains{CommandLine.arguments.contains($0)} || ThermoCLI.active;if !cli{let alert=NSAlert();alert.messageText="Konfiguraci Thermo nelze načíst";alert.informativeText="Původní konfigurace zůstává zachována. Zkontrolujte soubor Library/Application Support/Thermo/Sharing/config.json.";alert.runModal()};exit(2)}
  }
  static var computerName:String{(SCDynamicStoreCopyComputerName(nil,nil) as String?) ?? "Mac"}
  static var localHostname:String{((SCDynamicStoreCopyLocalHostName(nil) as String?) ?? "localhost")+".local"}
@@ -250,7 +254,7 @@ private final class ServerPeer {
    // client to stop instead of letting its reconnects block every consumer from the same address.
    reply(ServerMessage(type:"denied",nonce:r.nonce));hub.queue.asyncAfter(deadline:.now()+0.3){[weak self] in self?.close()};return
   }
-  if !authenticated{guard !loginPending,r.type=="hello",let token=r.token,hub.authenticate(token) else{throw ThermoCore.WireError.invalid};tokenHash=PrivateFiles.hash(Data(base64Encoded:token)!);authenticated=true;subscription=r;subscription.token=nil;reply(ServerMessage(type:"ready",serverContinuous:ContinuousTime.now,nonce:r.nonce));hub.updateSelections();return}
+  if !authenticated{guard !loginPending,r.type=="hello",let token=r.token,hub.authenticate(token) else{throw ThermoCore.WireError.invalid};tokenHash=PrivateFiles.hash(Data(base64Encoded:token)!);authenticated=true;subscription=r;subscription.token=nil;var ready=ServerMessage(type:"ready",serverContinuous:ContinuousTime.now,nonce:r.nonce);ready.appVersion=AppVersion.current.version;ready.appBuild=AppVersion.current.build;reply(ready);hub.updateSelections();return}
   guard r.token==nil else{throw ThermoCore.WireError.invalid}
   switch r.type{
   case "subscribe":subscription=r;hub.updateSelections()

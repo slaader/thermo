@@ -1,0 +1,7 @@
+#!/bin/sh
+# `thermo` launcher (Docs/CLI.md). Lives in Thermo.app/Contents/Resources; symlink it onto PATH:
+#   ln -s /Applications/Thermo.app/Contents/Resources/thermo /opt/homebrew/bin/thermo
+# A script rather than a symlink to the binary, so the binary always runs from inside its bundle
+# (Bundle.main, Info.plist version and the embedded update keys depend on that).
+self=$(/bin/realpath "$0") || exit 1
+exec "${self%/Resources/thermo}/MacOS/Thermo" "$@"

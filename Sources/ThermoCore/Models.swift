@@ -195,6 +195,9 @@ public struct ServerMessage:Codable,Sendable {
  public var samples:SamplesReply?
  public var minutes:MinutesReply?
  public var disks:DisksReply?
+ // Optional since 0.7.0 (build 99), sent in "ready": the server's app version (semver) and build.
+ public var appVersion:String?
+ public var appBuild:Int?
  public init(type:String,serverContinuous:Double?=nil,nonce:String?=nil,snapshot:SharedSnapshot?=nil,history:CoreHistory?=nil,token:String?=nil,hostID:String?=nil,name:String?=nil,samples:SamplesReply?=nil,minutes:MinutesReply?=nil,disks:DisksReply?=nil){self.type=type;self.serverContinuous=serverContinuous;self.nonce=nonce;self.snapshot=snapshot;self.history=history;self.token=token;self.hostID=hostID;self.name=name;self.samples=samples;self.minutes=minutes;self.disks=disks}
 }
 public struct PeerInvite:Codable,Sendable {
