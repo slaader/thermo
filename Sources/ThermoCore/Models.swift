@@ -159,10 +159,17 @@ public struct Subscription:Codable,Sendable {
  public var windowSeconds=5
  public var core:Int?
  public var nonce:String?
+ // Only in "login": account credentials and a short consumer label, never retained by the server.
+ public var username:String?
+ public var password:String?
+ public var label:String?
  public init(){}
  public func validate()throws{
   guard major==1 else{throw WireError.version}
-  guard ["hello","subscribe","history","ping","bye","revoke"].contains(type),[250,30000].contains(cadenceMS),windowSeconds==5,
+  let login=type=="login"
+  guard login ? (token==nil && username != nil && password != nil && label != nil):(username==nil && password==nil && label==nil) else{throw WireError.invalid}
+  guard username.map({$0.utf8.count<=32}) ?? true,password.map({$0.utf8.count<=256}) ?? true,label.map(AccountRules.validLabel) ?? true else{throw WireError.invalid}
+  guard ["hello","login","subscribe","history","ping","bye","revoke"].contains(type),[250,30000].contains(cadenceMS),windowSeconds==5,
         token.map({$0.utf8.count<=128}) ?? true,nonce.map({$0.utf8.count<=64}) ?? true,
         core.map({(0..<64).contains($0)}) ?? true,
         selection.map({$0.kind=="application" && (0...Int(Int32.max)).contains($0.pid)}) ?? true else{throw WireError.invalid}
@@ -175,7 +182,11 @@ public struct ServerMessage:Codable,Sendable {
  public var nonce:String?
  public var snapshot:SharedSnapshot?
  public var history:CoreHistory?
- public init(type:String,serverContinuous:Double?=nil,nonce:String?=nil,snapshot:SharedSnapshot?=nil,history:CoreHistory?=nil){self.type=type;self.serverContinuous=serverContinuous;self.nonce=nonce;self.snapshot=snapshot;self.history=history}
+ // "token" reply to a successful login; the session is then authenticated.
+ public var token:String?
+ public var hostID:String?
+ public var name:String?
+ public init(type:String,serverContinuous:Double?=nil,nonce:String?=nil,snapshot:SharedSnapshot?=nil,history:CoreHistory?=nil,token:String?=nil,hostID:String?=nil,name:String?=nil){self.type=type;self.serverContinuous=serverContinuous;self.nonce=nonce;self.snapshot=snapshot;self.history=history;self.token=token;self.hostID=hostID;self.name=name}
 }
 public struct PeerInvite:Codable,Sendable {
  public var major=1

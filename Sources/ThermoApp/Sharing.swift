@@ -26,12 +26,30 @@ enum PrivateFiles {
    guard UUID(uuidString:c.hostID) != nil,c.clients.count<=32,c.peers.count<=15,Set(c.peers.map(\.hostID)).count==c.peers.count,c.clients.allSatisfy({$0.key.count==64 && $0.key.allSatisfy{"abcdef0123456789".contains($0)} && $0.value.utf8.count<=256}) else{throw ThermoCore.WireError.invalid}
    for p in c.peers{try p.validate();guard p.hostID != c.hostID else{throw ThermoCore.WireError.invalid}}
    return c
-  }catch{fputs("Thermo: konfigurace není platná; původní soubor zůstává zachován.\n",stderr);let cli=["--network-test","--export-invite","--import-invite","--enable-sharing","--sharing-info"].contains{CommandLine.arguments.contains($0)};if !cli{let alert=NSAlert();alert.messageText="Konfiguraci Thermo nelze načíst";alert.informativeText="Původní konfigurace zůstává zachována. Zkontrolujte soubor Library/Application Support/Thermo/Sharing/config.json.";alert.runModal()};exit(2)}
+  }catch{fputs("Thermo: konfigurace není platná; původní soubor zůstává zachován.\n",stderr);let cli=["--network-test","--export-invite","--import-invite","--enable-sharing","--sharing-info","--login-host","--login-test","--revoke-legacy-pairings"].contains{CommandLine.arguments.contains($0)};if !cli{let alert=NSAlert();alert.messageText="Konfiguraci Thermo nelze načíst";alert.informativeText="Původní konfigurace zůstává zachována. Zkontrolujte soubor Library/Application Support/Thermo/Sharing/config.json.";alert.runModal()};exit(2)}
  }
  static var computerName:String{(SCDynamicStoreCopyComputerName(nil,nil) as String?) ?? "Mac"}
  static var localHostname:String{((SCDynamicStoreCopyLocalHostName(nil) as String?) ?? "localhost")+".local"}
 
  static func save(_ c:ShareConfig)throws {try prepare();try write(JSONEncoder().encode(c),to:root.appendingPathComponent("config.json"))}
+ // accounts.json has its own lock, so the CLI can manage accounts while the app runs.
+ static var accountsURL:URL{root.appendingPathComponent("accounts.json")}
+ static func loadAccounts()throws->AccountFile{
+  guard FileManager.default.fileExists(atPath:accountsURL.path) else{return AccountFile()}
+  let file=try JSONDecoder().decode(AccountFile.self,from:WidgetFiles.boundedRead(accountsURL));try file.validate();return file
+ }
+ static func updateAccounts(_ change:(inout AccountFile)throws->Void)throws{
+  try prepare();let fd=open(root.appendingPathComponent("accounts.lock").path,O_CREAT|O_RDWR|O_NOFOLLOW,0o600);guard fd>=0 else{throw ThermoCore.WireError.invalid};defer{close(fd)}
+  guard flock(fd,LOCK_EX)==0 else{throw ThermoCore.WireError.invalid}
+  var file=try loadAccounts();try change(&file);try file.validate();try write(JSONEncoder().encode(file),to:accountsURL)
+ }
+ // Only touches accounts.json; a running app drops affected tokens within 15 s.
+ static func setAccount(username:String,password:String)throws{
+  guard AccountRules.validUsername(username),AccountRules.validPassword(password) else{throw ThermoCore.WireError.invalid}
+  guard let record=AccountCrypto.record(username:username,password:password,salt:try random(16),created:Date().timeIntervalSince1970) else{throw ThermoCore.WireError.invalid}
+  try updateAccounts{file in file.accounts.removeAll{$0.username==username};guard file.accounts.count<AccountFile.limit else{throw ThermoCore.WireError.oversized};file.accounts.append(record)}
+ }
+ static func removeAccount(_ username:String)throws->Bool{var found=false;try updateAccounts{file in found=file.accounts.contains{$0.username==username};file.accounts.removeAll{$0.username==username}};return found}
  static func random(_ n:Int)throws->Data {var data=Data(count:n);let result=data.withUnsafeMutableBytes{SecRandomCopyBytes(kSecRandomDefault,n,$0.baseAddress!)};guard result==errSecSuccess else{throw ThermoCore.WireError.invalid};return data}
  static func hash(_ data:Data)->String {SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()}
 }
@@ -73,6 +91,9 @@ final class ShareHub {
  private var listenerGeneration=0,listenerRetry=2.0
  private var sessions:[UUID:ServerPeer]=[:]
  private var failures:[String:(Int,Double)]=[:]
+ private let loginQueue=DispatchQueue(label:"cz.thermo.login",qos:.utility,attributes:.concurrent)
+ private var throttle=LoginThrottle(),loginsInFlight=0
+ private var sweep:DispatchSourceTimer?
  fileprivate var lastSnapshot:SharedSnapshot?
  var onSelection:((ShareSelection)->Void)?
  var onDemand:((Bool)->Void)?
@@ -91,6 +112,7 @@ final class ShareHub {
    l.newConnectionHandler={[weak self] c in self?.accept(c)}
    l.stateUpdateHandler={[weak self] s in guard let self,attempt==listenerGeneration else{return};switch s{case .ready:listenerRetry=2;status("Sdílení · port 49286");case .failed,.waiting:retryListener(attempt);default:break}}
    l.start(queue:queue)
+   if sweep==nil{let t=DispatchSource.makeTimerSource(queue:queue);t.schedule(deadline:.now()+15,repeating:15);t.setEventHandler{[weak self] in self?.sweepAccounts()};sweep=t;t.resume()}
   }catch{listenerGeneration+=1;retryListener(listenerGeneration)}
  }}
  private func retryListener(_ attempt:Int){
@@ -115,7 +137,52 @@ final class ShareHub {
   guard Self.local(c.endpoint),sessions.values.filter({!$0.authenticated}).count<4,sessions.count<12,(failures[address]?.0 ?? 0)<5 else{c.cancel();return}
   let peer=ServerPeer(c,hub:self);sessions[peer.id]=peer;peer.start()
  }
+ // Login: PBKDF2 runs off the sharing queue; at most two derivations at once.
+ fileprivate func login(_ peer:ServerPeer,username:String,password:String,label:String){
+  let now=ContinuousTime.now,address=Self.address(peer.connection.endpoint)
+  guard config.enabled,loginsInFlight<2,!throttle.blocked("u:"+username,now:now),!throttle.blocked("a:"+address,now:now),sessions.values.filter(\.authenticated).count<8 else{peer.deny();return}
+  loginsInFlight+=1
+  loginQueue.async{[weak self,weak peer] in
+   let record=(try? PrivateFiles.loadAccounts())?.record(username)
+   let ok=AccountCrypto.verify(password:password,record:record)
+   self?.queue.async{[weak self,weak peer] in
+    guard let self else{return};loginsInFlight-=1
+    guard let peer,!peer.isClosed else{return}
+    finishLogin(peer,record:ok ? record:nil,username:username,label:label,address:address)
+   }
+  }
+ }
+ private func finishLogin(_ peer:ServerPeer,record:AccountRecord?,username:String,label:String,address:String){
+  let now=ContinuousTime.now
+  guard let record else{throttle.failed("u:"+username,now:now);throttle.failed("a:"+address,now:now);peer.deny();return}
+  throttle.succeeded("u:"+username);throttle.succeeded("a:"+address)
+  do{
+   // One token per account and consumer label: signing in again replaces the older token.
+   let tag=AccountRules.tokenTag(record,label:label),secret=try PrivateFiles.random(32),key=PrivateFiles.hash(secret)
+   let replaced=Set(config.clients.filter{$0.value==tag}.map(\.key))
+   var next=config;for k in replaced{next.clients.removeValue(forKey:k)};guard next.clients.count<32 else{throw ThermoCore.WireError.oversized}
+   next.clients[key]=tag;try PrivateFiles.save(next);config=next
+   for other in Array(sessions.values) where other.id != peer.id && replaced.contains(other.tokenHash){other.close()}
+   peer.loggedIn(tokenHash:key,token:secret.base64EncodedString(),hostID:config.hostID,name:PrivateFiles.computerName)
+   updateSelections()
+  }catch{peer.deny()}
+ }
+ // Drops tokens whose account was removed or re-created (password change), including via CLI.
+ private func sweepAccounts(){
+  guard let file=try? PrivateFiles.loadAccounts() else{return}
+  let stale=Set(config.clients.compactMap{key,tag->String? in guard let t=AccountRules.parseTag(tag) else{return nil};return file.record(t.username)?.stamp==t.stamp ? nil:key})
+  guard !stale.isEmpty else{return}
+  var next=config;for k in stale{next.clients.removeValue(forKey:k)};do{try PrivateFiles.save(next);config=next}catch{return}
+  for s in Array(sessions.values) where stale.contains(s.tokenHash){s.close()}
+  updateSelections()
+ }
+ func accountNames()->[String]{((try? PrivateFiles.loadAccounts())?.accounts.map(\.username) ?? []).sorted()}
+ // Adding an existing name changes its password and signs out its consumers. Call off the main thread.
+ func setAccount(username:String,password:String)throws{try PrivateFiles.setAccount(username:username,password:password);queue.sync{sweepAccounts()}}
+ func removeAccount(_ username:String)throws{_ = try PrivateFiles.removeAccount(username);queue.sync{sweepAccounts()}}
+ func localPin()throws->String{try queue.sync{if let tls{return tls.pin};let identity=try TLSIdentity();tls=identity;return identity.pin}}
  fileprivate func authenticate(_ token:String)->Bool{
+  sweepAccounts()
   guard let data=Data(base64Encoded:token),data.count==32,sessions.values.filter(\.authenticated).count<8 else{return false}
   let h=Array(PrivateFiles.hash(data).utf8)
   // Compare all configured hashes, without early exit on a matching byte/pair.
@@ -153,13 +220,17 @@ private final class ServerPeer {
  let id=UUID(),connection:NWConnection
  unowned let hub:ShareHub
  var tokenHash=""
- var authenticated=false,subscription=Subscription()
+ var authenticated=false,loginPending=false,subscription=Subscription()
  private var lastReceived=ContinuousTime.now
  private var messageWindow=ContinuousTime.now,messageCount=0
  private var liveness:DispatchSourceTimer?
  private var codec=FrameCodec(),sending=false,pending:Data?,controls:[Data]=[],closed=false,sendGeneration=0,lastSend=0.0,lastHistory=0.0
  init(_ c:NWConnection,hub:ShareHub){connection=c;self.hub=hub}
- func start(){let t=DispatchSource.makeTimerSource(queue:hub.queue);t.schedule(deadline:.now()+30,repeating:30);t.setEventHandler{[weak self] in guard let self,ContinuousTime.now-lastReceived>90 else{return};close()};liveness=t;t.resume();connection.stateUpdateHandler={[weak self] s in if case .failed=s{self?.close()}else if case .cancelled=s{self?.close()}};connection.start(queue:hub.queue);receive();hub.queue.asyncAfter(deadline:.now()+2){[weak self] in guard let self,!authenticated else{return};close(failed:true)}}
+ func start(){let t=DispatchSource.makeTimerSource(queue:hub.queue);t.schedule(deadline:.now()+30,repeating:30);t.setEventHandler{[weak self] in guard let self,ContinuousTime.now-lastReceived>90 else{return};close()};liveness=t;t.resume();connection.stateUpdateHandler={[weak self] s in if case .failed=s{self?.close()}else if case .cancelled=s{self?.close()}};connection.start(queue:hub.queue);receive();hub.queue.asyncAfter(deadline:.now()+2){[weak self] in guard let self,!authenticated,!loginPending else{return};close(failed:true)};hub.queue.asyncAfter(deadline:.now()+15){[weak self] in guard let self,!authenticated else{return};close(failed:true)}}
+ var isClosed:Bool{closed}
+ func loggedIn(tokenHash:String,token:String,hostID:String,name:String){loginPending=false;self.tokenHash=tokenHash;authenticated=true;reply(ServerMessage(type:"token",serverContinuous:ContinuousTime.now,nonce:subscription.nonce,token:token,hostID:hostID,name:name))}
+ // Same reply for unknown user, wrong password and lockout; the address failure counter also applies.
+ func deny(){loginPending=false;reply(ServerMessage(type:"denied"));hub.queue.asyncAfter(deadline:.now()+0.3){[weak self] in self?.close(failed:true)}}
  func due(now:Double)->Bool{if subscription.cadenceMS==250{return true};if now-lastSend>=Double(subscription.cadenceMS)/1000-1{lastSend=now;return true};return false}
  func receive(){guard !closed else{return};connection.receive(minimumIncompleteLength:1,maximumLength:65536){[weak self] data,_,done,error in
   guard let self,!closed else{return}
@@ -167,7 +238,11 @@ private final class ServerPeer {
   if done || error != nil{close();return};receive()
  }}
  func process(_ r:Subscription)throws{lastReceived=ContinuousTime.now;if lastReceived-messageWindow>=1{messageWindow=lastReceived;messageCount=0};messageCount+=1;guard messageCount<=64 else{throw ThermoCore.WireError.oversized}
-  if !authenticated{guard r.type=="hello",let token=r.token,hub.authenticate(token) else{throw ThermoCore.WireError.invalid};tokenHash=PrivateFiles.hash(Data(base64Encoded:token)!);authenticated=true;subscription=r;subscription.token=nil;reply(ServerMessage(type:"ready",serverContinuous:ContinuousTime.now,nonce:r.nonce));hub.updateSelections();return}
+  if !authenticated,r.type=="login",!loginPending,let username=r.username,let password=r.password,let label=r.label{
+   loginPending=true;subscription=r;subscription.username=nil;subscription.password=nil;subscription.label=nil
+   hub.login(self,username:username,password:password,label:label);return
+  }
+  if !authenticated{guard !loginPending,r.type=="hello",let token=r.token,hub.authenticate(token) else{throw ThermoCore.WireError.invalid};tokenHash=PrivateFiles.hash(Data(base64Encoded:token)!);authenticated=true;subscription=r;subscription.token=nil;reply(ServerMessage(type:"ready",serverContinuous:ContinuousTime.now,nonce:r.nonce));hub.updateSelections();return}
   guard r.token==nil else{throw ThermoCore.WireError.invalid}
   switch r.type{
   case "subscribe":subscription=r;hub.updateSelections()

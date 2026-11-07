@@ -99,6 +99,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var removeHostButton:NSButton?
  var languagePicker:NSPopUpButton?
  var onboardingWindow:HostFormController?
+ var accountsWindow:AccountsWindowController?
  var sharingToggle:NSMenuItem?
  var sharingStatusItem:NSMenuItem?
  var instanceFD:Int32 = -1
@@ -165,6 +166,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:805,y:429,width:150,height:25);p.canvas.addSubview(clear)
    let picker=NSPopUpButton(frame:NSRect(x:20,y:16,width:280,height:30),pullsDown:false);picker.target=self;picker.action=#selector(changeHost(_:));p.canvas.addSubview(picker);hostPicker=picker;refreshHosts()
    let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:320,y:16,width:175,height:30);p.canvas.addSubview(add)
+   let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:505,y:16,width:130,height:30);p.canvas.addSubview(accounts)
    let language=NSPopUpButton(frame:NSRect(x:650,y:16,width:82,height:30));language.addItems(withTitles:["CZ","EN"]);language.selectItem(at:L.language=="en" ? 1:0);language.target=self;language.action=#selector(changeLanguage(_:));p.canvas.addSubview(language);languagePicker=language
    let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:748,y:16,width:212,height:30);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
    let gpuButton=NSButton(title:L.text("Detail GPU"),target:self,action:#selector(openGPUDetail));gpuButton.bezelStyle = .inline;gpuButton.frame=NSRect(x:530,y:194,width:104,height:24);p.canvas.addSubview(gpuButton)
@@ -227,6 +229,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   appMenu.addItem(withTitle:L.text("Nativní widgety…"),action:#selector(nativeWidgets),keyEquivalent:"").target=self
   appMenu.addItem(withTitle:L.text("Zapnout / vypnout rozpad tohoto Macu"),action:#selector(toggleTrace),keyEquivalent:"").target=self
   appMenu.addItem(withTitle:L.text("Obnovit pozice oken"),action:#selector(resetPositions),keyEquivalent:"").target=self
+  appMenu.addItem(withTitle:L.language=="en" ? "Connection accounts…":"Účty pro připojení…",action:#selector(showAccounts),keyEquivalent:"").target=self
   appMenu.addItem(.separator());appMenu.addItem(withTitle:L.text("Ukončit Thermo"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
   appItem.submenu=appMenu;root.addItem(appItem)
   let windows=NSMenuItem(),menu=NSMenu(title:L.text("Okno"));menu.addItem(withTitle:L.text("Zavřít"),action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w");windows.submenu=menu;root.addItem(windows);NSApp.mainMenu=root

@@ -8,7 +8,7 @@ enum ThermoCLI {
   let args=CommandLine.arguments
   func value(_ flag:String)->String?{guard let i=args.firstIndex(of:flag),i+1<args.count else{return nil};return args[i+1]}
   var mutationLock:Int32 = -1
-  let mutating=["--add-host","--export-invite","--import-invite","--enable-sharing"].contains{args.contains($0)}
+  let mutating=["--add-host","--login-host","--revoke-legacy-pairings","--export-invite","--import-invite","--enable-sharing"].contains{args.contains($0)}
   if mutating{try? PrivateFiles.prepare();mutationLock=open(PrivateFiles.root.appendingPathComponent("instance.lock").path,O_CREAT|O_RDWR,0o600);guard mutationLock>=0,flock(mutationLock,LOCK_EX|LOCK_NB)==0 else{fputs("Thermo: před změnou párování přes CLI ukončete běžící aplikaci.\n",stderr);exit(2)}}
   defer{if mutationLock>=0{close(mutationLock)}}
   do{
@@ -29,8 +29,36 @@ enum ThermoCLI {
    }
    if let path=value("--export-invite"),let host=value("--hostname"){try ShareHub(config:PrivateFiles.load()).exportInvite(to:URL(fileURLWithPath:path),hostname:host,clientID:value("--client-id"));return true}
    if let path=value("--import-invite"){let invite=try JSONDecoder().decode(PeerInvite.self,from:WidgetFiles.boundedRead(URL(fileURLWithPath:path)));try invite.validate();var c=PrivateFiles.load();guard c.hostID != invite.hostID,c.peers.contains(where:{$0.hostID==invite.hostID}) || c.peers.count<15 else{throw ThermoCore.WireError.invalid};c.peers.removeAll{$0.hostID==invite.hostID};c.peers.append(invite);try PrivateFiles.save(c);return true}
+   // Accounts: password is read from stdin, never from arguments. Safe while the app runs.
+   if let user=value("--add-account"){guard let secret=readLine(strippingNewline:true) else{throw ThermoCore.WireError.invalid};try PrivateFiles.setAccount(username:user.lowercased(),password:secret);print("Account "+user.lowercased()+" saved");return true}
+   if let user=value("--remove-account"){print(try PrivateFiles.removeAccount(user.lowercased()) ? "Account removed":"No such account");return true}
+   if args.contains("--list-accounts"){print(String(data:try JSONSerialization.data(withJSONObject:try PrivateFiles.loadAccounts().accounts.map(\.username).sorted()),encoding:.utf8)!);return true}
+   // --login-test signs in without saving (own label, so it never replaces a real token).
+   if let host=value("--login-host") ?? value("--login-test"),let user=value("--username"){
+    let save=args.contains("--login-host"),task=AccountLogin(host:host),label=value("--label") ?? (save ? HostFormController.label():"login-test")
+    task.fetchPin{result in
+     switch result{
+     case .failure(let error):fputs(error.localizedDescription+"\n",stderr);exit(2)
+     case .success(let pin):
+      guard let accepted=value("--accept-pin")?.lowercased().replacingOccurrences(of:" ",with:"") else{print("fingerprint "+pin);fputs("Compare it on the other Mac, then rerun with --accept-pin <fingerprint>.\n",stderr);exit(3)}
+      guard accepted==pin else{fputs(AccountLoginError.pinChanged.localizedDescription+"\n",stderr);exit(2)}
+      guard let secret=readLine(strippingNewline:true),!secret.isEmpty else{fputs("Password expected on stdin.\n",stderr);exit(2)}
+      task.login(pin:pin,username:user.lowercased(),password:secret,label:label){result in
+       switch result{
+       case .failure(let error):fputs(error.localizedDescription+"\n",stderr);exit(2)
+       case .success(let invite):
+        if save{do{var c=PrivateFiles.load();guard c.hostID != invite.hostID,c.peers.contains(where:{$0.hostID==invite.hostID}) || c.peers.count<15 else{throw ThermoCore.WireError.invalid};c.peers.removeAll{$0.hostID==invite.hostID};c.peers.append(invite);try PrivateFiles.save(c)}catch{fputs("Could not save the host.\n",stderr);exit(2)}}
+        print("Connected "+invite.name+" "+invite.hostID+(save ? "":" (test, not saved)"));exit(0)
+       }
+      }
+     }
+    }
+    dispatchMain()
+   }
+   // After switching consumers to accounts: drop pre-account invite tokens (those without an acct: tag).
+   if args.contains("--revoke-legacy-pairings"){var c=PrivateFiles.load();let before=c.clients.count;c.clients=c.clients.filter{AccountRules.parseTag($0.value) != nil};try PrivateFiles.save(c);print("Removed \(before-c.clients.count) legacy pairing token(s)");return true}
    if args.contains("--enable-sharing"){var c=PrivateFiles.load();c.enabled=true;try PrivateFiles.save(c);return true}
-   if args.contains("--sharing-info"){let c=PrivateFiles.load();let info:[String:Any]=["host_id":c.hostID,"enabled":c.enabled,"authorized_clients":c.clients.count,"peers":c.peers.map{["host_id":$0.hostID,"name":$0.name,"hostname":$0.hostname]}];print(String(data:try JSONSerialization.data(withJSONObject:info,options:[.sortedKeys]),encoding:.utf8)!);return true}
+   if args.contains("--sharing-info"){let c=PrivateFiles.load();let info:[String:Any]=["host_id":c.hostID,"enabled":c.enabled,"authorized_clients":c.clients.count,"fingerprint":(try? TLSIdentity())?.pin ?? "","accounts":(try? PrivateFiles.loadAccounts())?.accounts.map(\.username).sorted() ?? [],"peers":c.peers.map{["host_id":$0.hostID,"name":$0.name,"hostname":$0.hostname]}];print(String(data:try JSONSerialization.data(withJSONObject:info,options:[.sortedKeys]),encoding:.utf8)!);return true}
    if let id=value("--network-test"){
     let c=PrivateFiles.load();guard var invite=c.peers.first(where:{$0.hostID==id}) else{throw ThermoCore.WireError.invalid}
     if args.contains("--bad-token"){invite.token=try PrivateFiles.random(32).base64EncodedString()}

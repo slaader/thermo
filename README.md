@@ -1,4 +1,4 @@
-# Thermo 0.5.2 · build 91
+# Thermo 0.5.2 · build 93
 
 Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4× za sekundu**; přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače.
 
@@ -40,6 +40,10 @@ Pravý klik na plochu → **Upravit widgety → Thermo**. Velikosti S/M/L; každ
 Střední a velké přehledové widgety, Všechny Macy a střední Velká čísla zobrazují také **RAM v % a využité / celkové GB** (1 GB = 1 000 000 000 bajtů). Jde o stav paměti při pořízení snímku; CPU/GPU procenta dál znamenají vytížení. Starší hostitel bez tohoto údaje jej vynechá.
 
 WidgetKit aktualizuje **snímky**, četnost řídí macOS. Živá aplikace a menu měří 4 Hz; widget tuto četnost neslibuje. Ukazuje stáří a po 40 minutách označí stará data. Kliknutím otevře vybraný Mac v Thermo. Widget neprovádí síťové ani privilegované operace a čte jen vyhrazenou cache. Starý ThermoWidgetProbe je vyřazený.
+
+## Účty pro připojení (build 93)
+
+Ostatní Thermo a Home Hub se k Macu přihlašují **uživatelským jménem a heslem** vytvořeným v Thermo → **Účty pro připojení** (nebo `Thermo --add-account <jméno>`, heslo ze stdin). Heslo se uloží jen jako otisk PBKDF2-SHA256 v `Sharing/accounts.json` (0600). Po přihlášení klient dostane token a ukládá jen ten. Přidat hostitele = adresa + jméno + heslo; při prvním připojení Thermo ukáže otisk certifikátu druhého Macu a heslo odešle až po potvrzení. Chybné heslo prodlužuje čekání 1 s → 5 min. Odebrání účtu nebo změna hesla ukončí jeho připojení do 15 s. CLI: `--list-accounts`, `--remove-account`, `--login-host`, `--login-test`, `--sharing-info` (otisk), `--revoke-legacy-pairings`.
 
 ## Sběrač, síť a soukromí
 
