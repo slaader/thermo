@@ -1,0 +1,48 @@
+# Versioning
+
+Thermo uses [Semantic Versioning 2.0.0](https://semver.org/) for the version people see and a
+monotonically increasing build number for ordering builds.
+
+| Field | Info.plist key | Source of truth | Example |
+| --- | --- | --- | --- |
+| Version | `CFBundleShortVersionString` | `Config/Version.txt` | `0.7.0`, `0.8.0-beta.1` |
+| Build | `CFBundleVersion` | `Config/BuildNumber.txt` | `99` |
+
+`Tools/generate-project.py` writes both into `Config/App-Info.plist` and `Config/Widget-Info.plist`;
+`Tools/build-app.sh` increments `Config/BuildNumber.txt` for every local build (or uses `THERMO_BUILD`).
+Nothing else hard-codes a version: `thermo version`, `thermo update check`, the update manifest, the
+app's menu and the pull API `ready` reply all read Info.plist (from 0.7.0).
+
+## Rules
+
+We apply the 1.x rules already, although Thermo is still below 1.0:
+
+- **PATCH** (`0.7.0 → 0.7.1`): fixes only. No wire-protocol, account/auth or storage format change.
+- **MINOR** (`0.7.x → 0.8.0`): new features, and new **optional** wire/storage fields that older
+  clients ignore (e.g. GPU memory in readings in 0.6.0, `appVersion` in `ready` in 0.7.0).
+- **MAJOR** (`0.x → 1.0.0`, `1.x → 2.0.0`): breaking changes — a field removed or reinterpreted, a
+  changed authentication/pairing flow, a storage format old builds cannot read, the wire `major`
+  bumped.
+- **Prereleases** (`0.8.0-beta.1`, `-beta.2`, …, then `0.8.0`) are published only on the `beta`
+  channel. The `stable` channel refuses prerelease versions; `beta` also carries final releases.
+
+## Builds versus versions
+
+- The updater orders builds by **build number only** and never installs a lower build than the one
+  installed (no downgrades; use `thermo update rollback`).
+- Build order and version order must agree: a manifest with a higher build but a lower semver is
+  rejected as a publisher error.
+- Several local builds can share one version while it is being developed; a **published** release
+  must have a version not used by any earlier tag.
+
+## Releasing
+
+1. Bump `Config/Version.txt` according to the rules (and the build, which `build-app.sh` does).
+2. Add a `## [x.y.z] - YYYY-MM-DD (build N)` entry to `CHANGELOG.md`; its body becomes the release notes.
+3. Commit. Run `Tools/publish-release.sh --channel stable|beta` (see [UPDATES.md](UPDATES.md)). It
+   refuses a dirty tree, a missing CHANGELOG entry, a version or build not newer than every existing
+   `v*` tag, and a prerelease on `stable`; then it creates the annotated tag `vX.Y.Z` locally.
+4. Push the tag and upload the feed files yourself.
+
+History: builds ≤ 96 were labelled 0.5.2; builds 97–98 (new optional memory fields) are 0.6.0;
+build 99 (CLI and updates) is 0.7.0.
