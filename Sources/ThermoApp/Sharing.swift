@@ -245,6 +245,11 @@ private final class ServerPeer {
    loginPending=true;subscription=r;subscription.username=nil;subscription.password=nil;subscription.label=nil
    hub.login(self,username:username,password:password,label:label);return
   }
+  if !authenticated,!loginPending,r.type=="hello",let token=r.token,Data(base64Encoded:token)?.count==32,!hub.authenticate(token){
+   // A revoked token (password changed, account removed) is not an attack on this address: tell the
+   // client to stop instead of letting its reconnects block every consumer from the same address.
+   reply(ServerMessage(type:"denied",nonce:r.nonce));hub.queue.asyncAfter(deadline:.now()+0.3){[weak self] in self?.close()};return
+  }
   if !authenticated{guard !loginPending,r.type=="hello",let token=r.token,hub.authenticate(token) else{throw ThermoCore.WireError.invalid};tokenHash=PrivateFiles.hash(Data(base64Encoded:token)!);authenticated=true;subscription=r;subscription.token=nil;reply(ServerMessage(type:"ready",serverContinuous:ContinuousTime.now,nonce:r.nonce));hub.updateSelections();return}
   guard r.token==nil else{throw ThermoCore.WireError.invalid}
   switch r.type{
@@ -334,6 +339,10 @@ final class RemotePeer {
    switch m.type{
    case "ready","pong":guard let sent=pingSent,m.nonce==sent.0,let remote=m.serverContinuous,remote.isFinite,remote>=0 else{throw ThermoCore.WireError.invalid};let now=ContinuousTime.now,rtt=now-sent.1;if rtt<=bestRTT*1.5 || now-lastClockUpdate>=600{clock=ClockReference(sent:sent.1,received:now,remote:remote);bestRTT=now-lastClockUpdate>=600 ? rtt:min(bestRTT,rtt);lastClockUpdate=now};pingSent=nil;ready=true;retry=1;lastPing=now;status(cadence==250 ? "Živě · 4 Hz · průměr 5 s":"Snímek pro widget · průměr 5 s")
    case "snapshot":guard ready,let s=m.snapshot,let clock else{throw ThermoCore.WireError.invalid};try s.validate(expectedHost:invite.hostID);try guardSequence.accept(session:s.session,sequence:s.sequence);latest=s;lastArrival=ContinuousTime.now;deliver(s,clock:clock)
+   case "denied":
+    // Token no longer accepted (password changed or account removed on that Mac). Do not retry.
+    stopped=true;ready=false;timer?.cancel();timer=nil;failRequests();connection?.cancel()
+    status(L.language=="en" ? "Signed out · add this host again with the current password":"Odhlášeno · přidej hostitele znovu s aktuálním heslem");return
    case "revoked","revoke-failed":let callback=revokeCompletion;revokeCompletion=nil;let success=m.type=="revoked";if success{stopped=true;ready=false;timer?.cancel();timer=nil;connection?.cancel()};DispatchQueue.main.async{callback?(success)}
    case "samples","minutes","disks","busy":
     guard let nonce=m.nonce,let callback=pendingRequests.removeValue(forKey:nonce) else{continue}

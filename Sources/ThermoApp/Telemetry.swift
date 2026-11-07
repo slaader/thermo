@@ -443,7 +443,7 @@ final class Telemetry {
             let memory=fresh && h.memory_total>0 && h.memory_used<=h.memory_total
             let power=snapshot.power.flatMap{p in (p.ageSeconds ?? .infinity)<=3 ? p.values?.total:nil}
             historyEngine.ingest(Sample(unix:Date().timeIntervalSince1970,cpu:valid && cpu>=0 ? SharedSnapshot.finite(cpu):nil,gpu:fresh ? SharedSnapshot.finite(h.gpu_percent):nil,
-                cpuTemp:fresh ? SharedSnapshot.finite(h.cpu_temp,min:-30,max:150):nil,gpuTemp:fresh ? SharedSnapshot.finite(h.gpu_temp,min:-30,max:150):nil,
+                cpuTemp:fresh && h.cpu_temp>0 ? SharedSnapshot.finite(h.cpu_temp,min:-30,max:150):nil,gpuTemp:fresh && h.gpu_temp>0 ? SharedSnapshot.finite(h.gpu_temp,min:-30,max:150):nil,
                 memUsed:memory ? h.memory_used:nil,memTotal:memory ? h.memory_total:nil,power:power))
         }
         updateTop30()
@@ -550,7 +550,7 @@ final class Telemetry {
             result.cores.append(CoreReading(id:i,live:snapshot.cores.indices.contains(i) ? SharedSnapshot.finite(snapshot.cores[i]):nil,rolling:counters.loads.indices.contains(i) ? counters.loads[i]:nil,sampleCoverage:coverage,shares:shares))
         }
         result.gpu=SharedSnapshot.finite(snapshot.hardware.gpu_percent);result.gpuRolling=gpuWindow.average(end:sensorMidpoint,seconds:5)
-        result.cpuTemperature=SharedSnapshot.finite(snapshot.hardware.cpu_temp,min:-30,max:150);result.gpuTemperature=SharedSnapshot.finite(snapshot.hardware.gpu_temp,min:-30,max:150);result.temperatureRolling=temperatureWindow.average(end:sensorMidpoint,seconds:5);result.sensorAge=snapshot.hardwareAge.isFinite ? min(86400,snapshot.hardwareAge):nil;result.sensorCoverage=snapshot.hardwareAge<1 ? 1:0;result.thermal=snapshot.thermal
+        result.cpuTemperature=snapshot.hardware.cpu_temp>0 ? SharedSnapshot.finite(snapshot.hardware.cpu_temp,min:-30,max:150):nil;result.gpuTemperature=snapshot.hardware.gpu_temp>0 ? SharedSnapshot.finite(snapshot.hardware.gpu_temp,min:-30,max:150):nil;result.temperatureRolling=temperatureWindow.average(end:sensorMidpoint,seconds:5);result.sensorAge=snapshot.hardwareAge.isFinite ? min(86400,snapshot.hardwareAge):nil;result.sensorCoverage=snapshot.hardwareAge<1 ? 1:0;result.thermal=snapshot.thermal
         result.history=snapshot.history.map{HistoryReading(id:$0.id,cpu:$0.load(nil),gpu:$0.gpuAverage,temperature:$0.temp)}
         if (try? result.validate(expectedHost:host.id)) != nil{onWidgetSnapshot?(result);if shareEnabled && (shareFast || snapshot.sequence<=24 || now-lastSharedContinuous>=30){lastSharedContinuous=now;onShared?(result)}}else{sharedErrors+=1;if sharedErrors==1 || sharedErrors%240==0{if let data=try? JSONEncoder().encode(result),data.count<=65536{let file=diagnosticURL.deletingLastPathComponent().appendingPathComponent("last-invalid-shared.json");try? data.write(to:file,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)};os_log("Thermo: source snapshot validation failed; see shared_validation_errors in diagnostics",type:.error)}}
     }
