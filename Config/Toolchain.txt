@@ -1,0 +1,4 @@
+# Pinned release toolchain (Docs/UPDATES.md, "Reproducible helpers"). Tools/publish-release.sh
+# refuses a build receipt made with another toolchain; Tools/build-app.sh warns.
+swift-driver version: 1.168.6 Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)
+Xcode 27.2 Build version 27B52
