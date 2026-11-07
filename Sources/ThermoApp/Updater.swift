@@ -352,7 +352,9 @@ enum Updater {
 
  final class LiveEffects:UpdateEffects {
   let s:Settings,o:RunOptions
-  init(_ s:Settings,_ o:RunOptions){self.s=s;self.o=o}
+  /// The build being installed; test hooks (--test-fail-health/-health-hang/-health-delay) affect only it.
+  let newBuild:Int?
+  init(_ s:Settings,_ o:RunOptions,newBuild:Int?=nil){self.s=s;self.o=o;self.newBuild=newBuild}
   var uid:String{String(getuid())}
   func log(_ line:String){Updater.log(s,"[\(o.runID.prefix(8))] "+line)}
   func stopAgent()throws{
@@ -397,13 +399,13 @@ enum Updater {
    guard Updater.bundleVersion(s.app)?.build==want.build else{return "Info.plist build is \(Updater.bundleVersion(s.app)?.build ?? 0), expected \(want.build)"}
    let cs=BoundedProcess.run("/usr/bin/codesign",["--verify","--deep","--strict",dest],timeout:120)
    guard cs.ok else{return cs.timedOut ? "codesign --verify timed out":"code signature invalid"}
-   let limit=min(30,s.timeout)
-   let v=o.healthHang ? BoundedProcess.run("/bin/sh",["-c","/bin/sleep 7777 & /bin/sleep 7777; wait"],timeout:limit)
+   let limit=min(30,s.timeout),testing=newBuild != nil && want.build==newBuild
+   let v=o.healthHang && testing ? BoundedProcess.run("/bin/sh",["-c","/bin/sleep 7777 & /bin/sleep 7777; wait"],timeout:limit)
                       : BoundedProcess.run(dest+"/Contents/MacOS/Thermo",["version","--json"],timeout:limit)
    guard !v.timedOut else{return "'Thermo version --json' did not finish within \(Int(limit)) s (killed)"}
    guard v.ok,let d=v.output.data(using:.utf8),let j=try? JSONSerialization.jsonObject(with:d) as? [String:Any],(j["build"] as? Int)==want.build else{return "binary does not report build \(want.build)"}
-   if o.healthDelay>0{log("test: holding the health check for \(o.healthDelay) s");Thread.sleep(forTimeInterval:o.healthDelay)}
-   if o.failHealth{return "failure injected (--test-fail-health)"}
+   if o.healthDelay>0 && testing{log("test: holding the health check for \(o.healthDelay) s");Thread.sleep(forTimeInterval:o.healthDelay)}
+   if o.failHealth && testing{return "failure injected (--test-fail-health)"}
    if s.simulate{return nil}
    let deadline=Date().addingTimeInterval(s.timeout)
    var pid:Int32?
@@ -423,6 +425,11 @@ enum Updater {
   var rootEnv:[String:String]{o.rootFail.isEmpty ? [:]:["THERMO_SIM_ROOT_FAIL":o.rootFail]}
   func applyHelpers(_ j:UpdateJournal)throws{
    guard let want=j.helpersAfter else{return}
+   // A rollback restores the root-owned previous pair; only an install brings new (signed) helpers.
+   if j.mode == .rollback{
+    if let problem=revertHelpers(to:want){throw CLIError.failed(problem,ExitCode.failure)}
+    return
+   }
    let app=URL(fileURLWithPath:j.candidate)
    let r=Updater.root(s,["install-helpers","--envelope",o.envelopePath,"--trace",app.path+"/Contents/Helpers/thermo-trace","--agent",app.path+"/Contents/Helpers/thermo-agent",
                          "--trace-sha",want.trace,"--agent-sha",want.agent,"--uid",uid],env:rootEnv)
@@ -574,7 +581,7 @@ enum Updater {
                       previous:s.previous,failedCopy:s.failedDir.appendingPathComponent("Thermo-\(c.manifest.build)-\(Int(Date().timeIntervalSince1970)).app"),
                       helpersBefore:before ?? appHelpers(s.app),helpersAfter:before==after ? nil:after,simulate:s.simulate)
   say("Installing \(c.offered)\(s.simulate ? " into \(s.prefix.path)":""); Thermo restarts")
-  let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o),journal:j)
+  let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,newBuild:c.manifest.build),journal:j)
   t.faults=o.faults;t.atomicSwap=o.atomicSwap
   let done=try t.run()
   if done.result=="rolled_back"{var p=loadPolicy(s);p.quarantine(done.to.build,reason:"failed its health check",at:UpdateTransaction.now());savePolicy(s,p)}
@@ -606,7 +613,7 @@ enum Updater {
   let j=UpdateJournal(id:o.runID,mode:.rollback,from:cur,to:prev,dest:s.app,candidate:s.previous,workDir:work,previous:nil,failedCopy:nil,
                       helpersBefore:before ?? appHelpers(s.app),helpersAfter:after.flatMap{before==$0 ? nil:$0},simulate:s.simulate)
   say("Restoring \(prev.version) (build \(prev.build))")
-  let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o),journal:j)
+  let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,newBuild:prev.build),journal:j)
   t.faults=o.faults;t.atomicSwap=o.atomicSwap
   let done=try t.run()
   if done.result=="restored"{var p=loadPolicy(s);p.quarantine(cur.build,reason:"rolled back manually",at:UpdateTransaction.now());savePolicy(s,p)}
