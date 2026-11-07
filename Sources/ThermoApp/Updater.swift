@@ -289,7 +289,7 @@ enum Updater {
  }
  static func statusCommand(_ a:CLIArgs)throws->Int32{
   let s=Settings(args:a),last=lastCheck(s),result=lastResult(simulated:s.simulate,s)
-  if a.json{Out.json(["feed":s.feed?.absoluteString ?? NSNull(),"channel":s.channel.rawValue,"trusted_keys":s.keys.count,"last_check":last ?? NSNull(),"last_result":result ?? NSNull(),"log":s.log.path]);return ExitCode.ok}
+  if a.json{Out.json(["feed":s.feed?.absoluteString ?? NSNull(),"channel":s.channel.rawValue,"trusted_keys":s.keys.count,"last_check":last ?? NSNull(),"last_result":result ?? NSNull(),"log":s.log.path as String]);return ExitCode.ok}
   Out.table([["Feed",s.feed?.absoluteString ?? "not configured"],["Channel",s.channel.rawValue],["Trusted keys","\(s.keys.count)"],
              ["Last check",last.map{"\($0["status"] ?? "?") at \($0["checkedAt"] ?? "?"), offered \($0["available"] ?? "?")"} ?? "never"],
              ["Last install",result.map{"\($0["mode"] ?? "?") \($0["result"] ?? "?") at \($0["at"] ?? "?"): \($0["message"] ?? "")"} ?? "none"],["Log",s.log.path]])

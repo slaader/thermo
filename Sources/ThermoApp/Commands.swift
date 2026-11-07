@@ -60,7 +60,18 @@ struct CLICommand {
 }
 
 enum Out {
- static func json(_ object:Any){
+ /// Optionals inside `Any` (e.g. `x ?? NSNull()` picking the Optional overload) are not valid JSON
+ /// objects for JSONSerialization; unwrap them recursively and map nil to null.
+ static func plain(_ v:Any)->Any{
+  let m=Mirror(reflecting:v)
+  if m.displayStyle == .optional{return m.children.first.map{plain($0.value)} ?? NSNull()}
+  if let d=v as? [String:Any]{return d.mapValues(plain)}
+  if let a=v as? [Any]{return a.map(plain)}
+  return v
+ }
+ static func json(_ raw:Any){
+  let object=plain(raw)
+  guard JSONSerialization.isValidJSONObject(object) else{err("internal error: output is not JSON-serialisable");return}
   if let d=try? JSONSerialization.data(withJSONObject:object,options:[.sortedKeys,.prettyPrinted,.withoutEscapingSlashes]),let s=String(data:d,encoding:.utf8){print(s)}
  }
  static func encodable<T:Encodable>(_ v:T){let e=JSONEncoder();e.outputFormatting=[.sortedKeys,.prettyPrinted,.withoutEscapingSlashes];if let d=try? e.encode(v),let s=String(data:d,encoding:.utf8){print(s)}}
