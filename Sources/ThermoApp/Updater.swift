@@ -862,7 +862,15 @@ final class UpdateMonitor {
     try Updater.probeLock(s)
     var o=Updater.RunOptions();o.mode="install";o.expectBuild=c.manifest.build
     try Updater.launchDetached(s,o)
-    // The coordinator now checks again, installs and restarts this LaunchAgent.
+    // The coordinator now checks again, installs and restarts this LaunchAgent (ending this
+    // process). If it ends without a restart (nothing to do, verification failed, root step
+    // needed), report its result here.
+    let r=Updater.waitForRun(s,o.runID,deadline:1800)
+    DispatchQueue.main.async{
+     self?.busy=false;self?.available=nil;self?.onChange?()
+     let result=r?["result"] as? String ?? "timeout"
+     if result != "installed"{self?.alert(en ? "Update not installed":"Aktualizace nebyla nainstalována","\(result): \(r?["message"] as? String ?? "see ~/Library/Logs/Thermo/update.log")")}
+    }
    }catch{
     DispatchQueue.main.async{self?.busy=false;self?.onChange?();self?.alert(en ? "Update failed":"Aktualizace selhala",String(describing:error))}
    }
