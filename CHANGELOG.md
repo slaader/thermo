@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.9.2] - 2026-11-08 (build 106)
+
+### Changed
+- Menu bar: the CPU/GPU ring, the CPU history and the temperature are now one status item instead of
+  three, so they sit close together (about 5 pt apart, no macOS gap between items) and read as one app.
+  The item is 98 pt wide instead of 118 pt plus two system gaps. One click target and one tooltip with
+  all three values.
+
 ## [0.9.1] - 2026-11-08 (build 105)
 
 ### Changed
