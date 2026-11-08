@@ -101,7 +101,7 @@ struct GPUConsumersView:View {
  var limit=5
  var showTitle=true
  var body:some View{VStack(alignment:.leading,spacing:4){
-  if showTitle{HStack{Text(language=="en" ? "GPU CONSUMERS":"KDO POUŽÍVÁ GPU");Spacer();Text(sample.gpuWindowSeconds.map{"\($0) s"} ?? "—")}.font(.system(size:9)).foregroundStyle(.secondary)}
+  if showTitle{HStack{Text(language=="en" ? "GPU QUEUE TIME · EST.":"ČAS FRONT GPU · ODHAD");Spacer();Text(sample.gpuWindowSeconds.map{"\($0) s"} ?? "—")}.font(.system(size:9)).foregroundStyle(.secondary)}
   if let rows=sample.gpuConsumers {
    ForEach(Array(rows.prefix(limit).enumerated()),id:\.offset){_,row in
     HStack{Text(row.name).lineLimit(1);Spacer(minLength:2);Text(String(format:"%.1f%%",row.percent)).foregroundStyle(WidgetColors.gpu).monospacedDigit().widgetAccentable()}.font(.system(size:10))

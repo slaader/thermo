@@ -689,7 +689,11 @@ enum Updater {
   var o=o0
   let r:RunResult
   applySimSudo(s,o)
-  if let fd=try? tryLock(s){
+  // A short bounded retry: another process may be probing the lock for a moment (the GUI's
+  // reopen-outcome check, recovery on launch); a real concurrent run still holds it and yields busy.
+  var lockFD:Int32?
+  for attempt in 0..<20{if let fd=try? tryLock(s){lockFD=fd;break};if attempt<19{usleep(100_000)}}
+  if let fd=lockFD{
    // An inline coordinator (terminal) must not be cut short by Ctrl-C or a closed terminal.
    let oldInt=signal(SIGINT,SIG_IGN),oldHup=signal(SIGHUP,SIG_IGN)
    defer{close(fd);signal(SIGINT,oldInt);signal(SIGHUP,oldHup)}
@@ -1158,7 +1162,9 @@ final class UpdateMonitor {
  /// the lock, then judge by what is installed: the expected build means the update is in place.
  static func reopenOutcome(_ r:ReopenRequest)->ReopenOutcome?{
   let s=Updater.Settings(args:CLIArgs())
-  if let run=r.run,let o=Updater.readJSON(s.runsDir.appendingPathComponent(run+".json")),let result=o["result"] as? String{return result=="installed" ? .installed : .notInstalled(result)}
+  // "recovered" (the same run id finished by a recovery after a crash) may be either a completed
+  // install or a rollback, so it is judged by the installed build like a missing result.
+  if let run=r.run,let o=Updater.readJSON(s.runsDir.appendingPathComponent(run+".json")),let result=o["result"] as? String,result != "recovered"{return result=="installed" ? .installed : .notInstalled(result)}
   guard Updater.pendingJournal(s)==nil,(try? Updater.probeLock(s)) != nil else{return nil}
   guard let want=r.build,let have=AppVersion.current.build else{return .unknown}
   return have==want ? .installed : .notInstalled(L.language=="en" ? "previous version restored":"obnovena předchozí verze")
