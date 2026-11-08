@@ -117,6 +117,8 @@ enum ThermoCommands {
   CLICommand(path:["update","rollback"],usage:"thermo update rollback [--yes] [--to <build>] [--timeout <s>] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]",summary:"Restore the previous installed copy (a specific build with --to)",details:"Refuses to roll forward to a newer previous copy unless --to names it; rerunning a finished rollback with --to is a no-op.",flags:Updater.testFlags,run:{try Updater.rollbackCommand($0)}),
   CLICommand(path:["update","status"],usage:"thermo update status [--simulate --prefix <dir>] [--json]",summary:"Last check, last transaction, quarantine; recovers an interrupted update",run:{try Updater.statusCommand($0)}),
   CLICommand(path:["update","_validate-feed"],usage:"thermo update _validate-feed --envelope <file> --keys <file> [--archive <file>] [--expect-build <build>] [--json]",summary:"Internal: client-side validation of a release (publish-release.sh)",hidden:true,run:{try Updater.validateFeedCommand($0)}),
+  CLICommand(path:["update","_install-local"],usage:"thermo update _install-local --app <Thermo.app> [--sudoers-user <user>] [--no-root-step] [--no-start] [--simulate --prefix <dir>] [--json]",summary:"Internal: the local install transaction (Tools/install-local.sh)",
+             flags:Updater.testFlags+Updater.localInstallSimOptions+["--yes"],hidden:true,run:{try Updater.installLocalCommand($0)}),
   CLICommand(path:["update","_run"],usage:"thermo update _run",summary:"Internal: the update coordinator",
              flags:Updater.testFlags+["--simulate","--prefix","--trust-key","--feed","--timeout","--allow-quarantined","--run-id","--mode","--expect-build","--expect-current","--keep-pid","--to","--label"],hidden:true,run:{try Updater.runCommand($0)}),
  ]

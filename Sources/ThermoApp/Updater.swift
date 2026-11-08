@@ -21,6 +21,7 @@ enum Updater {
  static let rootInstaller=rootDir+"/thermo-update-root"
  static let simulationMarker=".thermo-simulation-root"
  static let simulationFlags=["--simulate","--test-fail-health","--test-health-hang","--test-no-sudo","--test-root-fail-install","--test-root-fail-restore","--test-root-fail-verify","--test-no-atomic-swap","--test-sudo-ticket-only","--test-sudo-honour-ticket"]
+ static let localInstallSimOptions=["--test-bootstrap-fail"]
  static let simulationOptions=["--test-inject","--test-health-delay","--test-root-crash"]
  /// Hidden test hooks accepted by apply/rollback/_run (only with --simulate).
  static var testFlags:[String]{simulationFlags.filter{$0 != "--simulate"}+simulationOptions}
@@ -430,7 +431,10 @@ enum Updater {
   let s:Settings,o:RunOptions
   /// The build being installed; test hooks (--test-fail-health/-health-hang/-health-delay) affect only it.
   let newBuild:Int?
-  init(_ s:Settings,_ o:RunOptions,newBuild:Int?=nil){self.s=s;self.o=o;self.newBuild=newBuild}
+  /// Local install: a bundle whose staged root tools (install-bootstrap.sh --restore) can restore
+  /// helpers even without the root installer, using the terminal's sudo authorisation.
+  let localBundle:String?
+  init(_ s:Settings,_ o:RunOptions,newBuild:Int?=nil,localBundle:String?=nil){self.s=s;self.o=o;self.newBuild=newBuild;self.localBundle=localBundle}
   var uid:String{String(getuid())}
   func log(_ line:String){Updater.log(s,"[\(o.runID.prefix(8))] "+line)}
   func stopAgent()throws{
@@ -458,13 +462,14 @@ enum Updater {
    let widgets=BoundedProcess.run("/usr/bin/pgrep",["-f","^\(dest)/Contents/PlugIns/ThermoWidgets[.]appex/Contents/MacOS/ThermoWidgets([[:space:]]|$)"],timeout:10)
    for p in widgets.output.split(separator:"\n").compactMap({pid_t($0)}){kill(p,SIGTERM)}
    let agent=s.home.appendingPathComponent("Library/LaunchAgents/\(label).plist")
-   if !FileManager.default.fileExists(atPath:agent.path){
+   if !FileManager.default.fileExists(atPath:agent.path) || o.mode=="install-local"{
     try FileManager.default.createDirectory(at:agent.deletingLastPathComponent(),withIntermediateDirectories:true)
     let job:[String:Any]=["Label":label,"ProgramArguments":[dest+"/Contents/MacOS/Thermo","--background","--no-widgets"],"RunAtLoad":true,"KeepAlive":false,"ProcessType":"Interactive","LimitLoadToSessionType":"Aqua"]
     try PropertyListSerialization.data(fromPropertyList:job,format:.xml,options:0).write(to:agent,options:.atomic)
     chmod(agent.path,0o600)
    }
    _=BoundedProcess.run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",["-f",dest],timeout:60)
+   if o.noStart{log("--no-start: LaunchAgent written, not started");return}
    _=BoundedProcess.run("/bin/launchctl",["enable","gui/\(uid)/\(label)"],timeout:15)
    if !BoundedProcess.run("/bin/launchctl",["bootstrap","gui/\(uid)",agent.path],timeout:30).ok{sleep(1);_=BoundedProcess.run("/bin/launchctl",["bootstrap","gui/\(uid)",agent.path],timeout:30)}
    _=BoundedProcess.run("/bin/launchctl",["kickstart","gui/\(uid)/\(label)"],timeout:30)
@@ -484,7 +489,7 @@ enum Updater {
    if o.failHealth && testing{return "failure injected (--test-fail-health)"}
    // The root collectors must run, whether or not this transaction changed the helpers.
    if let p=Updater.collectorProblem(s){return "collectors: \(p)"}
-   if s.simulate{return nil}
+   if s.simulate || o.noStart{return nil}
    let deadline=Date().addingTimeInterval(s.timeout)
    var pid:Int32?
    while Date()<deadline{
@@ -508,7 +513,32 @@ enum Updater {
   /// The simulated root crash (--test-root-crash) hits only the forward helper step, so the
   /// rollback that follows shows whether the interrupted root operation left the old pair restorable.
   var rootInstallEnv:[String:String]{var e=rootEnv;if !o.rootCrash.isEmpty{e["THERMO_SIM_ROOT_CRASH"]=o.rootCrash};return e}
+  /// Runs the local install's ONE root step (install-bootstrap.sh from `bundle`) with `sudo -n`
+  /// (simulation: directly, with --sim). Returns the result.
+  func bootstrap(_ bundle:String,_ args:[String],forward:Bool=true)->BoundedProcess.Result{
+   let script=bundle+"/Contents/Resources/install-bootstrap.sh"
+   if s.simulate{
+    if Updater.simSudo != "rule"{return .init(status:1,output:"sudo: a password is required (simulated)",timedOut:false)}
+    var e=ProcessInfo.processInfo.environment;e.merge(forward ? rootInstallEnv:rootEnv){$1}
+    if forward && !o.bootstrapFail.isEmpty{e["THERMO_BOOTSTRAP_FAIL"]=o.bootstrapFail}
+    return BoundedProcess.run("/bin/zsh",["-f",script]+args+["--sim",s.prefix.path],timeout:300,environment:e)
+   }
+   guard let body=try? String(contentsOfFile:script,encoding:.utf8) else{return .init(status:1,output:"cannot read \(script)",timedOut:false)}
+   return BoundedProcess.run("/usr/bin/sudo",["-n","/bin/zsh","-f","-c",body,"thermo-bootstrap"]+args,timeout:300,environment:["PATH":"/usr/bin:/bin:/usr/sbin:/sbin"])
+  }
   func applyHelpers(_ j:UpdateJournal)throws{
+   if j.origin=="local"{
+    let app=j.candidate,keys=URL(fileURLWithPath:j.swapTemp).deletingLastPathComponent().appendingPathComponent("update-keys.txt")
+    let embedded=(NSDictionary(contentsOfFile:app+"/Contents/Info.plist")?["ThermoUpdatePublicKeys"] as? [String]) ?? []
+    try ("# Trusted Thermo update keys, installed by install-local from \(j.localSource ?? app)\n"+embedded.map{$0+"\n"}.joined()).write(to:keys,atomically:true,encoding:.utf8)
+    func h(_ p:String)->String{ThermoCommands.fileHash(p) ?? ""}
+    let r=bootstrap(app,["--bundle",app,"--trace-sha",h(app+"/Contents/Helpers/thermo-trace"),"--agent-sha",h(app+"/Contents/Helpers/thermo-agent"),
+                         "--update-root-sha",h(app+"/Contents/Helpers/thermo-update-root"),"--collector-sha",h(app+"/Contents/Resources/install-collector.sh"),
+                         "--keys",keys.path,"--keys-sha",h(keys.path),"--build",String(j.to.build),"--uid",uid,"--sudoers-user",o.sudoersUser])
+    log("local root step: exit \(r.status) \(r.output.trimmingCharacters(in:.whitespacesAndNewlines).suffix(2000))")
+    guard r.ok,let want=j.helpersAfter,Updater.installedHelpers(s)==want else{throw CLIError.failed("local root step failed (exit \(r.status)): \(r.output.trimmingCharacters(in:.whitespacesAndNewlines).suffix(600))",ExitCode.failure)}
+    return
+   }
    guard let want=j.helpersAfter else{return}
    // A rollback restores the root-owned previous pair; only an install brings new (signed) helpers.
    if j.mode == .rollback{
@@ -522,6 +552,17 @@ enum Updater {
    guard r.result.ok,Updater.installedHelpers(s)==want else{throw CLIError.failed("root installer could not install the helpers (exit \(r.result.status)): \(r.result.output.trimmingCharacters(in:.whitespacesAndNewlines))",ExitCode.failure)}
   }
   func revertHelpers(to pair:HelperPair)->String?{
+   // Nothing to restore (the pair is active and its collectors run): no root needed.
+   if Updater.installedHelpers(s)==pair,Updater.collectorProblem(s)==nil{log("restore-helpers: pair already active and collectors running");return nil}
+   // Local install: restore through a staged copy of the bundle's root tools (works even if the
+   // root installer was never installed), with the terminal's sudo authorisation.
+   if let b=localBundle,FileManager.default.fileExists(atPath:b+"/Contents/Resources/install-bootstrap.sh"){
+    func h(_ p:String)->String{ThermoCommands.fileHash(p) ?? ""}
+    let r=bootstrap(b,["--restore","--bundle",b,"--update-root-sha",h(b+"/Contents/Helpers/thermo-update-root"),"--collector-sha",h(b+"/Contents/Resources/install-collector.sh"),
+                       "--trace-sha",pair.trace,"--agent-sha",pair.agent,"--uid",uid],forward:false)
+    log("local restore-helpers: exit \(r.status) \(r.output.trimmingCharacters(in:.whitespacesAndNewlines).suffix(1000))")
+    if r.ok,Updater.installedHelpers(s)==pair,Updater.collectorProblem(s)==nil{return nil}
+   }
    let r=Updater.root(s,["restore-helpers","--trace-sha",pair.trace,"--agent-sha",pair.agent,"--uid",uid],env:rootEnv)
    log("root restore-helpers: exit \(r.result.status) \(r.result.output.trimmingCharacters(in:.whitespacesAndNewlines))")
    if r.result.ok,Updater.installedHelpers(s)==pair{return nil}
@@ -547,6 +588,11 @@ enum Updater {
   var rootCrash=""
   var label:String?
   var envelopePath=""
+  // Local install (update _install-local)
+  var localApp:String?
+  var sudoersUser="-"
+  var noRootStep=false,noStart=false
+  var bootstrapFail=""
   init(){}
   init(args a:CLIArgs,mode:String)throws{
    self.mode=mode
@@ -561,6 +607,9 @@ enum Updater {
    func int(_ k:String)throws->Int?{guard let v=a.opt(k) else{return nil};guard let n=Int(v),n>0 else{throw CLIError.usage("\(k) needs a build number")};return n}
    expectBuild=try int("--expect-build");expectCurrent=try int("--expect-current");target=try int("--to")
    keepPID=Int32(a.opt("--keep-pid") ?? "0") ?? 0
+   localApp=a.opt("--app");sudoersUser=a.opt("--sudoers-user") ?? "-"
+   noRootStep=a.flags.contains("--no-root-step");noStart=a.flags.contains("--no-start")
+   bootstrapFail=a.opt("--test-bootstrap-fail") ?? ""
   }
   /// Arguments for `Thermo update _run` reproducing these options.
   func arguments(_ s:Settings)->[String]{
@@ -629,7 +678,8 @@ enum Updater {
   // 1. An interrupted transaction is recovered before anything else.
   if let pending=pendingJournal(s){
    say("Recovering an interrupted \(pending.mode.rawValue) (\(pending.from.build) → \(pending.to.build), phase \(pending.phase.rawValue))")
-   let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o),journal:pending)
+   let local=pending.origin=="local" ? [pending.localSource,o.localApp].compactMap{$0}.first{FileManager.default.fileExists(atPath:$0)}:nil
+   let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,localBundle:local),journal:pending)
    t.atomicSwap=o.atomicSwap
    let j=try t.recover()
    finalize(s,j)
@@ -640,6 +690,7 @@ enum Updater {
   }else if o.mode=="recover"{
    return RunResult(result:"nothing_to_do",message:"no interrupted transaction",code:ExitCode.ok)
   }
+  if o.mode=="install-local"{return try installLocalLocked(s,o,say:say)}
   return o.mode=="rollback" ? try rollbackLocked(s,o,say:say):try installLocked(s,&o,say:say)
  }
  private static func installLocked(_ s:Settings,_ o:inout RunOptions,say:@escaping(String)->Void)throws->RunResult{
@@ -675,7 +726,7 @@ enum Updater {
   finalize(s,done)
   cleanupTransaction(s,done)
   try? FileManager.default.removeItem(at:staged.dir)
-  return result(of:done)
+  return verified(s,done)
  }
  private static func rollbackLocked(_ s:Settings,_ o:RunOptions,say:@escaping(String)->Void)throws->RunResult{
   guard let cur=bundleVersion(s.app) else{throw CLIError.failed("no Thermo.app in \(s.prefix.path)",ExitCode.failure)}
@@ -702,7 +753,67 @@ enum Updater {
   let done=try t.run()
   finalize(s,done)
   cleanupTransaction(s,done)
-  return result(of:done)
+  return verified(s,done)
+ }
+ /// Local install (Tools/install-local.sh) as one journaled transaction: the same engine, journal
+ /// and recovery as updates. The candidate is a staged copy of the local bundle; the helper step is
+ /// the one root step (install-bootstrap.sh); the app goes in with RENAME_SWAP (RENAME_EXCL on a first
+ /// install); any failure or interruption restores app and helpers, and the result is verified.
+ private static func installLocalLocked(_ s:Settings,_ o:RunOptions,say:@escaping(String)->Void)throws->RunResult{
+  guard let srcPath=o.localApp else{throw CLIError.usage("--app <Thermo.app> is required")}
+  let src=URL(fileURLWithPath:(srcPath as NSString).expandingTildeInPath).standardizedFileURL
+  guard let info=NSDictionary(contentsOf:src.appendingPathComponent("Contents/Info.plist")) as? [String:Any],info["CFBundleIdentifier"] as? String==bundleID,
+        let to=bundleVersion(src) else{throw CLIError.failed("\(src.path) is not a Thermo.app",ExitCode.failure)}
+  for f in ["Helpers/thermo-trace","Helpers/thermo-agent","Helpers/thermo-update-root","Resources/install-bootstrap.sh","Resources/install-collector.sh"]{
+   guard FileManager.default.fileExists(atPath:src.path+"/Contents/"+f) else{throw CLIError.failed("\(src.path) has no Contents/\(f)",ExitCode.failure)}
+  }
+  let cs=BoundedProcess.run("/usr/bin/codesign",["--verify","--deep","--strict",src.path],timeout:120)
+  guard cs.ok else{throw UpdateError.bundleMismatch("\(src.path): codesign --verify failed")}
+  if let a=UpdateTransaction.inode(src.path),a==UpdateTransaction.inode(s.app.path){throw CLIError.usage("\(src.path) is the installed app")}
+  let work=s.txnDir.appendingPathComponent(o.runID),candidate=work.appendingPathComponent("Thermo.app")
+  try FileManager.default.createDirectory(at:work,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+  say("Staging \(src.path)")
+  let d=BoundedProcess.run("/usr/bin/ditto",[src.path,candidate.path],timeout:300)
+  guard d.ok,BoundedProcess.run("/usr/bin/codesign",["--verify","--deep","--strict",candidate.path],timeout:120).ok else{
+   try? FileManager.default.removeItem(at:work);throw CLIError.failed("cannot stage the app (nothing was changed): \(d.output)",ExitCode.failure)
+  }
+  let from=bundleVersion(s.app) ?? InstalledVersion(version:"none",build:0)
+  let before=installedHelpers(s),after=appHelpers(candidate)
+  var j=UpdateJournal(id:o.runID,mode:.install,from:from,to:to,dest:s.app,candidate:candidate,workDir:work,previous:s.previous,
+                      failedCopy:s.failedDir.appendingPathComponent("Thermo-local-\(to.build)-\(Int(Date().timeIntervalSince1970)).app"),
+                      helpersBefore:before,helpersAfter:o.noRootStep ? nil:after,simulate:s.simulate)
+  j.forceHelperStep=o.noRootStep ? nil:true;j.origin="local";j.localSource=src.path
+  say("Installing \(to.version) (build \(to.build))"+(j.isFresh ? " (first install)":" over \(from.version) (build \(from.build))")+(s.simulate ? " into \(s.prefix.path)":""))
+  let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,newBuild:to.build,localBundle:src.path),journal:j)
+  t.faults=o.faults;t.atomicSwap=o.atomicSwap
+  let done=try t.run()
+  cleanupTransaction(s,done)
+  return verified(s,done)
+ }
+ /// Never report success or "restored" without checking the final state: app at dest, helper pair,
+ /// collectors.
+ static func verified(_ s:Settings,_ j:UpdateJournal)->RunResult{
+  var r=result(of:j)
+  guard !j.pending else{return r}
+  var problems:[String]=[]
+  let newIn=j.candidateInode.map{UpdateTransaction.inode(j.dest)==$0} ?? (bundleVersion(s.app)?.build==j.to.build)
+  let ok=j.result=="installed" || j.result=="restored"
+  if ok{
+   if !newIn{problems.append("\(j.dest) is not the installed bundle")}
+   if bundleVersion(s.app) != j.to{problems.append("\(j.dest) is not \(j.to.version) (build \(j.to.build))")}
+   if let want=j.helpersAfter ?? j.helpersBefore,installedHelpers(s) != want{problems.append("root helpers do not match")}
+  }else if ["aborted","rolled_back"].contains(j.result ?? ""){
+   if j.isFresh{if FileManager.default.fileExists(atPath:j.dest){problems.append("\(j.dest) should not exist")}}
+   else if let o=j.destInode,UpdateTransaction.inode(j.dest) != o{problems.append("\(j.dest) is not the previous bundle")}
+   if let before=j.helpersBefore,installedHelpers(s) != before{problems.append("root helpers are not the previous pair")}
+  }
+  if (j.helpersBefore != nil || ok),let c=collectorProblem(s){problems.append("collectors: \(c)")}
+  if !problems.isEmpty{
+   log(s,"final-state check failed after \(j.result ?? "?"): \(problems.joined(separator:"; "))")
+   r.result="rollback_incomplete";r.code=ExitCode.rollbackIncomplete
+   r.message="\(j.result ?? "?") reported, but the final state does not match: \(problems.joined(separator:"; ")). Rerun Tools/install-local.sh (or 'thermo update status')."
+  }
+  return r
  }
  /// The one place terminal policy (quarantine, stale-feed floor) is applied: normal completion,
  /// recovery and every coordinator start.
@@ -887,6 +998,18 @@ enum Updater {
   if let archive=a.opt("--archive"){try UpdateArchive.verify(URL(fileURLWithPath:archive),manifest:m)}
   if a.json{Out.json(["build":m.build,"version":m.version,"url":m.url,"size":m.size])}else{print("valid: \(m.version) (build \(m.build)), \(m.url)")}
   return ExitCode.ok
+ }
+ /// Hidden: the local install transaction, run by Tools/install-local.sh from the bundle being
+ /// installed, inline in the terminal (it holds the update lock like any update).
+ static func installLocalCommand(_ a:CLIArgs)throws->Int32{
+  let s=try Settings.validated(a)
+  for opt in localInstallSimOptions where a.opt(opt) != nil && !s.simulate{throw CLIError.usage("\(opt) is only allowed with --simulate")}
+  var o=try RunOptions(args:a,mode:"install-local");o.keepPID=getpid()
+  guard o.localApp != nil else{throw CLIError.usage("--app <Thermo.app> is required")}
+  if o.sudoersUser != "-",o.sudoersUser != NSUserName(){throw CLIError.usage("--sudoers-user must be you (\(NSUserName()))")}
+  if s.simulate{try prepareState(s)}
+  let r=coordinate(s,o){if !a.json{print($0)}}
+  return report(a,["runId":o.runID,"result":r.result,"message":r.message,"exitCode":Int(r.code)].merging(r.extra){$1})
  }
  /// Hidden: the coordinator itself (`thermo update _run`), started by apply/rollback/the GUI.
  static func runCommand(_ a:CLIArgs)throws->Int32{
