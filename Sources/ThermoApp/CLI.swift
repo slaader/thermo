@@ -42,8 +42,17 @@ enum ThermoCLI {
     guard let sensors=thermo_sensors_create() else{throw ThermoCore.WireError.invalid};defer{thermo_sensors_destroy(sensors)}
     var h=thermo_hardware();thermo_sensors_read(sensors,&h)
     let pressure=MemoryPressure.level(kernel:h.memory_pressure)
-    let info:[String:Any]=["gpuPercent":h.gpu_percent.isFinite ? h.gpu_percent:NSNull(),"gpuMem":h.gpu_memory_used>0 ? h.gpu_memory_used:NSNull(),"gpuMemAlloc":h.gpu_memory_alloc>0 ? h.gpu_memory_alloc:NSNull(),
+    var info:[String:Any]=["gpuPercent":h.gpu_percent.isFinite ? h.gpu_percent:NSNull(),"gpuMem":h.gpu_memory_used_valid != 0 ? h.gpu_memory_used:NSNull(),"gpuMemAlloc":h.gpu_memory_alloc_valid != 0 ? h.gpu_memory_alloc:NSNull(),
                            "memPressure":pressure.map{$0 as Any} ?? NSNull(),"memPressureKernel":h.memory_pressure,"swapUsed":h.swap_valid != 0 ? h.swap_used:NSNull(),"memUsed":h.memory_used,"memTotal":h.memory_total]
+    if let detail=MemoryBreakdown.capture(h){info["memoryBreakdown"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(detail));info["memoryBreakdownDerived"]=["appsAndSystem":detail.appsAndSystem as Any? ?? NSNull(),"available":detail.available,"gpuAvailable":detail.gpuAvailable as Any? ?? NSNull(),"pressureName":detail.pressureName as Any? ?? NSNull()]}
+    if args.contains("--gpu-processes") {
+     var window=GPUProcessWindow()
+     if let first=GPUProcessSampler.read(){window.add(first.counters,at:Double(thermo_now_ns())/1e9);Thread.sleep(forTimeInterval:1)
+      if let second=GPUProcessSampler.read(){let now=Double(thermo_now_ns())/1e9;window.add(second.counters,at:now);let rows=window.query(at:now,seconds:1)
+       info["gpuConsumers"]=try JSONSerialization.jsonObject(with:JSONEncoder().encode(rows));info["gpuAttributedPercent"]=rows.reduce(0){$0+$1.percent};info["gpuSampleMS"]=second.wallMS;info["gpuSampleCPUms"]=second.cpuMS
+      }
+     }
+    }
     print(String(data:try JSONSerialization.data(withJSONObject:info,options:[.sortedKeys]),encoding:.utf8)!);return true
    }
    if args.contains("--disks"){print(String(data:try JSONEncoder().encode(DiskSampler.read()),encoding:.utf8)!);return true}

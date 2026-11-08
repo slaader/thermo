@@ -27,6 +27,9 @@ typedef struct {
     uint64_t memory_used, memory_total, swap_used;
     // GPU-held unified memory from IOAccelerator PerformanceStatistics, bytes; 0 = not available.
     uint64_t gpu_memory_used, gpu_memory_alloc;
+    uint64_t memory_compressed, memory_wired, memory_cached, memory_free;
+    uint64_t gpu_wired_limit; // iogpu.wired_limit_mb, bytes; 0 means use Metal/default.
+    int32_t memory_detail_valid, gpu_memory_used_valid, gpu_memory_alloc_valid;
     // Raw kern.memorystatus_vm_pressure_level (1 normal, 2 warning, 4 critical); 0 = not available.
     int32_t memory_pressure;
     // 1 when vm.swapusage was read (swap_used 0 is then a real value).
@@ -36,4 +39,12 @@ typedef struct {
 thermo_sensors *thermo_sensors_create(void);
 void thermo_sensors_destroy(thermo_sensors *);
 void thermo_sensors_read(thermo_sensors *, thermo_hardware *);
+// Read-only AGX counters, one row per AppUsage slot. Returns -1 on unavailable source,
+// -2 when capacity is insufficient (discard the partial scan), otherwise row count.
+typedef struct {
+    uint64_t registry_id, birth, gpu_ns;
+    int32_t pid, channel;
+    char name[64];
+} thermo_gpu_counter;
+int thermo_read_gpu_processes(thermo_gpu_counter *out, size_t capacity);
 #endif

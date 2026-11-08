@@ -49,7 +49,8 @@ public struct ProcessReading:Codable,Sendable {
  public var owner:Int
  public var live:Double
  public var rolling:Double
- public init(owner:Int,live:Double,rolling:Double){self.owner=owner;self.live=live;self.rolling=rolling}
+ public var gpuPercent:Double?
+ public init(owner:Int,live:Double,rolling:Double,gpuPercent:Double?=nil){self.owner=owner;self.live=live;self.rolling=rolling;self.gpuPercent=gpuPercent}
 }
 public struct HistoryReading:Codable,Sendable {
  public var id:UInt64
@@ -67,7 +68,7 @@ public struct MemoryReading:Codable,Sendable {
  public func validate()throws{guard totalBytes>0,totalBytes<=1<<50,usedBytes<=totalBytes else{throw WireError.invalid}}
 }
 public struct SharedSnapshot:Codable,Sendable {
- public var major=1,minor=3
+ public var major=1,minor=4
  public var host=HostInfo()
  public var session=""
  public var sequence:UInt64=0
@@ -95,6 +96,14 @@ public struct SharedSnapshot:Codable,Sendable {
  public var power:PowerSnapshot?
  public var topProcesses30:ProcessWindow?
  public var memory:MemoryReading?
+ // Optional 0.8 data; legacy fields and their semantics are unchanged.
+ public var memoryBreakdown:MemoryBreakdown?
+ public var trends:[TrendPoint]?
+ public var gpuConsumers:[GPUProcessReading]?
+ public var gpuAttributedPercent:Double?
+ public var gpuWindowSeconds:Int?
+ public var gpuWindows:[GPUWindowReading]?
+ public var disks:[DiskSpace]?
  public var thermal=0
  public init(){}
  public static func finite(_ x:Double,min low:Double=0,max high:Double=100)->Double?{x.isFinite && x>=low && x<=high ? x:nil}
@@ -113,7 +122,12 @@ public struct SharedSnapshot:Codable,Sendable {
   else{throw WireError.invalid}
   func valid(_ x:Double?,_ range:ClosedRange<Double>)->Bool{x.map{$0.isFinite && range.contains($0)} ?? true}
   guard valid(gpu,0...100),valid(gpuRolling,0...100),valid(cpuTemperature,(-30)...150),valid(gpuTemperature,(-30)...150),valid(temperatureRolling,(-30)...150) else{throw WireError.invalid}
-  try power?.validate();try topProcesses30?.validate(cores:host.cores);try memory?.validate()
+  try power?.validate();try topProcesses30?.validate(cores:host.cores);try memory?.validate();try memoryBreakdown?.validate()
+  guard (trends?.count ?? 0)<=60,(gpuConsumers?.count ?? 0)<=256,(disks?.count ?? 0)<=32,
+        (gpuWindows?.count ?? 0)<=4,Set(gpuWindows?.map(\.seconds) ?? []).count==(gpuWindows?.count ?? 0),
+        Set(gpuConsumers?.map(\.owner) ?? []).count==(gpuConsumers?.count ?? 0),
+        valid(gpuAttributedPercent,0...1_000_000),gpuWindowSeconds.map({[1,5,10,30].contains($0)}) ?? true else{throw WireError.invalid}
+  try gpuWindows?.forEach{try $0.validate()};try trends?.forEach{try $0.validate()};try gpuConsumers?.forEach{try $0.validate()};try disks?.forEach{try $0.validate()}
   let kinds:Set<String>=["application","idle","system","interrupt","unattributed","other"]
   guard Set(owners.map(\.identity)).count==owners.count,
         owners.allSatisfy({$0.name.utf8.count<=256 && !$0.name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) && kinds.contains($0.identity.kind) && (-8...Int(Int32.max)).contains($0.identity.pid)}),
@@ -124,7 +138,7 @@ public struct SharedSnapshot:Codable,Sendable {
    for row in core.shares{guard owners.indices.contains(row.owner),row.ns<=spanNS,sum<=spanNS-row.ns else{throw WireError.invalid};sum += row.ns}
    if attributionIncluded && traceAvailable{guard sum==spanNS else{throw WireError.invalid}}
   }
-  guard processes.allSatisfy({owners.indices.contains($0.owner) && $0.live.isFinite && $0.rolling.isFinite && (0...Double(host.cores)).contains($0.live) && (0...Double(host.cores)).contains($0.rolling)}),
+  guard processes.allSatisfy({owners.indices.contains($0.owner) && valid($0.gpuPercent,0...1_000_000) && $0.live.isFinite && $0.rolling.isFinite && (0...Double(host.cores)).contains($0.live) && (0...Double(host.cores)).contains($0.rolling)}),
         history.allSatisfy({valid($0.cpu,0...100) && valid($0.gpu,0...100) && valid($0.temperature,(-30)...150)}) else{throw WireError.invalid}
  }
 }

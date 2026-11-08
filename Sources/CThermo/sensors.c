@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <libproc.h>
+#include <sys/proc_info.h>
+#include <stdio.h>
 
 // Read-only AppleSMC ABI. Never issue write/fan-control commands.
 typedef struct {uint8_t major,minor,build,reserved;uint16_t release;} smc_version;
@@ -81,9 +84,9 @@ void thermo_sensors_read(thermo_sensors *s,thermo_hardware *h) {
             // Same dictionary: unified memory the GPU driver holds ("In use") and has reserved ("Alloc").
             int64_t bytes;
             value=CFDictionaryGetValue((CFDictionaryRef)stats,CFSTR("In use system memory"));
-            if(value && CFGetTypeID(value)==CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)value,kCFNumberSInt64Type,&bytes) && bytes>0)h->gpu_memory_used=(uint64_t)bytes;
+            if(value && CFGetTypeID(value)==CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)value,kCFNumberSInt64Type,&bytes) && bytes>=0){h->gpu_memory_used=(uint64_t)bytes;h->gpu_memory_used_valid=1;}
             value=CFDictionaryGetValue((CFDictionaryRef)stats,CFSTR("Alloc system memory"));
-            if(value && CFGetTypeID(value)==CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)value,kCFNumberSInt64Type,&bytes) && bytes>0)h->gpu_memory_alloc=(uint64_t)bytes;
+            if(value && CFGetTypeID(value)==CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)value,kCFNumberSInt64Type,&bytes) && bytes>=0){h->gpu_memory_alloc=(uint64_t)bytes;h->gpu_memory_alloc_valid=1;}
         }if(stats)CFRelease(stats);
     }
     h->gpu_cpu_ms=(thermo_thread_cpu_ns()-phase)/1e6;phase=thermo_thread_cpu_ns();
@@ -95,8 +98,51 @@ void thermo_sensors_read(thermo_sensors *s,thermo_hardware *h) {
         // anonymous pages on the inactive queue (a loaded but idle model: 122 GiB reported while the GPU
         // had 150 GiB allocated) and counted file cache on the active queue, which Activity Monitor leaves out.
         h->memory_used=thermo_memory_used_pages(&vm)*page;
+        h->memory_compressed=(uint64_t)vm.compressor_page_count*page;
+        h->memory_wired=(uint64_t)vm.wire_count*page;
+        h->memory_cached=(uint64_t)vm.external_page_count*page;
+        h->memory_free=(uint64_t)vm.free_count*page;
+        h->memory_detail_valid=1;
     }
+    uint64_t limit=0;len=sizeof(limit);if(!sysctlbyname("iogpu.wired_limit_mb",&limit,&len,NULL,0) && limit>0 && limit<=UINT64_MAX/(1024*1024))h->gpu_wired_limit=limit*1024*1024;
     struct xsw_usage swap;len=sizeof(swap);if(!sysctlbyname("vm.swapusage",&swap,&len,NULL,0)){h->swap_used=swap.xsu_used;h->swap_valid=1;}
     int32_t pressure=0;len=sizeof(pressure);if(!sysctlbyname("kern.memorystatus_vm_pressure_level",&pressure,&len,NULL,0) && (pressure==1 || pressure==2 || pressure==4))h->memory_pressure=pressure;
     h->system_cpu_ms=(thermo_thread_cpu_ns()-phase)/1e6;
+}
+
+
+int thermo_read_gpu_processes(thermo_gpu_counter *out,size_t capacity) {
+    // AGX user clients are not registered services: walk IOAccelerator's IOService subtree.
+    io_service_t accelerator=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("IOAccelerator"));
+    if(!accelerator)return -1;
+    io_iterator_t iter=0;
+    kern_return_t status=IORegistryEntryCreateIterator(accelerator,kIOServicePlane,kIORegistryIterateRecursively,&iter);
+    IOObjectRelease(accelerator);if(status!=KERN_SUCCESS)return -1;
+    size_t written=0;io_registry_entry_t entry;int overflow=0,saw_agx=0;
+    struct {int pid;uint64_t birth;} births[1024];size_t birth_count=0;
+    while((entry=IOIteratorNext(iter))) {
+        if(!IOObjectConformsTo(entry,"AGXDeviceUserClient")){IOObjectRelease(entry);continue;}
+        saw_agx=1;
+        CFTypeRef creator=IORegistryEntryCreateCFProperty(entry,CFSTR("IOUserClientCreator"),kCFAllocatorDefault,0);
+        CFTypeRef usage=IORegistryEntryCreateCFProperty(entry,CFSTR("AppUsage"),kCFAllocatorDefault,0);
+        char text[256]={0};int pid=0;char name[64]={0};uint64_t registry=0,birth=0;
+        if(creator && CFGetTypeID(creator)==CFStringGetTypeID() && CFStringGetCString(creator,text,sizeof(text),kCFStringEncodingUTF8))sscanf(text,"pid %d, %63[^\n]",&pid,name);
+        if(pid>0 && usage && CFGetTypeID(usage)==CFArrayGetTypeID() && IORegistryEntryGetRegistryEntryID(entry,&registry)==KERN_SUCCESS){
+            int found=0;for(size_t i=0;i<birth_count;i++)if(births[i].pid==pid){birth=births[i].birth;found=1;break;}
+            if(!found){struct proc_bsdinfo info={0};if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info))==(int)sizeof(info))birth=info.pbi_start_tvsec*1000000ull+info.pbi_start_tvusec;
+                if(birth_count<1024){births[birth_count].pid=pid;births[birth_count++].birth=birth;}}
+            // An exited/protected PID with no verified birth cannot safely join the CPU identity.
+            if(birth)for(CFIndex i=0;i<CFArrayGetCount(usage);i++){
+                CFTypeRef row=CFArrayGetValueAtIndex(usage,i);int64_t ns=0;
+                if(CFGetTypeID(row)!=CFDictionaryGetTypeID())continue;
+                CFTypeRef value=CFDictionaryGetValue(row,CFSTR("accumulatedGPUTime"));
+                if(!value || CFGetTypeID(value)!=CFNumberGetTypeID() || !CFNumberGetValue(value,kCFNumberSInt64Type,&ns) || ns<0)continue;
+                if(written==capacity){overflow=1;break;}
+                thermo_gpu_counter *c=&out[written++];*c=(thermo_gpu_counter){.registry_id=registry,.birth=birth,.gpu_ns=(uint64_t)ns,.pid=pid,.channel=(int32_t)i};strlcpy(c->name,name,sizeof(c->name));
+            }
+        }
+        if(creator)CFRelease(creator);if(usage)CFRelease(usage);IOObjectRelease(entry);
+        if(overflow)break;
+    }
+    int valid=IOIteratorIsValid(iter);IOObjectRelease(iter);return overflow ? -2:(!saw_agx || !valid) ? -1:(int)written;
 }

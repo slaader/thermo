@@ -11,8 +11,8 @@ public struct Sample:Sendable {
  public var power:Double?
  public var gpuMem:UInt64?        // bytes of unified memory the GPU holds ("In use system memory")
  public var gpuMemAlloc:UInt64?   // bytes of unified memory the GPU driver has allocated ("Alloc system memory")
- // Both GPU memory values: the sensor reports 0 when the key is missing or not positive; the collector then
- // passes nil, so 0 never reaches the wire from Thermo. A 0 received from a peer is valid and kept as is.
+ // Missing keys stay nil. Since 0.8 the sensor tracks availability separately so a measured zero is
+ // preserved too (zero was already valid on the wire). Existing field names, units and meanings stay unchanged.
  public var memPressure:Int?      // MemoryPressure level 0 normal, 1 warning, 2 critical
  public var swapUsed:UInt64?      // bytes
  public init(unix:Double,cpu:Double?=nil,gpu:Double?=nil,cpuTemp:Double?=nil,gpuTemp:Double?=nil,memUsed:UInt64?=nil,memTotal:UInt64?=nil,power:Double?=nil,gpuMem:UInt64?=nil,memPressure:Int?=nil,swapUsed:UInt64?=nil,gpuMemAlloc:UInt64?=nil){self.unix=unix;self.cpu=cpu;self.gpu=gpu;self.cpuTemp=cpuTemp;self.gpuTemp=gpuTemp;self.memUsed=memUsed;self.memTotal=memTotal;self.power=power;self.gpuMem=gpuMem;self.memPressure=memPressure;self.swapUsed=swapUsed;self.gpuMemAlloc=gpuMemAlloc}
@@ -129,8 +129,15 @@ public struct DiskSpace:Codable,Sendable,Equatable {
  public var total:UInt64
  public var free:UInt64
  public var used:UInt64
+ // Optional since 0.8: physical BSD device, allocated data and remaining used space, bytes.
+ public var physicalDevice:String?
+ public var dataUsed:UInt64?,systemUsed:UInt64?
+ public var temperature:Double? // Celsius; omitted without a verified per-device sensor.
  public init(name:String,mount:String,fs:String,total:UInt64,free:UInt64){self.name=name;self.mount=mount;self.fs=fs;self.total=total;self.free=min(free,total);self.used=total-min(free,total)}
- public func validate()throws{guard name.utf8.count<=256,mount.utf8.count<=1024,fs.utf8.count<=32,total<=1<<60,free<=total,used==total-free else{throw WireError.invalid}}
+ public func validate()throws{guard name.utf8.count<=256,mount.utf8.count<=1024,fs.utf8.count<=32,total<=1<<60,free<=total,used==total-free,
+  physicalDevice.map({$0.utf8.count<=128}) ?? true,dataUsed.map({$0<=used}) ?? true,systemUsed.map({$0<=used}) ?? true,
+  (dataUsed == nil && systemUsed == nil) || (dataUsed != nil && systemUsed != nil && dataUsed! == used-systemUsed!),
+  temperature.map({$0.isFinite && (-30...150).contains($0)}) ?? true else{throw WireError.invalid}}
 }
 public struct MountInfo:Sendable {
  public var mount:String,device:String,fs:String,total:UInt64,free:UInt64,local:Bool
@@ -139,7 +146,7 @@ public struct MountInfo:Sendable {
 }
 public enum DiskGrouping {
  static let ignoredFS:Set<String>=["devfs","devicefs","autofs","nullfs","fdesc","lifs","synthfs","tmpfs","bindfs"]
- static func hidden(_ mount:String)->Bool{mount.hasPrefix("/System/Volumes/") || mount.hasPrefix("/private/var/") || mount=="/dev"}
+ static func hidden(_ mount:String)->Bool{mount.hasPrefix("/System/Volumes/") || mount.hasPrefix("/private/var/") || mount.contains("/CoreSimulator/") || mount.contains("/Cryptexes/") || mount=="/dev"}
  // APFS volumes share their container's space, so one row per container (for example disk3),
  // shown under its most visible mount ("/" first). Containers with only system mounts are skipped.
  public static func containerKey(_ m:MountInfo)->String{

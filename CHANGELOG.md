@@ -15,6 +15,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   "Thermo aktualizováno na …" instead of staying hidden in the background.
 
 ### Added
+- Per-process GPU-time attribution (IOKit AGXDeviceUserClient, no sudo; not yet verified against
+  Activity Monitor), ten-minute utilization and memory trends (10 s points), detailed unified-memory
+  accounting and physical-disk capacity breakdowns with optional SSD temperatures (Docs/DATA-0.8.md).
+  Sharing carries them as backward-compatible optional fields.
 - Glass design: on macOS 26+ the cards of every window are Liquid Glass (`NSGlassEffectView`) over a
   translucent window that blurs the desktop, the push buttons use the glass bezel, and desktop
   widgets are a single glass pane. Before macOS 26 a translucent material is used instead. Light and

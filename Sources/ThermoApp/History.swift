@@ -3,30 +3,83 @@ import Darwin
 import ThermoCore
 import DiskArbitration
 
-// Disk space for every local container, read with getmntinfo/statfs (no sensors, no privileges).
+// Disk Arbitration supplies identity/media size, APFS supplies shared-container allocation.
+// Slow metadata runs only on HistoryEngine.diskQueue, never the 4 Hz collector queue.
 enum DiskSampler {
  static func read()->[DiskSpace]{
   var pointer:UnsafeMutablePointer<statfs>?
   let count=getmntinfo(&pointer,MNT_NOWAIT);guard count>0,let pointer else{return []}
-  var mounts:[MountInfo]=[]
   let session=DASessionCreate(kCFAllocatorDefault)
-  // Disk images (installers, mounted .dmg) report the "Disk Image" device model or protocol.
-  func image(_ device:String)->Bool{
-   guard let session,device.hasPrefix("/dev/disk"),let disk=DADiskCreateFromBSDName(kCFAllocatorDefault,session,String(device.dropFirst(5))),let info=DADiskCopyDescription(disk) as? [String:Any] else{return false}
-   return [kDADiskDescriptionDeviceModelKey,kDADiskDescriptionDeviceProtocolKey].contains{(info[$0 as String] as? String)?.trimmingCharacters(in:.whitespaces)=="Disk Image"}
+  var descriptions:[String:[String:Any]]=[:]
+  func description(_ device:String)->[String:Any]{
+   let bsd=device.hasPrefix("/dev/") ? String(device.dropFirst(5)):device
+   if let cached=descriptions[bsd]{return cached}
+   guard let session,let disk=DADiskCreateFromBSDName(kCFAllocatorDefault,session,bsd),let info=DADiskCopyDescription(disk) as? [String:Any] else{return [:]}
+   descriptions[bsd]=info;return info
   }
+  func whole(_ device:String)->String{device.replacingOccurrences(of:"^(/dev/)?(disk[0-9]+).*$",with:"$2",options:.regularExpression)}
+  struct Container {var device:String,physical:String,total:UInt64,free:UInt64,data:UInt64}
+  var containers:[String:Container]=[:]
+  let apfs=BoundedProcess.run("/usr/sbin/diskutil",["apfs","list","-plist"],timeout:4,maxOutput:2<<20)
+  if apfs.ok,!apfs.truncated,let plist=try? PropertyListSerialization.propertyList(from:Data(apfs.output.utf8),options:[],format:nil) as? [String:Any]{
+   for c in plist["Containers"] as? [[String:Any]] ?? [] {
+    guard let device=c["ContainerReference"] as? String,let stores=c["PhysicalStores"] as? [[String:Any]],stores.count==1,
+          let store=stores.first?["DeviceIdentifier"] as? String else{continue}
+    var data:UInt64=0
+    for v in c["Volumes"] as? [[String:Any]] ?? [] {
+     let roles=v["Roles"] as? [String] ?? []
+     if roles.isEmpty || roles.contains("Data"){data+=(v["CapacityInUse"] as? NSNumber)?.uint64Value ?? 0}
+    }
+    containers[device]=Container(device:device,physical:whole(store),total:(c["CapacityCeiling"] as? NSNumber)?.uint64Value ?? 0,
+      free:(c["CapacityFree"] as? NSNumber)?.uint64Value ?? 0,data:data)
+   }
+  }
+  func physical(_ device:String)->String{let key=whole(device);return containers[key]?.physical ?? key}
+  func image(_ device:String)->Bool{
+   [description(device),description(physical(device))].contains{info in
+    [kDADiskDescriptionDeviceModelKey,kDADiskDescriptionDeviceProtocolKey].contains{key in
+     let value=(info[key as String] as? String ?? "").lowercased().replacingOccurrences(of:" ",with:"")
+     return value.contains("diskimage") || value.contains("simulator")
+    }
+   }
+  }
+  var mounts:[MountInfo]=[]
   for i in 0..<Int(count){
    var s=pointer[i]
    func text<T>(_ value:inout T)->String{withUnsafePointer(to:&value){$0.withMemoryRebound(to:CChar.self,capacity:MemoryLayout<T>.size){String(cString:$0)}}}
-   let size=UInt64(s.f_bsize)
-   mounts.append(MountInfo(mount:text(&s.f_mntonname),device:text(&s.f_mntfromname),fs:text(&s.f_fstypename),total:UInt64(s.f_blocks)*size,free:UInt64(s.f_bavail)*size,local:(s.f_flags & UInt32(MNT_LOCAL)) != 0,
-    readOnly:(s.f_flags & UInt32(MNT_RDONLY)) != 0,browsable:(s.f_flags & UInt32(MNT_DONTBROWSE))==0,image:false))
-   if let last=mounts.last,last.local,last.fs != "devfs"{mounts[mounts.count-1].image=image(last.device)}
+   let size=UInt64(s.f_bsize),device=text(&s.f_mntfromname)
+   guard device.hasPrefix("/dev/disk") else{continue}
+   mounts.append(MountInfo(mount:text(&s.f_mntonname),device:device,fs:text(&s.f_fstypename),total:UInt64(s.f_blocks)*size,free:UInt64(s.f_bavail)*size,local:(s.f_flags & UInt32(MNT_LOCAL)) != 0,
+    readOnly:(s.f_flags & UInt32(MNT_RDONLY)) != 0,browsable:(s.f_flags & UInt32(MNT_DONTBROWSE))==0,image:device.hasPrefix("/dev/disk") ? image(device):false))
   }
-  return DiskGrouping.group(mounts).prefix(32).map{group in
-   let url=URL(fileURLWithPath:group.primary.mount)
-   let name=(try? url.resourceValues(forKeys:[.volumeLocalizedNameKey]))?.volumeLocalizedName ?? group.primary.mount
-   return DiskSpace(name:String(name.prefix(128)),mount:group.primary.mount,fs:group.primary.fs,total:group.primary.total,free:group.primary.free)
+  let groups=DiskGrouping.group(mounts)
+  var devices:[String:[MountInfo]]=[:]
+  for group in groups{devices[physical(group.primary.device),default:[]].append(group.primary)}
+  return devices.keys.sorted().prefix(32).compactMap{device in
+   let visible=devices[device]!,primary=visible.first{$0.mount=="/"} ?? visible[0]
+   let media=description(device),mediaSize=(media[kDADiskDescriptionMediaSizeKey as String] as? NSNumber)?.uint64Value
+   let physicalContainers=containers.values.filter{$0.physical==device}
+   var total:UInt64=0,free:UInt64=0,data:UInt64=0
+   for c in physicalContainers{total+=c.total;free+=min(c.free,c.total);data+=min(c.data,c.total-min(c.free,c.total))}
+   for m in visible where m.fs != "apfs" || containers[whole(m.device)]==nil{total+=m.total;free+=min(m.free,m.total);data+=m.total-min(m.free,m.total)}
+   // Include partition table, recovery and other unmounted system space in System and other.
+   total=max(total,mediaSize ?? 0);guard total>0 else{return nil};free=min(free,total);data=min(data,total-free)
+   let model=(media[kDADiskDescriptionDeviceModelKey as String] as? String)?.trimmingCharacters(in:.whitespaces)
+   let volume=(try? URL(fileURLWithPath:primary.mount).resourceValues(forKeys:[.volumeLocalizedNameKey]))?.volumeLocalizedName
+   var row=DiskSpace(name:String((model?.isEmpty==false ? model!:(volume ?? device)).prefix(128)),mount:primary.mount,fs:primary.fs,total:total,free:free)
+   let knownPhysical=primary.fs != "apfs" || !physicalContainers.isEmpty
+   row.physicalDevice=knownPhysical ? device:nil
+   if knownPhysical{row.dataUsed=data;row.systemUsed=row.used-data}
+   // diskutil's optional NVMe SMART temperature is Kelvin. Unknown/proprietary keys stay nil.
+   let smart=BoundedProcess.run("/usr/sbin/diskutil",["info","-plist",device],timeout:3,maxOutput:256<<10)
+   if smart.ok,!smart.truncated,let info=try? PropertyListSerialization.propertyList(from:Data(smart.output.utf8),options:[],format:nil) as? [String:Any]{
+    if let values=info["SMARTDeviceSpecificKeysMayVaryNotGuaranteed"] as? [String:Any],let kelvin=(values["TEMPERATURE"] as? NSNumber)?.doubleValue,(243.15...423.15).contains(kelvin){row.temperature=kelvin-273.15}
+    if knownPhysical,(info["WholeDisk"] as? Bool)==true,let unpartitioned=(info["FreeSpace"] as? NSNumber)?.uint64Value,unpartitioned>0{
+     row.free=min(row.total,row.free+min(unpartitioned,row.total-row.free));row.used=row.total-row.free
+     row.dataUsed=min(data,row.used);row.systemUsed=row.used-row.dataUsed!
+    }
+   }
+   return row
   }
  }
 }
@@ -75,6 +128,9 @@ final class MinuteStore {
 // Lives on the telemetry queue. Fed with every 250 ms sample.
 final class HistoryEngine {
  private var seconds=SecondAggregator(),ring=ReadingRing(capacity:300),minutes=MinuteAggregator()
+ private var trendRing=TrendRing()
+ var trends:[TrendPoint]{trendRing.points}
+ func resetTrends(){seconds=SecondAggregator();trendRing=TrendRing()}
  private var disks:[DiskSpace]=[],disksAt:Double?
  let store=MinuteStore()
  private let queue:DispatchQueue
@@ -82,14 +138,14 @@ final class HistoryEngine {
  private var diskTimer:DispatchSourceTimer?
  init(queue:DispatchQueue){
   self.queue=queue
-  let t=DispatchSource.makeTimerSource(queue:diskQueue);t.schedule(deadline:.now()+1,repeating:60,leeway:.seconds(2))
+  let t=DispatchSource.makeTimerSource(queue:diskQueue);t.schedule(deadline:.now()+1,repeating:15,leeway:.seconds(1))
   t.setEventHandler{[weak self] in let value=DiskSampler.read(),at=Date().timeIntervalSince1970;self?.queue.async{[weak self] in self?.disks=value;self?.disksAt=at}}
   diskTimer=t;t.resume()
  }
  deinit{diskTimer?.cancel()}
  func ingest(_ sample:Sample){
   guard let reading=seconds.add(sample) else{return}
-  let stored=ring.append(reading)
+  let stored=ring.append(reading);trendRing.add(stored)
   if var row=minutes.add(stored){row.disks=disks.isEmpty ? nil:disks;store.append(row)}
  }
  func samples(after:ReadingCursor?,session:String,limit:Int)->SamplesReply{

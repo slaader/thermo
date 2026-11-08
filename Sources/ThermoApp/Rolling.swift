@@ -8,6 +8,7 @@ struct ProcessMetric {
     let rollingCores: Double
     let spark: [Double?]
     var hasRolling = true
+    var gpuPercent: Double? = nil
 }
 struct CoreSegment { let key: OwnerKey; let name: String; let color: Int; let percent: Double }
 struct CoreMetric {
