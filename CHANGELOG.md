@@ -5,7 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
-## [Unreleased]
+## [0.8.1] - 2026-11-08 (build 103)
 
 ### Added
 - `thermo update` brings the main window back after the restart when it was open before the update,
