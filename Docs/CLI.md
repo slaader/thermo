@@ -128,6 +128,7 @@ only without `--json`.
 | 14 | The update feed or archive could not be fetched |
 | 15 | Updates are not configured (no feed URL or no trusted key) |
 | 16 | A rollback or recovery ran but the app or the root helpers could not be verified; it stays pending and `thermo update status` retries it |
+| 17 | Degraded: the root collectors are not running and could not be restarted (no sudoers rule); `update apply/rollback` change nothing, `update status` reports it |
 
 `hosts test` keeps its legacy codes (3 = no samples received).
 
