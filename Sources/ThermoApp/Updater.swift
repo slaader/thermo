@@ -20,8 +20,8 @@ enum Updater {
  static let rootDir="/Library/PrivilegedHelperTools/cz.sgdovin.Thermo"
  static let rootInstaller=rootDir+"/thermo-update-root"
  static let simulationMarker=".thermo-simulation-root"
- static let simulationFlags=["--simulate","--test-fail-health","--test-health-hang","--test-no-sudo","--test-root-fail-install","--test-root-fail-restore","--test-no-atomic-swap"]
- static let simulationOptions=["--test-inject","--test-health-delay"]
+ static let simulationFlags=["--simulate","--test-fail-health","--test-health-hang","--test-no-sudo","--test-root-fail-install","--test-root-fail-restore","--test-root-fail-verify","--test-no-atomic-swap"]
+ static let simulationOptions=["--test-inject","--test-health-delay","--test-root-crash"]
  /// Hidden test hooks accepted by apply/rollback/_run (only with --simulate).
  static var testFlags:[String]{simulationFlags.filter{$0 != "--simulate"}+simulationOptions}
 
@@ -334,8 +334,30 @@ enum Updater {
   }
  }
  struct RootCall{var result:BoundedProcess.Result;var manual:String}
+ /// Simulation hook (--test-no-sudo): every privileged call fails as `sudo -n` without authorisation would.
+ nonisolated(unsafe) static var simulateNoSudo=false
+ /// A transaction that changes root helpers needs root for the install AND for a possible rollback,
+ /// so the authorisation is verified in the process that will run the transaction, before any change.
+ /// Matching helper hashes are not enough. There is deliberately no manual "install the helpers
+ /// first" command: it would leave a half state that the unprivileged rerun could not roll back.
+ static func requireRootAuthorisation(_ s:Settings,_ o:RunOptions,why:String,command:String)throws{
+  if !s.simulate && !rootInstallerTrusted(){
+   throw CLIError.failed("\(why), but the root-owned installer \(rootInstaller) is not installed. Run Tools/install-local.sh once on this Mac, then rerun.",ExitCode.rootStepRequired)
+  }
+  let pre=root(s,["preflight"],timeout:30)
+  guard pre.result.ok else{
+   log(s,"root preflight failed: \(pre.result.output)")
+   throw CLIError.failed("""
+    \(why), and root authorisation for the install and a possible rollback is not available here ('sudo -n \(rootInstaller) preflight' failed). Nothing was changed.
+    Run it in a terminal, where sudo can ask for the password once and the whole transaction (including any rollback) runs in that terminal:
+      sudo \(rootInstaller) preflight && \(command)
+    or allow passwordless sudo for the root installer (Docs/UPDATES.md, "Root installer").
+    """,ExitCode.rootStepRequired)
+  }
+ }
  static func root(_ s:Settings,_ args:[String],env:[String:String]=[:],timeout:Double=240)->RootCall{
   let manual="sudo "+([rootInstaller]+args).map(shellQuote).joined(separator:" ")
+  if s.simulate && simulateNoSudo{return RootCall(result:.init(status:1,output:"sudo: a password is required (test)",timedOut:false),manual:manual+" (simulation)")}
   if s.simulate{
    var e=["PATH":"/usr/bin:/bin:/usr/sbin:/sbin"];e.merge(env){$1}
    return RootCall(result:BoundedProcess.run(simRootBinary(s),args+["--sim-root",s.helperRoot],timeout:timeout,environment:e),manual:manual+" (simulation)")
@@ -422,7 +444,14 @@ enum Updater {
    log("health: build \(want.build), agent pid \(pid) running")
    return nil
   }
-  var rootEnv:[String:String]{o.rootFail.isEmpty ? [:]:["THERMO_SIM_ROOT_FAIL":o.rootFail]}
+  var rootEnv:[String:String]{
+   var e:[String:String]=[:]
+   if !o.rootFail.isEmpty{e["THERMO_SIM_ROOT_FAIL"]=o.rootFail}
+   return e
+  }
+  /// The simulated root crash (--test-root-crash) hits only the forward helper step, so the
+  /// rollback that follows shows whether the interrupted root operation left the old pair restorable.
+  var rootInstallEnv:[String:String]{var e=rootEnv;if !o.rootCrash.isEmpty{e["THERMO_SIM_ROOT_CRASH"]=o.rootCrash};return e}
   func applyHelpers(_ j:UpdateJournal)throws{
    guard let want=j.helpersAfter else{return}
    // A rollback restores the root-owned previous pair; only an install brings new (signed) helpers.
@@ -432,7 +461,7 @@ enum Updater {
    }
    let app=URL(fileURLWithPath:j.candidate)
    let r=Updater.root(s,["install-helpers","--envelope",o.envelopePath,"--trace",app.path+"/Contents/Helpers/thermo-trace","--agent",app.path+"/Contents/Helpers/thermo-agent",
-                         "--trace-sha",want.trace,"--agent-sha",want.agent,"--uid",uid],env:rootEnv)
+                         "--trace-sha",want.trace,"--agent-sha",want.agent,"--uid",uid],env:rootInstallEnv)
    log("root install-helpers: exit \(r.result.status) \(r.result.output.trimmingCharacters(in:.whitespacesAndNewlines))")
    guard r.result.ok,Updater.installedHelpers(s)==want else{throw CLIError.failed("root installer could not install the helpers (exit \(r.result.status)): \(r.result.output.trimmingCharacters(in:.whitespacesAndNewlines))",ExitCode.failure)}
   }
@@ -460,6 +489,7 @@ enum Updater {
   var failHealth=false,healthHang=false,noSudo=false,atomicSwap=true
   var healthDelay:Double=0
   var rootFail=""
+  var rootCrash=""
   var label:String?
   var envelopePath=""
   init(){}
@@ -468,7 +498,8 @@ enum Updater {
    allowQuarantined=a.flags.contains("--allow-quarantined")
    failHealth=a.flags.contains("--test-fail-health");healthHang=a.flags.contains("--test-health-hang");noSudo=a.flags.contains("--test-no-sudo")
    atomicSwap = !a.flags.contains("--test-no-atomic-swap")
-   rootFail=a.flags.contains("--test-root-fail-install") ? "install":a.flags.contains("--test-root-fail-restore") ? "restore":""
+   rootFail=a.flags.contains("--test-root-fail-install") ? "install":a.flags.contains("--test-root-fail-restore") ? "restore":a.flags.contains("--test-root-fail-verify") ? "verify-after-install":""
+   rootCrash=a.opt("--test-root-crash") ?? ""
    if let d=a.opt("--test-health-delay"){guard let v=Double(d),(0...600).contains(v) else{throw CLIError.usage("--test-health-delay needs 0–600 seconds")};healthDelay=v}
    if let f=a.opt("--test-inject"){guard let p=UpdateFaults.parse(f) else{throw CLIError.usage("--test-inject: crash-after:<step> or fail:<step>; steps: \(UpdateFaults.crashPoints.joined(separator:", "))")};faults=p;faultText=f}
    if let r=a.opt("--run-id"){guard r.count<=64,r.allSatisfy({$0.isLetter || $0.isNumber || $0=="-"}) else{throw CLIError.usage("bad --run-id")};runID=r}
@@ -484,7 +515,8 @@ enum Updater {
    if let b=expectBuild{l+=["--expect-build",String(b)]};if let b=expectCurrent{l+=["--expect-current",String(b)]};if let b=target{l+=["--to",String(b)]}
    if allowQuarantined{l.append("--allow-quarantined")}
    if failHealth{l.append("--test-fail-health")};if healthHang{l.append("--test-health-hang")};if noSudo{l.append("--test-no-sudo")};if !atomicSwap{l.append("--test-no-atomic-swap")}
-   if rootFail=="install"{l.append("--test-root-fail-install")};if rootFail=="restore"{l.append("--test-root-fail-restore")}
+   if rootFail=="install"{l.append("--test-root-fail-install")};if rootFail=="restore"{l.append("--test-root-fail-restore")};if rootFail=="verify-after-install"{l.append("--test-root-fail-verify")}
+   if !rootCrash.isEmpty{l+=["--test-root-crash",rootCrash]}
    if healthDelay>0{l+=["--test-health-delay",String(healthDelay)]};if let f=faultText{l+=["--test-inject",f]}
    if let label{l+=["--label",label]}
    return l
@@ -510,8 +542,11 @@ enum Updater {
  static func coordinate(_ s:Settings,_ o0:RunOptions,say:@escaping(String)->Void)->RunResult{
   var o=o0
   let r:RunResult
+  if s.simulate{simulateNoSudo=o.noSudo}
   if let fd=try? tryLock(s){
-   defer{close(fd)}
+   // An inline coordinator (terminal) must not be cut short by Ctrl-C or a closed terminal.
+   let oldInt=signal(SIGINT,SIG_IGN),oldHup=signal(SIGHUP,SIG_IGN)
+   defer{close(fd);signal(SIGINT,oldInt);signal(SIGHUP,oldHup)}
    log(s,"run \(o.runID) \(o.mode) started (simulate=\(s.simulate))")
    do{r=try coordinateLocked(s,&o,say:say)}
    catch let c as SimulatedCrash{
@@ -533,12 +568,15 @@ enum Updater {
   try prepareState(s)
   if s.simulate{try prepareSimulationRoot(s)}
   cleanupStaleJobs(s,except:o.label)
+  // Policy of the last transaction again (idempotent): covers a crash between its journal and policy.json.
+  if let last=UpdateTransaction.load(s.journalURL){finalize(s,last)}
   // 1. An interrupted transaction is recovered before anything else.
   if let pending=pendingJournal(s){
    say("Recovering an interrupted \(pending.mode.rawValue) (\(pending.from.build) → \(pending.to.build), phase \(pending.phase.rawValue))")
    let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o),journal:pending)
    t.atomicSwap=o.atomicSwap
    let j=try t.recover()
+   finalize(s,j)
    cleanupTransaction(s,j)
    if j.pending || j.result=="rollback_incomplete"{return result(of:j)}
    say("Recovered: \(j.result ?? "?") — \(j.message)")
@@ -556,25 +594,14 @@ enum Updater {
   if let want=o.expectBuild,want != c.manifest.build{throw CLIError.failed("the feed now offers build \(c.manifest.build), not the confirmed build \(want); run 'thermo update' again",ExitCode.failure)}
   let staged=try stage(s,c,say:say)
   o.envelopePath=staged.envelope.path
-  // 2. Root step needed? Decide and preflight before any mutation.
+  // 2. Root step needed? Decide, and verify root authorisation in THIS process, before any change.
   let installedNow=installedHelpers(s),after=c.manifest.helpers.pair
-  // Helpers already match the new build (the manual `sudo … install-helpers` fallback ran): the
-  // pair to restore on rollback is the one the installed app needs, which the root installer kept.
+  // If the helpers already match the new build (installed out of band), the pair to restore on
+  // rollback is the one the installed app needs (the root installer keeps it).
   let before=installedNow==after ? (appHelpers(s.app) ?? installedNow):(installedNow ?? appHelpers(s.app))
-  if installedNow != after{
-   let before=installedNow
-   let what=[before?.trace != after.trace ? "thermo-trace":nil,before?.agent != after.agent ? "thermo-agent":nil].compactMap{$0}.joined(separator:", ")
-   let manualArgs=["install-helpers","--envelope",staged.envelope.path,"--trace",staged.app.path+"/Contents/Helpers/thermo-trace","--agent",staged.app.path+"/Contents/Helpers/thermo-agent","--trace-sha",after.trace,"--agent-sha",after.agent,"--uid",String(getuid())]
-   let manual="sudo "+([rootInstaller]+manualArgs).map(shellQuote).joined(separator:" ")
-   if !s.simulate && !rootInstallerTrusted(){
-    throw CLIError.failed("this update changes the root collector helpers (\(what)), but the root-owned installer \(rootInstaller) is not installed. Run Tools/install-local.sh once on this Mac (it installs it), then rerun 'thermo update'.",ExitCode.rootStepRequired)
-   }
-   let pre=o.noSudo ? RootCall(result:.init(status:1,output:"sudo: a password is required (test)",timedOut:false),manual:manual):root(s,["preflight"],timeout:30)
-   guard pre.result.ok else{
-    log(s,"root preflight failed: \(pre.result.output)")
-    throw CLIError.failed("this update changes the root collector helpers (\(what)) and 'sudo -n \(rootInstaller)' is not allowed here.\nRun once in a terminal (it verifies the signed manifest itself), then rerun 'thermo update':\n  \(manual)",ExitCode.rootStepRequired)
-   }
-   say("Collector helpers change (\(what)): the root-owned installer will replace them inside the transaction")
+  if before != after{
+   try requireRootAuthorisation(s,o,why:"this update changes the root collector helpers",command:"thermo update apply --no-detach")
+   say("Collector helpers change: the root-owned installer replaces them inside the transaction (root authorisation verified)")
   }else{say("Collector helpers unchanged — no root step")}
   // 3. Transaction.
   let work=s.txnDir.appendingPathComponent(o.runID)
@@ -588,8 +615,7 @@ enum Updater {
   let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,newBuild:c.manifest.build),journal:j)
   t.faults=o.faults;t.atomicSwap=o.atomicSwap
   let done=try t.run()
-  if done.result=="rolled_back"{var p=loadPolicy(s);p.quarantine(done.to.build,reason:"failed its health check",at:UpdateTransaction.now());savePolicy(s,p)}
-  if done.result=="installed"{var p=loadPolicy(s);p.release(done.to.build);savePolicy(s,p)}
+  finalize(s,done)
   cleanupTransaction(s,done)
   try? FileManager.default.removeItem(at:staged.dir)
   return result(of:done)
@@ -603,26 +629,28 @@ enum Updater {
   guard prev.build==target else{throw CLIError.failed("the previous copy is build \(prev.build), not \(target)",ExitCode.failure)}
   let cs=BoundedProcess.run("/usr/bin/codesign",["--verify","--deep","--strict",s.previous.path],timeout:120)
   guard cs.ok else{throw UpdateError.bundleMismatch("previous copy: codesign --verify failed")}
-  let before=installedHelpers(s),after=appHelpers(s.previous)
+  let installedNow=installedHelpers(s),after=appHelpers(s.previous)
+  let before=installedNow != nil && installedNow==after ? (appHelpers(s.app) ?? installedNow):(installedNow ?? appHelpers(s.app))
   if let after,before != after{
-   if !s.simulate && !rootInstallerTrusted(){throw CLIError.failed("the previous build needs different root helpers, but \(rootInstaller) is not installed; run Tools/install-local.sh with that build instead",ExitCode.rootStepRequired)}
-   let pre=o.noSudo ? RootCall(result:.init(status:1,output:"sudo: a password is required (test)",timedOut:false),manual:""):root(s,["preflight"],timeout:30)
-   guard pre.result.ok else{
-    let manual="sudo "+[rootInstaller,"restore-helpers","--trace-sha",after.trace,"--agent-sha",after.agent,"--uid",String(getuid())].map(shellQuote).joined(separator:" ")
-    throw CLIError.failed("the previous build needs its own root helpers and 'sudo -n \(rootInstaller)' is not allowed here.\nRun once in a terminal, then rerun the rollback:\n  \(manual)",ExitCode.rootStepRequired)
-   }
+   try requireRootAuthorisation(s,o,why:"build \(prev.build) needs different root collector helpers",command:"thermo update rollback --no-detach --to \(prev.build)")
   }
   let work=s.txnDir.appendingPathComponent(o.runID)
   try FileManager.default.createDirectory(at:work,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
   let j=UpdateJournal(id:o.runID,mode:.rollback,from:cur,to:prev,dest:s.app,candidate:s.previous,workDir:work,previous:nil,failedCopy:nil,
-                      helpersBefore:before ?? appHelpers(s.app),helpersAfter:after.flatMap{before==$0 ? nil:$0},simulate:s.simulate)
+                      helpersBefore:before,helpersAfter:after.flatMap{before==$0 ? nil:$0},simulate:s.simulate)
   say("Restoring \(prev.version) (build \(prev.build))")
   let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,newBuild:prev.build),journal:j)
   t.faults=o.faults;t.atomicSwap=o.atomicSwap
   let done=try t.run()
-  if done.result=="restored"{var p=loadPolicy(s);p.quarantine(cur.build,reason:"rolled back manually",at:UpdateTransaction.now());savePolicy(s,p)}
+  finalize(s,done)
   cleanupTransaction(s,done)
   return result(of:done)
+ }
+ /// The one place terminal policy (quarantine, stale-feed floor) is applied: normal completion,
+ /// recovery and every coordinator start.
+ static func finalize(_ s:Settings,_ j:UpdateJournal){
+  var p=loadPolicy(s);let before=p;p.apply(j)
+  if p != before{savePolicy(s,p);log(s,"policy after transaction \(j.id): quarantine \(p.quarantine.map{$0.build}), highest seen \(p.highestSeenBuild)")}
  }
  static func cleanupTransaction(_ s:Settings,_ j:UpdateJournal){
   guard !j.pending else{return}
@@ -675,9 +703,9 @@ enum Updater {
   guard let r=readLine()?.lowercased(),r=="y" || r=="yes" else{throw CLIError.failed("cancelled",ExitCode.actionRequired)}
  }
  /// Inline (--no-detach) or detached run, then wait for and report the result.
- static func start(_ a:CLIArgs,_ s:Settings,_ o:RunOptions,say:@escaping(String)->Void)throws->Int32{
+ static func start(_ a:CLIArgs,_ s:Settings,_ o:RunOptions,inline:Bool=false,say:@escaping(String)->Void)throws->Int32{
   var o=o;o.keepPID=getpid()
-  if a.flags.contains("--no-detach"){
+  if inline || a.flags.contains("--no-detach"){
    let r=coordinate(s,o,say:say)
    return report(a,["runId":o.runID,"result":r.result,"message":r.message,"exitCode":Int(r.code)].merging(r.extra){$1})
   }
@@ -707,6 +735,22 @@ enum Updater {
   }
   return exitCode(c.decision)
  }
+ /// The helper pair the transaction would restore on rollback, as the coordinator computes it.
+ static func rollbackPair(_ s:Settings,installed:HelperPair?,target:HelperPair?)->HelperPair?{
+  installed != nil && installed==target ? (appHelpers(s.app) ?? installed):(installed ?? appHelpers(s.app))
+ }
+ /// Root needed: verify authorisation here (exit 11 before any change) and run the coordinator in
+ /// this terminal, so this terminal's sudo authorisation also covers a rollback. (The CLI is not a
+ /// child of the LaunchAgent, so it survives the restart; the coordinator ignores Ctrl-C.)
+ static func inlineForRoot(_ a:CLIArgs,_ s:Settings,_ o:RunOptions,target:HelperPair,command:String,say:(String)->Void)throws->Bool{
+  if s.simulate{try prepareSimulationRoot(s);simulateNoSudo=o.noSudo}
+  let before=rollbackPair(s,installed:installedHelpers(s),target:target)
+  guard before != target else{return false}
+  try requireRootAuthorisation(s,o,why:"this change replaces the root collector helpers",command:command)
+  if a.flags.contains("--no-detach") || a.flags.contains("--no-wait"){return false}
+  say("Root collector helpers change: running the update in this terminal so its root authorisation covers install and rollback")
+  return true
+ }
  static func applyCommand(_ a:CLIArgs)throws->Int32{
   let s=try Settings.validated(a)
   var o=try RunOptions(args:a,mode:"install")
@@ -724,7 +768,8 @@ enum Updater {
   if !c.manifest.notes.isEmpty{say(c.manifest.notes)}
   try confirm(a,"Install \(c.offered)"+(s.simulate ? " into \(s.prefix.path)":" and restart Thermo")+"?")
   o.expectBuild=c.manifest.build
-  return try start(a,s,o,say:say)
+  let inline=try inlineForRoot(a,s,o,target:c.manifest.helpers.pair,command:"thermo update apply --no-detach",say:say)
+  return try start(a,s,o,inline:inline,say:say)
  }
  static func rollbackCommand(_ a:CLIArgs)throws->Int32{
   let s=try Settings.validated(a)
@@ -739,7 +784,10 @@ enum Updater {
   o.target=prev.build;o.expectCurrent=cur.build
   if !a.json{print("Roll back \(cur.version) (build \(cur.build)) → \(prev.version) (build \(prev.build))"+(s.simulate ? " [simulation in \(s.prefix.path)]":""))}
   try confirm(a,"Restore \(prev.version) (build \(prev.build))?")
-  return try start(a,s,o){if !a.json{print($0)}}
+  let say:(String)->Void={if !a.json{print($0)}}
+  var inline=false
+  if let target=appHelpers(s.previous){inline=try inlineForRoot(a,s,o,target:target,command:"thermo update rollback --no-detach --to \(prev.build)",say:say)}
+  return try start(a,s,o,inline:inline,say:say)
  }
  static func statusCommand(_ a:CLIArgs)throws->Int32{
   let s=a.flags.contains("--simulate") ? try Settings.validated(a):Settings(args:a)
@@ -768,6 +816,21 @@ enum Updater {
              ["Pending recovery",pending.map{"yes — \($0.result ?? "interrupted"): \($0.message)"} ?? "no"],
              ["Quarantined",quarantine.isEmpty ? "none":quarantine],["Log",s.log.path]])
   return pending?.result=="rollback_incomplete" ? ExitCode.rollbackIncomplete:ExitCode.ok
+ }
+ /// Hidden: the client's own validation of a release, for publish-release.sh (exit 0, or 12 with the
+ /// reason): the envelope verifies with the given keys, the manifest passes every client check
+ /// (schema, product, channel, final semver, URL, hashes, keys, size limits) and, with --archive, the
+ /// archive matches its signed size and SHA-256.
+ static func validateFeedCommand(_ a:CLIArgs)throws->Int32{
+  let envPath=try a.need("--envelope"),keysPath=try a.need("--keys")
+  guard let text=try? String(contentsOfFile:keysPath,encoding:.utf8) else{throw CLIError.usage("cannot read \(keysPath)")}
+  let keys=text.split(separator:"\n").map{$0.trimmingCharacters(in:.whitespaces)}.filter{!$0.isEmpty && !$0.hasPrefix("#")}
+  let data=try transfer(URL(fileURLWithPath:envPath),max:Int64(UpdateEnvelope.maxBytes),deadline:30)
+  let m=try UpdateSignature.open(envelope:data,trustedKeys:keys)
+  if let b=a.opt("--expect-build"),Int(b) != m.build{throw UpdateError.invalidManifest("build \(m.build), expected \(b)")}
+  if let archive=a.opt("--archive"){try UpdateArchive.verify(URL(fileURLWithPath:archive),manifest:m)}
+  if a.json{Out.json(["build":m.build,"version":m.version,"url":m.url,"size":m.size])}else{print("valid: \(m.version) (build \(m.build)), \(m.url)")}
+  return ExitCode.ok
  }
  /// Hidden: the coordinator itself (`thermo update _run`), started by apply/rollback/the GUI.
  static func runCommand(_ a:CLIArgs)throws->Int32{

@@ -131,6 +131,7 @@ if (( ${#PREV_KEYS} ));then
 fi
 if (( ! DRY ));then for k in $SIGNERS;do (( ${CONFIG[(Ie)$k]} )) || die "signing key $k is not in Config/UpdatePublicKeys.txt";done;fi
 
+[[ -z $BASE_URL || $BASE_URL == https://* ]] || die "--base-url must be an https:// URL (clients accept only https or feed-relative URLs)"
 # Package into a private staging directory, then publish into place.
 STAGE=$(mktemp -d "$OUT/.publish.XXXXXXXX");trap 'rm -rf -- "$STAGE"' EXIT
 ZIP_NAME="Thermo-$VERSION-$BUILD.zip"
@@ -152,10 +153,15 @@ m={'schema':2,'product':'cz.sgdovin.Thermo','channel':'stable','version':e['VERS
 print(json.dumps(m,indent=2,sort_keys=True,ensure_ascii=False))
 PY
 swift Tools/release-key.swift seal "$STAGE/manifest.json" "${KEYS[@]}" > "$STAGE/stable.json"
-# Verify the envelope with the keys the NEW app embeds (exact bytes round-trip) …
-swift Tools/release-key.swift open "$STAGE/stable.json" "${EMBEDDED[@]}" | cmp -s - "$STAGE/manifest.json" || die "envelope does not verify with the app's embedded keys"
-# … and with the keys installed Macs trust.
-if (( ${#PREV_KEYS} ));then swift Tools/release-key.swift open "$STAGE/stable.json" "${PREV_KEYS[@]}" >/dev/null || die "envelope does not verify with the previous release's keys";fi
+# Validate with the client's own code (the app being published), before writing any artefact:
+# with the keys the NEW app embeds and with the keys installed Macs (the previous release) trust.
+print -l -- "${EMBEDDED[@]}" > "$STAGE/keys-new.txt"
+VALIDATE=("$APP/Contents/MacOS/Thermo" update _validate-feed --envelope "$STAGE/stable.json" --archive "$STAGE/$ZIP_NAME" --expect-build "$BUILD")
+"${VALIDATE[@]}" --keys "$STAGE/keys-new.txt" >/dev/null || die "the client rejects this release (see above); nothing was published"
+if (( ${#PREV_KEYS} ));then
+ print -l -- "${PREV_KEYS[@]}" > "$STAGE/keys-prev.txt"
+ "${VALIDATE[@]}" --keys "$STAGE/keys-prev.txt" >/dev/null || die "the release does not verify with the previous release's keys; nothing was published"
+fi
 mkdir -p "$OUT/releases"
 mkdir "$REL" || die "$REL appeared meanwhile"
 mv "$STAGE/$ZIP_NAME" "$REL/$ZIP_NAME"
