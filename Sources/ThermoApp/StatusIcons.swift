@@ -1,7 +1,7 @@
 import AppKit
 
 final class StatusIcon {
- enum Kind {case temperature,load,cores}
+ enum Kind {case temperature,load,cpu}
  let kind:Kind
  let size:NSSize
  private var signature:[Int]=[]
@@ -14,9 +14,7 @@ final class StatusIcon {
   switch kind {
   case .temperature:key += [value.hottest.map{Int($0.rounded())} ?? -999]+value.history.suffix(5).map{$0.temp.map{q(max(0,($0-40)/60*100))} ?? -1}
   case .load:key += [q(value.cpu),q(value.hardware.gpu_percent)]
-  case .cores:
-   if value.traceAvailable,value.selectedProcess != nil {key += value.rolling.cores.flatMap{[q($0.busy),q($0.selectedPercent)]}}
-   else{key += value.cores.map(q)}
+  case .cpu:key += StatusIcon.cpuColumns(value).flatMap{[$0.cpu.map(q) ?? -1,$0.process.map(q) ?? -1]}
   }
   guard key != signature || appearanceName != appearance.name.rawValue else{return nil}
   signature=key;appearanceName=appearance.name.rawValue
@@ -45,18 +43,30 @@ final class StatusIcon {
     let path=NSBezierPath();path.appendArc(withCenter:center,radius:6.3,startAngle:start,endAngle:start-180,clockwise:true);path.lineWidth=2.2;neutral.withAlphaComponent(0.18).setStroke();path.stroke()
     if load.isFinite && load>=0 {let fill=NSBezierPath();fill.appendArc(withCenter:center,radius:6.3,startAngle:start,endAngle:start-min(100,load)*1.8,clockwise:true);fill.lineWidth=2.2;color.setStroke();fill.stroke()}
    }
-  case .cores:
-   let count=value.cores.count
-   for i in 0..<count {
-    let x=CGFloat(i)*4+2
-    box(NSRect(x:x,y:2,width:3,height:14),neutral.withAlphaComponent(0.15),0)
-    if value.traceAvailable,value.selectedProcess != nil,value.rolling.cores.indices.contains(i) {
-     let m=value.rolling.cores[i],p=max(0,min(100,m.selectedPercent)),other=max(0,m.busy-p)
-     let color=value.rolling.selectedColor.map{processPalette[$0]} ?? accent
-     box(NSRect(x:x,y:2,width:3,height:14*other/100),accent.withAlphaComponent(0.3),0)
-     box(NSRect(x:x,y:2+14*other/100,width:3,height:14*p/100),color,0)
-    } else if value.cores[i]>=0 {box(NSRect(x:x,y:2,width:3,height:max(1,min(14,value.cores[i]/100*14))),accent,0)}
+  case .cpu:
+   // Same 5 × 10 s columns as the temperature icon: whole-Mac CPU average, oldest left.
+   // With a process selected, its share of the whole Mac is drawn in its color at the bottom.
+   let color=value.focus.map{processPalette[$0.color]} ?? accent
+   for (i,column) in StatusIcon.cpuColumns(value).enumerated() {
+    let x=2+CGFloat(i)*3.5
+    box(NSRect(x:x,y:2,width:2.5,height:14),neutral.withAlphaComponent(0.16),0)
+    guard let cpu=column.cpu else{continue}
+    if let p=column.process {
+     let own=min(cpu,p);box(NSRect(x:x,y:2,width:2.5,height:max(1,min(14,cpu/100*14))),accent.withAlphaComponent(0.3),0)
+     if own>0 {box(NSRect(x:x,y:2,width:2.5,height:max(1,14*own/100)),color,0)}
+    } else {box(NSRect(x:x,y:2,width:2.5,height:max(1,min(14,cpu/100*14))),accent,0)}
    }
   }
+ }
+}
+extension StatusIcon {
+ /// The last five 10 s trend points aligned to wall-clock bins (a gap stays an empty column).
+ /// `process` is the selected process as % of the whole Mac (all cores), when one is selected.
+ static func cpuColumns(_ value:Snapshot)->[(cpu:Double?,process:Double?)] {
+  guard let last=value.trends.last else{return Array(repeating:(nil,nil),count:5)}
+  let newest=Int64((last.t/10).rounded(.down)),cores=Double(max(1,value.cores.count))
+  var cpu:[Int64:Double]=[:];for p in value.trends.suffix(5){if let c=p.cpu{cpu[Int64((p.t/10).rounded(.down))]=c}}
+  var own:[Int64:Double]=[:];for p in value.focus?.trend.suffix(5) ?? []{if let c=p.cpu{own[Int64((p.t/10).rounded(.down))]=min(100,max(0,c/cores*100))}}
+  return (0..<5).map{i in let id=newest-4+Int64(i);return (cpu[id],value.focus == nil ? nil:(own[id] ?? 0))}
  }
 }

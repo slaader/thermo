@@ -307,10 +307,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  }
  func refreshUpdateItem(){updateItem?.title=updates.menuTitle;updateItem?.isEnabled = !updates.busy;updateButton?.apply(updates.state,tooltip:updates.tooltip)}
  func buildStatus(){
-  for (kind,width) in [(StatusIcon.Kind.temperature,CGFloat(66)),(.load,CGFloat(30)),(.cores,CGFloat(ProcessInfo.processInfo.processorCount*4+4))] {
+  for (kind,width) in [(StatusIcon.Kind.temperature,CGFloat(66)),(.load,CGFloat(30)),(.cpu,CGFloat(22))] {
    let item=NSStatusBar.system.statusItem(withLength:width)
    item.button?.target=self;item.button?.action=#selector(statusClick);item.button?.imageScaling = .scaleProportionallyDown
-   item.button?.setAccessibilityLabel(kind == .temperature ? "Thermo teplota" : kind == .load ? "Thermo CPU a GPU" : "Thermo všechna jádra")
+   item.button?.setAccessibilityLabel(kind == .temperature ? "Thermo teplota" : kind == .load ? "Thermo CPU a GPU" : "Thermo CPU historie")
    status.append(item);icons.append(StatusIcon(kind,size:NSSize(width:width,height:18)))
   }
  }
@@ -325,7 +325,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   }
   status[0].button?.toolTip="Teplota \(value.hottest.map(temp) ?? "—") · \(thermal(value.thermal))"
   status[1].button?.toolTip="CPU nyní \(pct(value.cpu)) · GPU \(pct(value.hardware.gpu_percent))"
-  status[2].button?.toolTip=state.process.map{"PID \($0.pid) · rolling \(state.seconds) s"} ?? "Každý sloupec = jedno CPU jádro · nyní \(1000/max(1,value.sampleHz)) ms"
+  status[2].button?.toolTip=tr("CPU, sloupec = průměr 10 s, posledních 50 s","CPU, column = 10 s average, last 50 s")+(value.focus.map{" · "+$0.name} ?? "")
   if selectedHost==config.hostID{latest=value;for panel in panels{panel.canvas.update(value)}}
   resolveProcessRoute()
   if value.sequence%8==0 {telemetry.setDrawCPU(Double(thermo_thread_cpu_ns()-begin)/1e6+panels.filter{$0.window.occlusionState.contains(.visible)}.reduce(0){$0+$1.canvas.lastCPUms})}
@@ -353,8 +353,9 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   var fixture=latest;fixture.cores=Array(repeating:100,count:latest.cores.count);fixture.selectedProcess=nil
   fixture.hardware.cpu_temp=100;fixture.hardware.gpu_temp=100;fixture.hardware.gpu_percent=100
   fixture.history=(0..<5).map{index in var bin=HistoryBin(id:UInt64(index));bin.temperature=100;bin.tempWeight=1;return bin}
+  fixture.focus=nil;fixture.trends=(0..<5).map{index in var point=TrendPoint(t:Double(index+1)*10);point.cpu=100;return point}
   for scale:CGFloat in [1,2] {
-   for (kind,width,name) in [(StatusIcon.Kind.temperature,CGFloat(66),"temperature"),(.load,CGFloat(30),"load"),(.cores,CGFloat(latest.cores.count*4+4),"cores")] {
+   for (kind,width,name) in [(StatusIcon.Kind.temperature,CGFloat(66),"temperature"),(.load,CGFloat(30),"load"),(.cpu,CGFloat(22),"cpu")] {
     let renderer=StatusIcon(kind,size:NSSize(width:width,height:18))
     if let image=renderer.image(fixture,scale:scale,appearance:NSApp.effectiveAppearance),let rep=image.representations.first as? NSBitmapImageRep,let data=rep.bitmapData {
      let alpha=rep.bitmapFormat.contains(.alphaFirst) ? 0 : 3

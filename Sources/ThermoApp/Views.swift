@@ -560,7 +560,10 @@ extension MonitorCanvas {
   label(tr("průměr \(window_s) s","average \(window_s) s"),r.minX+18,r.minY+100,11,t.muted,width:200)
   let peak=snapshot.trends.suffix(1).compactMap(\.gpuPeak).first
   label(tr("Nejvyšší 1 s ","Peak 1 s ")+(peak.map(pct) ?? "—"),r.minX+18,r.minY+122,12,t.ink,.medium,width:220)
-  label((snapshot.topology.gpuCores.map{"\($0) "+tr("jader","cores")+" · "} ?? "")+tr("paměť → karta Paměť","memory → Memory card"),r.minX+18,r.minY+142,11,t.muted,width:240)
+  // Unified memory the GPU driver holds (allocated) and the part of it in use; not the compute load above.
+  let m=snapshot.memoryBreakdown
+  let held=m?.gpuHeld.map{tr("drží ","holds ")+gib($0)+(m?.gpuActive.map{" ("+gib($0)+tr(" aktivně"," active")+")"} ?? "")}
+  label([snapshot.topology.gpuCores.map{"\($0) "+tr("jader","cores")},held].compactMap{$0}.joined(separator:" · "),r.minX+18,r.minY+142,11,t.muted,width:255)
   ring(NSPoint(x:r.maxX-70,y:r.minY+96),38,snapshot.hardware.gpu_percent,loadTint(snapshot.hardware.gpu_percent),caption:tr("TEĎ","NOW"))
   trendChart(NSRect(x:r.minX+14,y:r.minY+166,width:r.width-30,height:88),snapshot.trends.map{($0.t,$0.gpu)},peak:snapshot.trends.map{($0.t,$0.gpuPeak)},color:gpuTint,maximum:100,ticks:[0,50,100],tickText:{String(format:"%.0f",$0)})
   legend([(tr("průměr (bod 10 s)","average (10 s point)"),gpuTint,false),(tr("špička 1 s","1 s peak"),gpuTint.withAlphaComponent(0.6),true)],r.minX+44,r.maxY-24)
@@ -753,8 +756,6 @@ extension MonitorCanvas {
    rowHits.append((NSRect(x:r.minX+10,y:y-2,width:r.width-20,height:22),c.key))
   }
   if list.isEmpty && attributed != nil{label(tr("GPU teď nikdo nepoužívá.","Nobody is using the GPU right now."),r.minX+18,r.minY+96,12,t.muted,width:r.width-36)}
-  label(tr("Jednotlivá GPU jádra macOS nezveřejňuje.","macOS does not expose individual GPU cores."),r.minX+18,r.maxY-40,10,t.muted,width:r.width-36)
-  label(tr("Místo nich čas ve frontách GPU, 100 % = 1 GPU-s za s.","Instead: GPU queue time, 100 % = 1 GPU-s per s."),r.minX+18,r.maxY-24,10,t.muted,width:r.width-36)
  }
  private var gpuConsumersForWindow:[GPUConsumer]{
   if let w=snapshot.gpuWindows.first(where:{$0.seconds==window_s}),snapshot.gpuWindowSeconds != window_s{return w.consumers.map(GPUConsumer.init)}
