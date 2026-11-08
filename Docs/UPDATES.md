@@ -267,7 +267,7 @@ Logs: `~/Library/Logs/Thermo/update.log` (simulation: `<prefix>/.thermo-updates/
 | File | Mode | Installed by |
 | --- | --- | --- |
 | `thermo-trace`, `thermo-agent` | 0755 | install-collector.sh (the collector) |
-| `thermo-update-root` | 0755 | install-local.sh → install-bootstrap.sh (the one root step) |
+| `thermo-update-root` | 0755 | install-local.sh → `update _install-local` → install-bootstrap.sh (the one root step) |
 | `update-keys.txt` | 0644 | same; the app's embedded `ThermoUpdatePublicKeys` at install time |
 | `install-collector.sh` | 0755 | same; a root-owned copy |
 | `update/` | 0700 | thermo-update-root: `journal.json`, `pairs/` (store of verified pairs), `floor`, `lock`, staging |
@@ -349,35 +349,67 @@ the helpers still work; updates that change them exit 11 and change nothing.
 
 ## Local install
 
-`Tools/install-local.sh [<Thermo.app>]` is the trust anchor (the user runs it with sudo available).
-It is ordered so that a failure can never pair new root helpers with the old app:
+`Tools/install-local.sh [<Thermo.app>]` is the trust anchor: the user runs it with sudo available.
+It is a thin wrapper:
 
-1. **Every question first** (sudoers rule, `thermo` on PATH). Then all prerequisites are checked:
-   the app's signature, the required files, the sudoers rule (`visudo -c -f`), and that
-   `sudo -n true` works, so no prompt can time out halfway. Nothing changes before this point.
-2. The app is staged and swapped into `/Applications`; the replaced copy is kept.
-3. **One root invocation**, `sudo -n /bin/zsh -f -c "<install-bootstrap.sh from the bundle>"`, does
-   all root work, all-or-nothing:
-   1. validate and stage the bundle's files root-owned;
-   2. helpers via the staged `thermo-update-root bootstrap-helpers` (journaled store; floor raised
-      to the bundle's build first);
-   3. root installer, keys and collector script (previous copies kept);
-   4. the sudoers rule, validated again in place.
+1. **Every question first** (sudoers rule, `thermo` on PATH). Then the prerequisites are checked:
+   the app's signature, the bundle, the sudoers rule (`visudo -c -f`), and that `sudo -n true` works
+   (otherwise exit 11). Nothing changes before this point.
+2. It runs the bundle's own `Thermo update _install-local --app <bundle>` in the terminal. This is
+   **one journaled transaction on the same engine as updates** (`UpdateTransaction`, journal
+   `Updates/state.json`, under the update lock):
+   - **Candidate**: a staged copy of the bundle in `Updates/txn/<id>/`.
+   - **Helper step** (always run, forced): the ONE root invocation,
+     `sudo -n /bin/zsh -f -c "<install-bootstrap.sh>"`. It installs the helpers through the staged
+     `thermo-update-root bootstrap-helpers` (journaled store; the floor rises to the bundle's build
+     first), then the root installer, keys and collector script, then the optional sudoers rule
+     (validated before and in place). If the bootstrap itself fails it restores the previous helpers
+     (always, also after a failed `bootstrap-helpers`), root files and sudoers state. That is only
+     the second line of defence.
+   - **App**: exchanged with `RENAME_SWAP`; a first install moves in with `RENAME_EXCL`. So
+     `/Applications/Thermo.app` is never missing, except during the journaled two-rename fallback
+     on volumes without swap support, which recovery repairs. Old and new bundles are identified
+     by **inode**, so reinstalling the same build number is recoverable too.
+   - **Undo** (any failed step, failed health check, crash or kill, also of the bootstrap shell):
+     swap the app back and **always** restore the previous helper pair. In this context the restore
+     uses `install-bootstrap.sh --restore`, a staged root-owned copy of the bundle's
+     `thermo-update-root` run with the terminal's sudo, so it also works where no root installer
+     exists yet. It falls back to the sudoers-rule path. A first install that fails leaves no app.
+   - **Health**: the new build, the collectors running, the agent running (unless
+     `THERMO_INSTALL_DEFER_START=1`).
+   - **Final-state check** before reporting `installed` or a restore: the app at the destination
+     (inode and version), the helper pair, and the collectors. A mismatch is reported as
+     `rollback_incomplete` (exit 16).
+   - **Recovery** of an interrupted local install runs on the next `install-local`, on
+     `thermo update status` and at app start (with the sudoers rule), exactly like an update.
+     Local installs do not touch the update policy (quarantine, stale-feed floor).
+   - Root installer files, keys and the sudoers rule installed by a successful root step stay in
+     place if a later step (e.g. the health check) fails. They are compatible with either app.
+3. On success, the optional `thermo` link on PATH.
 
-   Any failure after the helper change restores the previous helpers (`restore-helpers` from the
-   store), root files and sudoers state.
-4. If the root step fails, the app swap is undone and the previous app is started again. A root
-   step that could not restore the helpers exits 4 and says so.
-5. LaunchAgent, LaunchServices, the `thermo` link.
+`THERMO_INSTALL_SIMULATE=<dir>` (marked with `.thermo-simulation-root`) runs the same transaction
+without sudo, launchd, LaunchServices or process kills. It uses the update simulation layout:
+`<dir>/Thermo.app`, `<dir>/root`, `<dir>/sudoers.d`, `<dir>/.thermo-updates`. Test options go in
+`THERMO_INSTALL_TEST_ARGS`:
+- `--test-bootstrap-fail validate|after-helpers|kill-after-helpers|root-files|sudoers`
+- `--test-root-crash <point>`
+- `--test-inject crash-after:<step>|fail:<step>`
+- `--test-no-sudo`, `--test-fail-health`, `--test-no-atomic-swap`
 
-`THERMO_INSTALL_SIMULATE=<dir>` (marked with `.thermo-simulation-root`) runs the same script without
-sudo, launchd, LaunchServices or process kills, into `<dir>/Applications`, `<dir>/root` and
-`<dir>/sudoers.d`. `THERMO_BOOTSTRAP_FAIL=<root-unavailable|validate|after-helpers|root-files|sudoers>`
-injects failures. The simulation tests check that after each injected failure the app, helpers,
-collectors, root files and sudoers are exactly as before (the floor is never lowered), that a retry
-works, and that fresh installs, manual upgrades and downgrades never lower the floor.
-`THERMO_HELPER_PREINSTALLED=1` skips the root step (bootstrap-remote.sh installs the collector
-itself and does not install the root installer).
+The simulation tests inject each of these:
+- every bootstrap failure, including a SIGKILL of the bootstrap shell;
+- a root-installer crash at every helper boundary (the reviewer's `install-trace` and `installed`);
+- no sudo, and a failed health check;
+- failed renames, atomic and two-step (the gap between the two renames);
+- a coordinator kill after every transaction step;
+- every step of a first install.
+
+After recovery (by `thermo update status` or by the next install) they check that the app,
+helpers and collectors are the previous ones, or the new ones only if the commit had already
+passed its health check. They also check that a failed root step leaves the root files and sudoers
+unchanged, that the floor never drops, and that a retry works.
+`THERMO_HELPER_PREINSTALLED=1` (`--no-root-step`) skips the root step (bootstrap-remote.sh installs
+the collector itself).
 
 ## GUI
 
