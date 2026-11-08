@@ -5,6 +5,20 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.9.1] - 2026-11-08 (build 105)
+
+### Changed
+- Menu bar: the CPU icon shows 5 columns of whole-Mac CPU (10 s average each, last 50 s, oldest
+  left), like the temperature icon, instead of one column per core. On a 32-core Mac it shrinks from
+  132 to 22 pt. With a process selected, its share of the whole Mac is drawn in its color.
+- GPU card: the subtitle shows how much unified memory the GPU holds and how much of it is active
+  ("80 cores · holds 8.2 GB (3.7 GB active)") instead of "memory → Memory card". This is memory, not
+  the GPU load shown above it.
+
+### Removed
+- "GPU · who uses it" card: the two footnote lines about individual GPU cores and GPU queue time (the
+  process table footnote still explains queue time).
+
 ## [0.9.0] - 2026-11-08 (build 104)
 
 ### Added
