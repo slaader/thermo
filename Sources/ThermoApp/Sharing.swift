@@ -14,6 +14,15 @@ struct ShareConfig:Codable {
  var enabled=false
  var clients:[String:String]=[:] // SHA256(token) -> label; plaintext tokens are never retained here.
  var peers:[PeerInvite]=[]
+ /// Last sign-in or reconnect per token hash (Unix seconds), since 0.8; absent in older files.
+ var tokenSeen:[String:Double]?
+}
+/// One account and the devices signed in with it, for the accounts window.
+struct AccountOverview {
+ struct Device {let tokenHash:String;let label:String;let lastSeen:Double?;let connected:Bool}
+ let username:String
+ let created:Double
+ let devices:[Device]
 }
 // This app's semver and build (Info.plist), included in the "ready" reply since 0.7.0.
 enum AppVersion {
@@ -27,7 +36,7 @@ enum PrivateFiles {
   let url=root.appendingPathComponent("config.json")
   guard FileManager.default.fileExists(atPath:url.path) else{return ShareConfig()}
   do{let data=try WidgetFiles.boundedRead(url);let c=try JSONDecoder().decode(ShareConfig.self,from:data)
-   guard UUID(uuidString:c.hostID) != nil,c.clients.count<=32,c.peers.count<=15,Set(c.peers.map(\.hostID)).count==c.peers.count,c.clients.allSatisfy({$0.key.count==64 && $0.key.allSatisfy{"abcdef0123456789".contains($0)} && $0.value.utf8.count<=256}) else{throw ThermoCore.WireError.invalid}
+   guard UUID(uuidString:c.hostID) != nil,c.clients.count<=32,(c.tokenSeen?.count ?? 0)<=64,(c.tokenSeen?.values.allSatisfy{$0.isFinite && $0>=0} ?? true),c.peers.count<=15,Set(c.peers.map(\.hostID)).count==c.peers.count,c.clients.allSatisfy({$0.key.count==64 && $0.key.allSatisfy{"abcdef0123456789".contains($0)} && $0.value.utf8.count<=256}) else{throw ThermoCore.WireError.invalid}
    for p in c.peers{try p.validate();guard p.hostID != c.hostID else{throw ThermoCore.WireError.invalid}}
    return c
   }catch{fputs("Thermo: konfigurace není platná; původní soubor zůstává zachován.\n",stderr);let cli=["--network-test","--export-invite","--import-invite","--enable-sharing","--sharing-info","--login-host","--login-test","--revoke-legacy-pairings"].contains{CommandLine.arguments.contains($0)} || ThermoCLI.active;if !cli{let alert=NSAlert();alert.messageText="Konfiguraci Thermo nelze načíst";alert.informativeText="Původní konfigurace zůstává zachována. Zkontrolujte soubor Library/Application Support/Thermo/Sharing/config.json.";alert.runModal()};exit(2)}
@@ -35,7 +44,11 @@ enum PrivateFiles {
  static var computerName:String{(SCDynamicStoreCopyComputerName(nil,nil) as String?) ?? "Mac"}
  static var localHostname:String{((SCDynamicStoreCopyLocalHostName(nil) as String?) ?? "localhost")+".local"}
 
- static func save(_ c:ShareConfig)throws {try prepare();try write(JSONEncoder().encode(c),to:root.appendingPathComponent("config.json"))}
+ static func save(_ c:ShareConfig)throws {
+  // Seen times live and die with their tokens, whichever path removed a token.
+  var c=c;c.tokenSeen=c.tokenSeen?.filter{c.clients[$0.key] != nil};if c.tokenSeen?.isEmpty==true{c.tokenSeen=nil}
+  try prepare();try write(JSONEncoder().encode(c),to:root.appendingPathComponent("config.json"))
+ }
  // accounts.json has its own lock, so the CLI can manage accounts while the app runs.
  static var accountsURL:URL{root.appendingPathComponent("accounts.json")}
  static func loadAccounts()throws->AccountFile{
@@ -98,6 +111,8 @@ final class ShareHub {
  private let loginQueue=DispatchQueue(label:"cz.thermo.login",qos:.utility,attributes:.concurrent)
  private var throttle=LoginThrottle(),loginsInFlight=0
  private var sweep:DispatchSourceTimer?
+ /// Precise last-seen times; config.tokenSeen is persisted at most once a minute per token.
+ private var seen:[String:Double]=[:]
  fileprivate var lastSnapshot:SharedSnapshot?
  var onSelection:((ShareSelection)->Void)?
  var onDemand:((Bool)->Void)?
@@ -168,7 +183,8 @@ final class ShareHub {
    let tag=AccountRules.tokenTag(record,label:label),secret=try PrivateFiles.random(32),key=PrivateFiles.hash(secret)
    let replaced=Set(config.clients.filter{$0.value==tag}.map(\.key))
    var next=config;for k in replaced{next.clients.removeValue(forKey:k)};guard next.clients.count<32 else{throw ThermoCore.WireError.oversized}
-   next.clients[key]=tag;try PrivateFiles.save(next);config=next
+   next.clients[key]=tag;let now=Date().timeIntervalSince1970;seen[key]=now;var times=next.tokenSeen ?? [:];times[key]=now;next.tokenSeen=times
+   try PrivateFiles.save(next);config=next
    for other in Array(sessions.values) where other.id != peer.id && replaced.contains(other.tokenHash){other.close()}
    peer.loggedIn(tokenHash:key,token:secret.base64EncodedString(),hostID:config.hostID,name:PrivateFiles.computerName)
    updateSelections()
@@ -195,7 +211,39 @@ final class ShareHub {
   // Compare all configured hashes, without early exit on a matching byte/pair.
   var match:UInt8=0
   for candidate in config.clients.keys{let b=Array(candidate.utf8);var diff:UInt8=UInt8(truncatingIfNeeded:b.count ^ h.count);for i in h.indices{diff |= h[i] ^ (i<b.count ? b[i]:0)};match |= diff==0 ? 1:0}
+  if match != 0{touch(PrivateFiles.hash(data))}
   return match != 0
+ }
+ private func touch(_ hash:String){
+  let now=Date().timeIntervalSince1970;seen[hash]=now
+  guard now-(config.tokenSeen?[hash] ?? 0)>=60 else{return}
+  var next=config;var times=next.tokenSeen ?? [:];times[hash]=now;next.tokenSeen=times
+  if (try? PrivateFiles.save(next)) != nil{config=next}
+ }
+ /// Accounts with their devices (token labels), last-seen times and live connections. Main-thread callback.
+ func accountsOverview(_ done:@escaping ([AccountOverview],Int)->Void){
+  queue.async{[self] in
+   let file=(try? PrivateFiles.loadAccounts()) ?? AccountFile()
+   let live=Set(sessions.values.filter(\.authenticated).map(\.tokenHash))
+   let list=file.accounts.sorted{$0.username<$1.username}.map{a in
+    AccountOverview(username:a.username,created:a.created,devices:config.clients.compactMap{key,tag->AccountOverview.Device? in
+     guard let t=AccountRules.parseTag(tag),t.username==a.username,t.stamp==a.stamp else{return nil}
+     return AccountOverview.Device(tokenHash:key,label:t.label,lastSeen:seen[key] ?? config.tokenSeen?[key],connected:live.contains(key))
+    }.sorted{$0.label<$1.label})
+   }
+   let connections=sessions.values.filter(\.authenticated).count
+   DispatchQueue.main.async{done(list,connections)}
+  }
+ }
+ /// Signs out one device: drops its token and ends its connections. The account and other devices stay.
+ func revokeToken(_ hash:String,_ done:@escaping (Bool)->Void){
+  queue.async{[self] in
+   guard config.clients[hash] != nil else{DispatchQueue.main.async{done(false)};return}
+   var next=config;next.clients.removeValue(forKey:hash);seen.removeValue(forKey:hash)
+   let ok=(try? PrivateFiles.save(next)) != nil
+   if ok{config=next;for s in Array(sessions.values) where s.tokenHash==hash{s.close()};updateSelections()}
+   DispatchQueue.main.async{done(ok)}
+  }
  }
  fileprivate func removed(_ p:ServerPeer,failed:Bool){sessions.removeValue(forKey:p.id);if failed{let key=Self.address(p.connection.endpoint);let now=ContinuousTime.now;failures=failures.filter{now-$0.value.1<60};if failures[key] != nil || failures.count<256{failures[key]=((failures[key]?.0 ?? 0)+1,ContinuousTime.now)}};updateSelections()}
  fileprivate func updateSelections(){onDemand?(sessions.values.contains{$0.authenticated && $0.subscription.cadenceMS==250});onSelection?(ShareSelection(owners:Array(Set(sessions.values.filter(\.authenticated).compactMap(\.subscription.selection))))) }

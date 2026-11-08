@@ -8,6 +8,12 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 ## [Unreleased]
 
 ### Changed
+- Connection accounts window: a table of accounts (created, devices, connected now) with Change
+  password and Remove per account and "+ Add account"; each account expands into the devices signed in
+  with it (one service account can serve several devices), with "last seen" and a per-device Sign out
+  that revokes only that device's token. The form below appears only for "New account" or "Change
+  password – <name>" (username locked). The fingerprint has a Copy button. Thermo now records the last
+  sign-in/reconnect per token (config.json `tokenSeen`, written at most once a minute per token).
 - Redesigned main window (1200 pt): CPU, GPU and Memory cards with a big average over the selected
   window, a "now" ring (last 1 s) and a 10-minute chart; a Cores card with one sub-card per core type;
   "GPU · who uses it" (GPU time per process); Memory answers used / GPU holds / of which active / apps
