@@ -5,7 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
-## [Unreleased]
+## [0.8.0] - 2026-11-08 (build 102)
 
 ### Changed
 - Connection accounts window: a table of accounts (created, devices, connected now) with Change
