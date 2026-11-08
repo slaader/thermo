@@ -69,6 +69,10 @@ PUBFILE = WORK / 'test.pub'
 PUBFILE.write_text(PUB + '\n')
 REPO = WORK / 'repo'
 run(['git', 'clone', '-q', '--no-hardlinks', ROOT, REPO])
+# The clone must not carry the real release tags (v0.7.1, v0.7.2, …): the simulated releases below
+# reuse those versions, and publish-release.sh refuses a tag that exists on another commit.
+for _tag in run(['git', 'tag', '-l'], cwd=REPO).stdout.split():
+    run(['git', 'tag', '-d', _tag], cwd=REPO)
 OLD_REV = run(['git', 'rev-parse', 'HEAD'], cwd=REPO).stdout.strip()
 (REPO / 'Config/UpdatePublicKeys.txt').write_text('# test key\n' + PUB + '\n')
 (REPO / 'Config/Version.txt').write_text('0.7.1\n')
