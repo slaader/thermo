@@ -14,12 +14,20 @@
 #   install-bootstrap.sh --bundle <Thermo.app> --trace-sha H --agent-sha H --update-root-sha H
 #                        --collector-sha H --keys <file> --keys-sha H --build N --uid N
 #                        [--sudoers-user <user>|-] [--sim <simulation dir>]
+#   install-bootstrap.sh --restore --bundle <Thermo.app> --update-root-sha H --collector-sha H
+#                        --trace-sha H --agent-sha H --uid N [--sim <dir>]
+#                        (makes the given pair active again from the root-owned store, using a staged
+#                        root-owned copy of the bundle's thermo-update-root; used by the local install
+#                        transaction to undo its helper step, also when no root installer exists yet)
 #   install-bootstrap.sh --print-sudoers <user>        (no root needed: prints the sudoers rule)
 #
 # --sim <dir> (not as root; <dir> must contain .thermo-simulation-root): <dir>/root stands in for
 # /Library/PrivilegedHelperTools/cz.sgdovin.Thermo and <dir>/sudoers.d for /etc/sudoers.d; no
-# ownership changes, no launchd. THERMO_BOOTSTRAP_FAIL=<validate|after-helpers|root-files|sudoers>
-# injects a failure (simulation only).
+# ownership changes, no launchd. THERMO_BOOTSTRAP_FAIL=<validate|after-helpers|kill-after-helpers|
+# root-files|sudoers> injects a failure (simulation only; kill-after-helpers kills this shell with
+# SIGKILL right after the helper change, so none of its own rollback runs).
+# The local install transaction (thermo update _install-local) journals this step and restores the
+# helpers itself whenever this script fails or dies, so the internal rollback is a second line.
 set -u
 REAL_ROOT=/Library/PrivilegedHelperTools/cz.sgdovin.Thermo
 sudoers_rule(){
@@ -29,9 +37,10 @@ sudoers_rule(){
 }
 if [[ ${1:-} == --print-sudoers ]];then sudoers_rule "${2:-}";exit;fi
 die(){ print -u2 "install-bootstrap: $*";exit ${2:-1}; }
-BUNDLE= TRACE_SHA= AGENT_SHA= UR_SHA= COL_SHA= KEYS= KEYS_SHA= BUILD= TUID= GRANT=- SIM=
+BUNDLE= TRACE_SHA= AGENT_SHA= UR_SHA= COL_SHA= KEYS= KEYS_SHA= BUILD= TUID= GRANT=- SIM= RESTORE=0
 while (( $# ));do
  case $1 in
+  --restore) RESTORE=1;shift;continue;;
   --bundle) BUNDLE=$2;; --trace-sha) TRACE_SHA=$2;; --agent-sha) AGENT_SHA=$2;; --update-root-sha) UR_SHA=$2;;
   --collector-sha) COL_SHA=$2;; --keys) KEYS=$2;; --keys-sha) KEYS_SHA=$2;; --build) BUILD=$2;; --uid) TUID=$2;;
   --sudoers-user) GRANT=$2;; --sim) SIM=$2;;
@@ -39,7 +48,9 @@ while (( $# ));do
  esac
  shift 2 || die "missing value" 2
 done
-for H in "$TRACE_SHA" "$AGENT_SHA" "$UR_SHA" "$COL_SHA" "$KEYS_SHA";do [[ ${#H} == 64 && $H != *[^0-9a-f]* ]] || die "bad or missing sha256" 2;done
+HASHES=("$TRACE_SHA" "$AGENT_SHA" "$UR_SHA" "$COL_SHA");(( RESTORE )) || HASHES+=("$KEYS_SHA")
+for H in $HASHES;do [[ ${#H} == 64 && $H != *[^0-9a-f]* ]] || die "bad or missing sha256" 2;done
+(( RESTORE )) && BUILD=1
 [[ $BUILD == <1-10000000> && $TUID == <500-2147483647> && -d $BUNDLE ]] || die "bad --build/--uid/--bundle" 2
 [[ $GRANT == - ]] || sudoers_rule "$GRANT" >/dev/null || die "bad --sudoers-user" 2
 FAIL=
@@ -69,6 +80,13 @@ trap 'rm -rf -- "$STAGE"' EXIT
 stage(){ # stage <source> <name> <sha> <mode>
  cp "$1" "$STAGE/$2" 2>/dev/null && own "$STAGE/$2" $4 && [[ $(shasum -a 256 "$STAGE/$2" | cut -d ' ' -f1) == $3 ]] || die "$2: copy or SHA-256 check failed" 3
 }
+if (( RESTORE ));then
+ stage "$BUNDLE/Contents/Helpers/thermo-update-root" thermo-update-root $UR_SHA 755
+ stage "$BUNDLE/Contents/Resources/install-collector.sh" install-collector.sh $COL_SHA 755
+ /usr/bin/codesign --verify --strict "$STAGE/thermo-update-root" 2>/dev/null || die "thermo-update-root: signature invalid" 3
+ "$STAGE/thermo-update-root" restore-helpers --trace-sha $TRACE_SHA --agent-sha $AGENT_SHA --uid $TUID --collector "$STAGE/install-collector.sh" "${SIMARGS[@]}" >&2
+ exit $?
+fi
 stage "$BUNDLE/Contents/Helpers/thermo-trace" thermo-trace $TRACE_SHA 700
 stage "$BUNDLE/Contents/Helpers/thermo-agent" thermo-agent $AGENT_SHA 700
 stage "$BUNDLE/Contents/Helpers/thermo-update-root" thermo-update-root $UR_SHA 755
@@ -96,17 +114,22 @@ rollback(){
   done
  fi
  if (( HELPERS_CHANGED )) && [[ -n $PREV ]];then
-  "${UR[@]}" restore-helpers --trace-sha ${PREV% *} --agent-sha ${PREV#* } --uid $TUID --collector "$STAGE/install-collector.sh" "${SIMARGS[@]}" >&2 || ok=0
+  THERMO_SIM_ROOT_CRASH= "${UR[@]}" restore-helpers --trace-sha ${PREV% *} --agent-sha ${PREV#* } --uid $TUID --collector "$STAGE/install-collector.sh" "${SIMARGS[@]}" >&2 || ok=0
  fi
  (( ok )) || die "ROLLBACK INCOMPLETE: the previous collector helpers could not be restored; rerun Tools/install-local.sh with the previous app" 4
  exit 1
 }
 
 # 2. Helpers (journaled by thermo-update-root; the floor rises first).
-"${UR[@]}" bootstrap-helpers --trace "$STAGE/thermo-trace" --agent "$STAGE/thermo-agent" --trace-sha $TRACE_SHA --agent-sha $AGENT_SHA \
- --uid $TUID --build $BUILD --collector "$STAGE/install-collector.sh" "${SIMARGS[@]}" >&2 || die "helper installation failed; the previous helpers stay active" 1
+if ! "${UR[@]}" bootstrap-helpers --trace "$STAGE/thermo-trace" --agent "$STAGE/thermo-agent" --trace-sha $TRACE_SHA --agent-sha $AGENT_SHA \
+ --uid $TUID --build $BUILD --collector "$STAGE/install-collector.sh" "${SIMARGS[@]}" >&2;then
+ # A failed or killed helper step may have left a mixed pair or stopped collectors: always restore.
+ HELPERS_CHANGED=1
+ rollback "helper installation failed"
+fi
 [[ $(active) == "$PREV" ]] || HELPERS_CHANGED=1
 inject after-helpers && rollback "failure after the helper installation (injected)"
+inject kill-after-helpers && kill -KILL $$
 
 # 3. Root-owned update installer, keys, collector script.
 mkdir -p "$STAGE/backup"
