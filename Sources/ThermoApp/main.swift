@@ -28,9 +28,22 @@ final class PanelController:NSObject,NSWindowDelegate {
  init(identity:String,title:String,kind:MonitorCanvas.Kind,size:NSSize,state:ViewState,widget:Bool,pinned:Bool=false) {
   self.identity=identity;self.isWidget=widget;self.state=state;self.pinned=widget ? pinned:false
   canvas=MonitorCanvas(kind:kind,state:state,size:size)
-  window=MonitorPanel(contentRect:NSRect(origin:.zero,size:size),styleMask:widget ? [.borderless,.nonactivatingPanel] : [.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
+  let glass=Glass.enabled
+  // Glass windows extend the content under the transparent title bar; the canvas starts below it.
+  let titlebar=widget || !glass ? 0 : NSWindow.frameRect(forContentRect:NSRect(origin:.zero,size:size),styleMask:[.titled]).height-size.height
+  let contentSize=NSSize(width:size.width,height:size.height+titlebar)
+  window=MonitorPanel(contentRect:NSRect(origin:.zero,size:contentSize),styleMask:widget ? [.borderless,.nonactivatingPanel] : (glass ? [.titled,.closable,.miniaturizable,.fullSizeContentView] : [.titled,.closable,.miniaturizable]),backing:.buffered,defer:false)
   super.init()
-  window.title=L.text(title);window.titlebarAppearsTransparent=true;window.colorSpace = .sRGB;window.contentView=canvas;window.delegate=self;window.isReleasedWhenClosed=false
+  window.title=L.text(title);window.titlebarAppearsTransparent=true;window.colorSpace = .sRGB;window.delegate=self;window.isReleasedWhenClosed=false
+  let host:NSView
+  if glass{canvas.glass=true;host=CanvasHost(canvas:canvas,widget:widget)}else{host=canvas}
+  if glass && !widget{
+   window.isOpaque=false;window.backgroundColor = .clear
+   let backdrop=Glass.backdrop();backdrop.frame=NSRect(origin:.zero,size:contentSize);backdrop.autoresizingMask=[.width,.height]
+   host.frame=NSRect(x:0,y:0,width:size.width,height:size.height);host.autoresizingMask=[.width,.height]
+   let inset=NSView(frame:NSRect(x:0,y:0,width:size.width,height:size.height));inset.autoresizingMask=[.width,.height];inset.addSubview(host)
+   backdrop.addSubview(inset);window.contentView=backdrop
+  }else{window.contentView=host}
   window.hidesOnDeactivate=false;window.isFloatingPanel=pinned;window.isMovableByWindowBackground=false;window.hasShadow=true
   if widget {window.isOpaque=false;window.backgroundColor = .clear;window.becomesKeyOnlyIfNeeded=true}
   pinButton.target=self;pinButton.action=#selector(togglePin);pinButton.isBordered=false;pinButton.imagePosition = .imageLeading
@@ -41,7 +54,12 @@ final class PanelController:NSObject,NSWindowDelegate {
   let close=NSButton(image:NSImage(systemSymbolName:"xmark",accessibilityDescription:"Zavřít")!,target:self,action:#selector(closePanel));close.isBordered=false;close.frame=NSRect(x:size.width-32,y:widget ? 4 : 17,width:24,height:26);close.toolTip="Zavřít";close.setAccessibilityLabel(widget ? "Zavřít widget" : "Zavřít panel");if widget{canvas.addSubview(close)}
   applyPin()
   if !widget,let screen=NSScreen.main?.visibleFrame,size.height>screen.height-50{
-   let scroll=NSScrollView(frame:NSRect(x:0,y:0,width:size.width,height:max(420,screen.height-50)));scroll.hasVerticalScroller=true;scroll.drawsBackground=false;scroll.documentView=canvas;window.contentView=scroll;window.setContentSize(scroll.frame.size)
+   let height=max(420,screen.height-50)
+   let scroll=NSScrollView(frame:NSRect(x:0,y:0,width:size.width,height:height));scroll.hasVerticalScroller=true;scroll.drawsBackground=false;scroll.documentView=host
+   if glass,let backdrop=window.contentView as? NSVisualEffectView{
+    backdrop.subviews.forEach{$0.removeFromSuperview()};scroll.autoresizingMask=[.width,.height];backdrop.addSubview(scroll)
+    window.setContentSize(NSSize(width:size.width,height:height+titlebar));scroll.frame=NSRect(x:0,y:0,width:size.width,height:height)
+   }else{window.contentView=scroll;window.setContentSize(scroll.frame.size)}
   }
   let saved=UserDefaults.standard.string(forKey:"frame.\(identity)")
   if let saved {if widget{window.setFrame(NSRectFromString(saved),display:false)}else{window.setFrameOrigin(NSRectFromString(saved).origin)}} else if widget {
@@ -173,16 +191,16 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    control.frame=NSRect(x:155,y:464,width:215,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
    p.canvas.addSubview(control);segmented=control
    let hold=NSButton(checkboxWithTitle:L.text("Podržet řazení"),target:self,action:#selector(freezeOrder));hold.frame=NSRect(x:390,y:465,width:175,height:26);p.canvas.addSubview(hold);freeze=hold
-   let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:805,y:429,width:150,height:25);p.canvas.addSubview(clear)
+   let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:805,y:429,width:150,height:25);Glass.style(clear);p.canvas.addSubview(clear)
    let picker=NSPopUpButton(frame:NSRect(x:20,y:16,width:280,height:30),pullsDown:false);picker.target=self;picker.action=#selector(changeHost(_:));p.canvas.addSubview(picker);hostPicker=picker;refreshHosts()
-   let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:320,y:16,width:175,height:30);p.canvas.addSubview(add)
-   let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:505,y:16,width:130,height:30);p.canvas.addSubview(accounts)
+   let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:320,y:16,width:175,height:30);Glass.style(add);p.canvas.addSubview(add)
+   let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:505,y:16,width:130,height:30);Glass.style(accounts);p.canvas.addSubview(accounts)
    let language=NSPopUpButton(frame:NSRect(x:650,y:16,width:82,height:30));language.addItems(withTitles:["CZ","EN"]);language.selectItem(at:L.language=="en" ? 1:0);language.target=self;language.action=#selector(changeLanguage(_:));p.canvas.addSubview(language);languagePicker=language
-   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:748,y:16,width:172,height:30);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
+   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:748,y:16,width:172,height:30);Glass.style(remove);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
    // Update control, top-right corner (same code path as the app menu item).
    let upd=UpdateButton(frame:NSRect(x:930,y:16,width:30,height:30));upd.onClick={[weak self] in self?.updates.userAction()}
    p.canvas.addSubview(upd);updateButton=upd;refreshUpdateItem()
-   let gpuButton=NSButton(title:L.text("Detail GPU"),target:self,action:#selector(openGPUDetail));gpuButton.bezelStyle = .inline;gpuButton.frame=NSRect(x:530,y:194,width:104,height:24);p.canvas.addSubview(gpuButton)
+   let gpuButton=NSButton(title:L.text("Detail GPU"),target:self,action:#selector(openGPUDetail));gpuButton.bezelStyle = .inline;gpuButton.frame=NSRect(x:530,y:194,width:104,height:24);Glass.style(gpuButton);p.canvas.addSubview(gpuButton)
    p.canvas.update(latest);updateControls()
   }
   main?.show(activate:true);updateVisibility()
@@ -215,7 +233,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   if core==nil {
    let p=PanelController(identity:"core",title:"Thermo · detail jádra",kind:.core,size:NSSize(width:600,height:476),state:state,widget:false,pinned:defaults.object(forKey:"pin.core") as? Bool ?? true)
    core=p;bind(p)
-   let live=NSButton(title:L.text("Živě"),target:p.canvas,action:#selector(MonitorCanvas.liveAction));live.bezelStyle = .inline;live.frame=NSRect(x:14,y:3,width:70,height:25);p.canvas.addSubview(live)
+   let live=NSButton(title:L.text("Živě"),target:p.canvas,action:#selector(MonitorCanvas.liveAction));live.bezelStyle = .inline;live.frame=NSRect(x:14,y:3,width:70,height:25);Glass.style(live);p.canvas.addSubview(live)
    p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.core===p else{return};self.core?.window.delegate=nil;self.core?.window.contentView=nil;self.core=nil;self.telemetry.setSelection(core:nil);self.remoteViews[self.selectedHost]?.selectedCore=nil;self.subscribePeer();self.updateVisibility()} }
   }
   core?.canvas.coreID=id;if selectedHost==config.hostID{telemetry.setSelection(core:id)}else{remoteViews[selectedHost]?.selectedCore=id;subscribePeer()};core?.show(activate:true)

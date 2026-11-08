@@ -11,12 +11,13 @@ let processPalette:[NSColor] = [
 let accent=processPalette[1],gpuColor=processPalette[2],temperatureColor=processPalette[3]
 struct CanvasTheme {
  let dark:Bool
+ var glass=false
  var background:NSColor { gray(dark ? 0.10 : 0.94) }
  var card:NSColor { gray(dark ? 0.145 : 1) }
  var ink:NSColor { gray(dark ? 0.96 : 0.10) }
  var muted:NSColor { gray(dark ? 0.61 : 0.43) }
- var track:NSColor { gray(dark ? 0.23 : 0.88) }
- var selection:NSColor { dark ? NSColor(deviceRed:0.24,green:0.22,blue:0.12,alpha:1) : NSColor(deviceRed:1,green:0.95,blue:0.78,alpha:1) }
+ var track:NSColor { glass ? (dark ? NSColor(white:1,alpha:0.09) : NSColor(white:0,alpha:0.07)) : gray(dark ? 0.23 : 0.88) }
+ var selection:NSColor { glass ? (dark ? NSColor(deviceRed:1,green:0.85,blue:0.3,alpha:0.18) : NSColor(deviceRed:1,green:0.8,blue:0.1,alpha:0.22)) : dark ? NSColor(deviceRed:0.24,green:0.22,blue:0.12,alpha:1) : NSColor(deviceRed:1,green:0.95,blue:0.78,alpha:1) }
  private func gray(_ x:Double)->NSColor {NSColor(deviceRed:x,green:x,blue:x,alpha:1)}
 }
 private final class TextLayout {
@@ -91,6 +92,11 @@ final class MonitorCanvas:NSView {
  var coreID:Int?
  var onCore:((Int)->Void)?
  var onSort:((ProcessSort)->Void)?
+ /// Card rectangles of the last render (glass surfaces are placed under them by CanvasHost).
+ var onCards:(([NSRect])->Void)?
+ private var cardRects:[NSRect]=[]
+ /// Set by CanvasHost: card surfaces are views under a transparent canvas.
+ var glass=false{didSet{layer?.isOpaque = !glass;needsDisplay=true}}
  private var order=ProcessOrder()
  private var rows:[ProcessMetric]=[]
  private var rowHits:[(NSRect,OwnerKey)]=[]
@@ -133,13 +139,15 @@ final class MonitorCanvas:NSView {
   }
   if window?.isVisible==true && window?.occlusionState.contains(.visible)==true {needsDisplay=true}
  }
- private var theme:CanvasTheme {CanvasTheme(dark:effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua)}
+ private var theme:CanvasTheme {CanvasTheme(dark:effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua,glass:glass)}
+ /// A card surface: drawn opaque, or left to the glass view under the canvas.
+ private func card(_ r:NSRect){cardRects.append(r);if !glass{box(r,theme.card)}}
  private func meter(_ value:Double,_ r:NSRect,color:NSColor) {
   box(r,theme.track,2);if value.isFinite && value>=0{box(NSRect(x:r.minX,y:r.minY,width:r.width*CGFloat(min(100,value))/100,height:r.height),color,2)}
  }
  private func cardTitle(_ title:String,_ r:NSRect) {label(title,r.minX+16,r.minY+12,11,theme.muted,.semibold,width:r.width-32)}
  private func metrics(_ r:NSRect,type:Kind) {
-  box(r,theme.card);let t=theme
+  card(r);let t=theme
   switch type {
   case .temperature:
    cardTitle("TEPLOTA ČIPU",r);label(snapshot.hottest.map(temp) ?? "—",r.minX+16,r.minY+33,26,t.ink,.semibold)
@@ -211,7 +219,7 @@ final class MonitorCanvas:NSView {
    let width=(r.width-12)/CGFloat(groups.count)
    for (g,group) in groups.enumerated() {
     let card=NSRect(x:r.minX+CGFloat(g)*(width+12),y:r.minY,width:width,height:r.height)
-    box(card,theme.card);let ids=Set(group.cores.map(\.id)),values=snapshot.rolling.cores.filter{ids.contains($0.id)}
+    self.card(card);let ids=Set(group.cores.map(\.id)),values=snapshot.rolling.cores.filter{ids.contains($0.id)}
     let loads=snapshot.traceAvailable ? values.map(\.busy) : group.cores.compactMap{snapshot.cores.indices.contains($0.id) && snapshot.cores[$0.id]>=0 ? snapshot.cores[$0.id] : nil}
     let average=loads.isEmpty ? -1 : loads.reduce(0,+)/Double(loads.count)
     label("\(group.name) · \(group.cores.count) jader",card.minX+16,card.minY+12,13,theme.ink,.semibold)
@@ -222,7 +230,7 @@ final class MonitorCanvas:NSView {
   }
  }
  private func table(_ r:NSRect,compact:Bool=false) {
-  box(r,theme.card);cardTitle("PROCESY",r)
+  card(r);cardTitle("PROCESY",r)
   label("\(rows.count) · řazení po 5 s\((hover || state.freeze) ? " · podrženo" : "")",r.minX+120,r.minY+12,10,theme.muted,width:r.width-135)
   let nameX=r.minX+16,liveX=r.minX+r.width*0.40,rollX=r.minX+r.width*0.53,sparkX=r.minX+r.width*0.68,pidX=r.maxX-70
   let headers:[(String,CGFloat,CGFloat,ProcessSort)] = compact ? [("Proces",nameX,r.width*0.50,.name),(snapshot.traceAvailable ? "\(state.seconds) s" : "CPU 1 s",r.maxX-88,75,.rolling)] : [("Proces",nameX,r.width*0.37,.name),(snapshot.traceAvailable ? "Živě¹" : "CPU 1 s¹",liveX,105,.live),("\(state.seconds) s¹",rollX,110,.rolling),("PID",pidX,60,.pid)]
@@ -261,7 +269,7 @@ final class MonitorCanvas:NSView {
   }
  }
  private func detail(_ r:NSRect) {
-  guard let coreID else{return};box(r,theme.card)
+  guard let coreID else{return};card(r)
   let historical=selectedHistory.flatMap{id in snapshot.history.first{$0.id==id}}
   let title=historical.map{_ in "Jádro \(coreID+1) · historický interval 10 s"} ?? (snapshot.traceAvailable ? "Jádro \(coreID+1) · \(state.seconds) s rolling" : "Jádro \(coreID+1) · rozpad nedostupný")
   label(title,r.minX+16,r.minY+12,17,theme.ink,.semibold)
@@ -326,8 +334,10 @@ final class MonitorCanvas:NSView {
   CATransaction.commit()
  }
  private func render() {
-  rowHits=[];coreHits=[];headerHits=[];historyHits=[]
-  let t=theme;t.background.setFill();bounds.fill()
+  rowHits=[];coreHits=[];headerHits=[];historyHits=[];cardRects=[]
+  let t=theme
+  if glass{NSGraphicsContext.current?.cgContext.clear(bounds)}else{t.background.setFill();bounds.fill()}
+  defer{onCards?(cardRects)}
   switch kind {
   case .dashboard:
 
@@ -347,7 +357,7 @@ final class MonitorCanvas:NSView {
    label(snapshot.hardware.memory_total>0 ? String(format:"Paměť %.1f / %.0f GB · RAM %@ · SSD %@",Double(snapshot.hardware.memory_used)/1073741824,Double(snapshot.hardware.memory_total)/1073741824,temp(snapshot.hardware.memory_temp),temp(snapshot.hardware.ssd_temp)) : "\(snapshot.hostName) · CPU a GPU · aktualizace 4 Hz",20,842,11,t.muted,width:940)
    label("4 Hz · historie 10 s · \(snapshot.traceAvailable ? "rozpad aktivní" : snapshot.traceStatus)"+(snapshot.traceAge.map{String(format:" · rozpad před %.2f s",$0)} ?? ""),20,872,10,t.muted,width:740)
    label(appVersionLabel,760,872,10,t.muted,width:200,alignRight:true)
-  case .cpu:box(bounds.insetBy(dx:1,dy:1),t.card);label(snapshot.traceAvailable ? "CPU · \(state.seconds) s rolling" : "CPU · nyní (čítače)",14,38,12,t.ink,.semibold);groups(NSRect(x:0,y:61,width:bounds.width,height:bounds.height-64),compact:true)
+  case .cpu:card(bounds.insetBy(dx:1,dy:1));label(snapshot.traceAvailable ? "CPU · \(state.seconds) s rolling" : "CPU · nyní (čítače)",14,38,12,t.ink,.semibold);groups(NSRect(x:0,y:61,width:bounds.width,height:bounds.height-64),compact:true)
   case .gpu:
    metrics(NSRect(x:0,y:30,width:bounds.width,height:130),type:.gpu)
    sensorHistory(NSRect(x:16,y:170,width:bounds.width-32,height:45),temperature:false)
@@ -358,7 +368,7 @@ final class MonitorCanvas:NSView {
    sensorHistory(NSRect(x:16,y:170,width:bounds.width-32,height:45),temperature:true)
    label("Teplota 40–100 °C · 10 s / sloupec",16,220,10,t.muted)
   case .power:
-   box(bounds.insetBy(dx:1,dy:1),t.card);label(L.language=="en" ? "Chip power · estimate":"Příkon čipu · odhad",20,46,18,t.ink,.semibold)
+   card(bounds.insetBy(dx:1,dy:1));label(L.language=="en" ? "Chip power · estimate":"Příkon čipu · odhad",20,46,18,t.ink,.semibold)
    if let p=snapshot.power{
     label(p.values.map{String(format:"%.1f W",$0.total)} ?? "—",20,87,44,t.ink,.semibold)
     if let v=p.values{label(String(format:"CPU %.1f W     GPU %.1f W     ANE %.1f W",v.cpu,v.gpu,v.ane),20,148,14,t.muted)}

@@ -15,6 +15,11 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   "Thermo aktualizováno na …" instead of staying hidden in the background.
 
 ### Added
+- Glass design: on macOS 26+ the cards of every window are Liquid Glass (`NSGlassEffectView`) over a
+  translucent window that blurs the desktop, the push buttons use the glass bezel, and desktop
+  widgets are a single glass pane. Before macOS 26 a translucent material is used instead. Light and
+  dark mode follow macOS. `defaults write cz.sgdovin.Thermo glassDisabled -bool YES` restores the
+  opaque look.
 - The app version and build ("Thermo 0.7.2 (build 101)") in the bottom-right corner of the main window.
 
 ## [0.7.2] - 2026-11-08 (build 101)
