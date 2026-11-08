@@ -1,2 +1,3 @@
-# Update feed base URL (Docs/UPDATES.md), e.g. https://mini-server.home.sgdovin.xyz/thermo/updates
+# Update feed base URL (Docs/UPDATES.md).
 # Empty = updates disabled unless set per Mac: defaults write cz.sgdovin.Thermo updateFeedURL <url>
+https://mini-server.home.sgdovin.xyz/thermo/updates

@@ -46,8 +46,10 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>ThermoUpdateFeedURL</key>
-	<string></string>
+	<string>https://mini-server.home.sgdovin.xyz/thermo/updates</string>
 	<key>ThermoUpdatePublicKeys</key>
-	<array/>
+	<array>
+		<string>K4xcCRQdJx7m3HaO8tKTDYRrFQEGio5Tfi6CdUvjTjo=</string>
+	</array>
 </dict>
 </plist>
