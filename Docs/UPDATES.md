@@ -20,8 +20,8 @@ identity can authenticate an update. Trust comes from an **Ed25519 release key**
 Notes:
 
 - If the user has **unrestricted passwordless sudo**, a same-user attacker is already root; the root
-  installer then adds nothing. Recommended instead: no general `NOPASSWD`, and optionally a narrow rule
-  that allows only the root installer ([Root installer](#root-installer)).
+  installer then adds nothing. Recommended instead: no general `NOPASSWD`, only the narrow rule for the
+  root installer that helper-changing updates require ([Root installer](#root-installer)).
 - The first installation (`Tools/install-local.sh`, run by the user in a terminal with sudo) is the
   trust anchor. It installs the root installer, its keys and the collector from a locally built app.
 
@@ -137,19 +137,22 @@ Inside the coordinator:
    identifier, version/build, `ThermoSourceRevision`, embedded update keys equal to the manifest's
    `keys` (never empty), `codesign --verify --deep --strict`, helper hashes, and the presence of
    `thermo-update-root`.
-5. **Root authorisation.** A transaction that changes helpers needs root for the install *and* for
-   a possible rollback, so the coordinator itself runs `sudo -n thermo-update-root preflight`
-   **before any change**. This also applies when the new helpers are already active but the
-   installed app needs the old ones: matching hashes are not enough. If the root installer is
-   missing, the fix is `Tools/install-local.sh`. If `sudo -n` is not allowed, the update exits
-   **11** and nothing changes. The guidance is to authenticate the terminal and run the whole
-   transaction there:
-   `sudo /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root preflight && thermo update apply --no-detach`.
-   There is deliberately no "install the helpers first" command: it would leave a half state that
-   an unprivileged rerun could not roll back. When the CLI sees that root is needed, it checks
-   authorisation itself and runs the coordinator inline in the terminal (unless `--no-wait`), so the
-   terminal's sudo authorisation covers install and rollback. An inline coordinator ignores Ctrl-C
-   and a closed terminal.
+5. **Root authorisation, by rule only.** A transaction that changes helpers needs root for the
+   install *and* for a possible rollback. The supported configuration is a sudoers rule that allows
+   exactly `/Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root` without a password
+   ([Root installer](#root-installer); `Tools/install-local.sh` installs it). Every privileged call
+   runs `sudo -k -n …/thermo-update-root …`; `-k` makes sudo ignore cached credentials, so a call
+   succeeds only through that rule.
+   - The coordinator runs `sudo -k -n … preflight` itself **before any change**. A cached ticket
+     cannot make it pass, so authorisation cannot expire between the install and a rollback (a ticket
+     would expire after about 5 minutes, and a failing start with `--timeout 600` takes longer).
+   - The check also runs when the new helpers are already active but the installed app needs the
+     old ones: matching hashes are not enough.
+   - Without the rule the update exits **11** and nothing changes. The CLI runs the same check
+     before it starts the coordinator. The fix is to rerun `Tools/install-local.sh` and accept the
+     rule (`THERMO_INSTALL_SUDOERS=1`), or `Tools/install-local.sh` if the root installer is missing.
+   - There is deliberately no "install the helpers first" command: it would leave a half state that
+     an unprivileged rerun could not roll back.
 6. **Transaction** (below), then the result. Terminal policy is applied by `Updater.finalize`
    (`UpdatePolicy.apply`): after normal completion, after recovery, and again at every coordinator
    start, so a crash cannot lose it. A build that failed its health check is quarantined as soon as
@@ -191,7 +194,7 @@ Results:
 | `installed`, `restored` | done | 0 |
 | `rolled_back` | health check failed, old build restored and healthy | 13 |
 | `aborted` | a step failed or was interrupted before commit; old build restored | 1 |
-| `rollback_incomplete` | the app is back, but the old helpers or the old build could not be verified | 16 |
+| `rollback_incomplete` | the app is back, but the old helpers or the old (restored) build could not be verified; always **pending**, so status and startup recovery retry it until it succeeds | 16 |
 
 `rollback_incomplete` stays **pending** with the exact manual command in the message.
 
@@ -264,14 +267,19 @@ writable. Its commands:
   3. refuses a build below `floor`;
   4. copies both candidates into root-owned staging without following symlinks (regular files only,
      ≤ 32 MiB) and checks their SHA-256;
-  5. runs one journaled operation (below) with the root-owned `install-collector.sh`, which replaces
-     the daemons and verifies that both run (and restores the old pair itself on failure);
-  6. raises `floor`.
+  5. raises `floor` to the accepted build **durably, before anything is replaced** (file fsync,
+     rename, directory fsync), so no interruption can lose it;
+  6. runs one journaled operation (below) with the root-owned `install-collector.sh`, which replaces
+     the daemons and verifies that both run (and restores the old pair itself on failure).
 
-  If the pair is already active, it only checks the collector.
-- `restore-helpers --trace-sha H --agent-sha H --uid N`: a no-op if the pair is active (the
-  collector is still verified); otherwise it installs that pair from the root-owned store of
-  verified pairs (same journaled operation), or exits 5.
+  If the pair is already active it is a no-op **only if both collectors are actually running**.
+  Otherwise, e.g. after `install-collector.sh` was killed between booting the collectors out and
+  replacing the binaries, it reinstalls the active pair from the root-owned directory as a journaled
+  operation, which restarts them.
+- `restore-helpers --trace-sha H --agent-sha H --uid N`: a no-op if the pair is active and both
+  collectors run. If the pair is active but the collectors are down, it reinstalls it, as above.
+  Otherwise it installs that pair from the root-owned store of verified pairs (same journaled
+  operation), or exits 5.
 - `preflight` and `status`.
 
 Exit codes: 0 ok, 2 usage, 3 refused, 4 collector install/verification failed, 5 pair not
@@ -292,22 +300,30 @@ its id in the verified list or the pending record. The next operation folds a cr
 record back into the verified list. After a crash, the active pair counts as verified only if it is
 a known pair, so a half-installed mixed pair never does. A failure deletes nothing. The old single
 `update/previous/` directory is migrated into the store. The simulation tests kill the root
-installer at every point (pending record, snapshot copy, snapshot rename, between the two helper
-files, after the install, after the commit, during pruning), during both install and restore.
+installer at every point (pending record, snapshot copy, snapshot rename, after the collectors were
+booted out and before any binary changed, between the two helper files, after the install, after
+the commit, during pruning), during both install and restore. The simulated collectors keep a
+persistent running/stopped state (`<sim root>/daemons`), so a crash after the bootout really leaves
+them stopped.
 
 **Changing the root installer or its keys always takes a manual `Tools/install-local.sh` run** (with
 sudo) on each Mac. Updates never modify them.
 
-Optional narrow sudo rule (instead of general `NOPASSWD`), so detached updates can do the helper step
-without a terminal. Create it with `sudo visudo -f /etc/sudoers.d/thermo-update`:
+**Sudoers rule (required for helper-changing updates).** `Tools/install-local.sh` offers it
+(`THERMO_INSTALL_SUDOERS=1` installs it without asking, `0` leaves sudoers alone). The existing root
+step (install-update-root.sh) writes `/etc/sudoers.d/thermo-update`:
 
 ```
+# Thermo updates (Docs/UPDATES.md): only the root-owned update installer, without a password.
 sgdovin ALL=(root) NOPASSWD: /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root
 ```
 
-Without it, an update that changes helpers exits 11 (nothing changed) and prints
-`sudo …/thermo-update-root preflight && thermo update apply --no-detach`, which runs the whole
-transaction, including any rollback, in that terminal.
+It is written for the invoking user only (checked against `SUDO_UID`), to a dotted temporary name
+(which sudo ignores), root:wheel 0440, validated with `visudo -c -f`, renamed into place, and
+validated again with `visudo -c` (removed if that fails).
+`Tools/install-update-root.sh --print-sudoers <user>` prints the rule without root. `thermo doctor`
+shows whether `sudo -k -n …/thermo-update-root preflight` works. Without the rule, updates that keep
+the helpers still work; updates that change them exit 11 and change nothing.
 
 ## GUI
 
@@ -450,8 +466,10 @@ The simulated layout:
 
 launchd, LaunchServices, WidgetKit and process kills are skipped. `--trust-key <base64|file>` adds a
 test key. Hidden hooks (simulation only): `--test-fail-health`, `--test-health-hang`,
-`--test-health-delay <s>`, `--test-no-sudo` (every privileged call fails), `--test-root-fail-install`,
-`--test-root-fail-restore`, `--test-root-fail-verify`, `--test-root-crash <point>`,
+`--test-health-delay <s>`, `--test-no-sudo` (no sudoers rule: every privileged call fails),
+`--test-sudo-ticket-only` (no rule, only a cached ticket that expires after the helper install),
+`--test-sudo-honour-ticket` (emulates the old `sudo -n` behaviour to show why a ticket is not enough),
+`--test-root-fail-install`, `--test-root-fail-restore`, `--test-root-fail-verify`, `--test-root-crash <point>`,
 `--test-no-atomic-swap`, `--test-inject crash-after:<step>|fail:<step>|fail:journal-write@<phase>`.
 
 ```sh
