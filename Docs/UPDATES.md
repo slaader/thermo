@@ -441,9 +441,32 @@ the collector itself).
 
 `UpdateMonitor` checks 2 minutes after launch and every 4 hours, but only when a feed and a key are
 configured. At launch it also starts a recovery coordinator if a transaction is pending and nobody
-holds the lock. The app menu shows **Zkontrolovat aktualizace…** (Check for Updates…) or, when a
-build is available, **Aktualizovat na 0.7.1 (build 100)…**. That item shows the release notes, then
-starts the same coordinator as the CLI.
+holds the lock.
+
+**Update icon** (since 0.7.1), in the top-right corner of the main window. It is an SF Symbol that
+shows the state, with details in the tooltip:
+
+| State | Icon | Tooltip |
+| --- | --- | --- |
+| idle | `arrow.triangle.2.circlepath`, grey | "Zkontrolovat aktualizace" |
+| checking | same, rotating | "Kontroluji aktualizace…" |
+| update available | `arrow.down.circle.fill`, accent colour + red badge | "Aktualizovat na 0.7.2 (build 101)" |
+| updating | `arrow.triangle.2.circlepath`, accent, rotating | "Aktualizuji na …" |
+| error | `exclamationmark.arrow.triangle.2.circlepath`, red | "Chyba aktualizace: <reason>" |
+
+**Clicking it** (or choosing the app menu item **Zkontrolovat aktualizace…** /
+**Aktualizovat na 0.7.2 (build 101)…**, which uses the same code path, `UpdateMonitor.userAction()`)
+checks the feed right away:
+- if a newer build is offered, it starts the update at once through the same coordinator as
+  `thermo update`. There is no confirmation dialog and no instructions dialog. Thermo restarts, and
+  a failed start rolls back automatically;
+- otherwise it shows a brief non-modal message, "Thermo je aktuální" or the refusal reason
+  (`Updater.explain`, e.g. quarantined or stale feed), and does nothing else. The message is a
+  transient popover at the icon, or a small HUD when the main window is closed.
+
+Errors (check failed, update not installed) set the error state and show the same kind of brief
+message. Every state change is logged to `~/Library/Logs/Thermo/update.log` as
+`gui: update control <state>`.
 
 ## Building a release
 
@@ -503,7 +526,14 @@ swift Tools/release-key.swift keygen --keychain        # login Keychain, account
 echo '<public key>' >> Config/UpdatePublicKeys.txt     # commit; builds embed it
 ```
 
-**Encrypted offline backup (right after keygen and after every rotation):**
+**Owner decision (2026-11-08): the signing key is NOT backed up.** The key exists only in the login
+Keychain of the build Mac (studio, account `ed25519`, public key
+`K4xcCRQdJx7m3HaO8tKTDYRrFQEGio5Tfi6CdUvjTjo=`). If it is lost, the owner accepts the recovery
+cost: generate a new key and reinstall a build that embeds it with `Tools/install-local.sh` on each
+Mac (see "Loss without a backup" below). This is deliberate, not an open TODO. The backup procedure
+below remains available should the decision change.
+
+**Encrypted offline backup (optional; see the owner decision above):**
 
 ```sh
 swift Tools/release-key.swift export --keychain \
@@ -550,8 +580,10 @@ fastest way to stop trusting K1 is a K2-only build installed with `Tools/install
 three Macs (this also replaces the root keys). Until then, whoever controls the feed and holds K1
 can push releases.
 
-**Loss without a backup:** installed Macs can no longer be updated from the feed. Generate a new key
-and install a build embedding it with `Tools/install-local.sh` on each Mac.
+**Loss without a backup (the accepted path, see the owner decision above):** installed Macs can no
+longer be updated from the feed. Generate a new key (`keygen --keychain`), put its public key in
+`Config/UpdatePublicKeys.txt`, build, and install that build with `Tools/install-local.sh` on each
+Mac; this also replaces the root installer's trusted keys.
 
 ## Home Hub
 

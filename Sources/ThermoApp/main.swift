@@ -104,6 +104,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var sharingStatusItem:NSMenuItem?
  let updates=UpdateMonitor()
  var updateItem:NSMenuItem?
+ var updateButton:UpdateButton?
  var instanceFD:Int32 = -1
  var measurementActivity:NSObjectProtocol?
  var main:PanelController?
@@ -141,7 +142,9 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   L.set(L.language)
   state.onChange={ [weak self] in guard let self else{return};self.processChanged();self.updateControls() }
   buildMenu();buildStatus()
-  updates.onChange={[weak self] in self?.refreshUpdateItem()};updates.start()
+  updates.onChange={[weak self] in self?.refreshUpdateItem()}
+  updates.onMessage={[weak self] text in TransientMessage.show(text,anchor:self?.updateButton)}
+  updates.start()
   telemetry.setWindow(seconds:state.seconds)
   telemetry.onSnapshot={ [weak self] value in self?.update(value) }
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.sleep()}
@@ -161,7 +164,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    let p=PanelController(identity:"main",title:"Thermo",kind:.dashboard,size:NSSize(width:980,height:900),state:state,widget:false,pinned:state.pinned)
    main=p;bind(p)
    p.onPin={ [weak self] value in self?.state.pinned=value }
-   p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.main===p else{return};self.main?.window.delegate=nil;self.main?.window.contentView=nil;self.main=nil;self.updateVisibility()} }
+   p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.main===p else{return};self.main?.window.delegate=nil;self.main?.window.contentView=nil;self.main=nil;self.updateButton=nil;self.updateVisibility()} }
    let control=NSSegmentedControl(labels:["1 s","5 s","10 s","30 s"],trackingMode:.selectOne,target:self,action:#selector(changeWindow(_:)))
    control.frame=NSRect(x:155,y:464,width:215,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
    p.canvas.addSubview(control);segmented=control
@@ -171,7 +174,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:320,y:16,width:175,height:30);p.canvas.addSubview(add)
    let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:505,y:16,width:130,height:30);p.canvas.addSubview(accounts)
    let language=NSPopUpButton(frame:NSRect(x:650,y:16,width:82,height:30));language.addItems(withTitles:["CZ","EN"]);language.selectItem(at:L.language=="en" ? 1:0);language.target=self;language.action=#selector(changeLanguage(_:));p.canvas.addSubview(language);languagePicker=language
-   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:748,y:16,width:212,height:30);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
+   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:748,y:16,width:172,height:30);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
+   // Update control, top-right corner (same code path as the app menu item).
+   let upd=UpdateButton(frame:NSRect(x:930,y:16,width:30,height:30));upd.onClick={[weak self] in self?.updates.userAction()}
+   p.canvas.addSubview(upd);updateButton=upd;refreshUpdateItem()
    let gpuButton=NSButton(title:L.text("Detail GPU"),target:self,action:#selector(openGPUDetail));gpuButton.bezelStyle = .inline;gpuButton.frame=NSRect(x:530,y:194,width:104,height:24);p.canvas.addSubview(gpuButton)
    p.canvas.update(latest);updateControls()
   }
@@ -240,7 +246,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  }
  @objc func openMain(){showMain()}
  @objc func runUpdate(){updates.userAction()}
- func refreshUpdateItem(){updateItem?.title=updates.menuTitle;updateItem?.isEnabled = !updates.busy}
+ func refreshUpdateItem(){updateItem?.title=updates.menuTitle;updateItem?.isEnabled = !updates.busy;updateButton?.apply(updates.state,tooltip:updates.tooltip)}
  func buildStatus(){
   for (kind,width) in [(StatusIcon.Kind.temperature,CGFloat(66)),(.load,CGFloat(30)),(.cores,CGFloat(ProcessInfo.processInfo.processorCount*4+4))] {
    let item=NSStatusBar.system.statusItem(withLength:width)

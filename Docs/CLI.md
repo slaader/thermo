@@ -26,7 +26,9 @@ What comparable tools do, and what Thermo takes from them:
 
 Rules followed: secrets are never taken from arguments (passwords come from stdin or a no-echo
 prompt); commands that change pairing state refuse while the app runs (exit 5) instead of racing it;
-interactive confirmation only on a terminal, `--yes` otherwise (no prompt from a background process);
+interactive confirmation only on a terminal, `--yes` otherwise (no prompt from a background process),
+except `thermo update`/`update apply`, which never prompt: installing the offered build is the
+command's purpose, and `update check` is the read-only variant;
 arguments are strict: each command accepts exactly the positional arguments, flags and options of
 its usage line (`thermo help <command>`), so a typo such as `thermo update chekc` is a usage error
 (exit 2) before anything touches the network or the installation.
@@ -69,7 +71,7 @@ The link survives updates because the bundle path does not change.
 | `thermo widgets reload` | = `--reload-widgets` |
 | `thermo debug askpass-self-test` | = `--askpass-self-test` |
 | `thermo update check [--feed <url>] [--allow-quarantined] [--json]` | Fetch + verify the signed envelope, compare builds |
-| `thermo update [apply] [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--no-wait] [--no-detach]` | Download, verify, install app + helpers as one transaction, health-check, auto-rollback |
+| `thermo update [apply] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--no-wait] [--no-detach]` | If a newer build is offered: download, verify, install app + helpers as one transaction, health-check, auto-rollback. **Never asks for confirmation**, also on a terminal (since 0.7.1); `--yes` is still accepted and changes nothing |
 | `thermo update rollback [--yes] [--to <build>] [--timeout <s>] [--no-wait] [--no-detach]` | Restore the previous copy; rolling *forward* needs an explicit `--to`; repeating is a no-op |
 | `thermo update status [--json]` | Feed, keys, root installer, last check, last transaction, quarantine; recovers an interrupted update |
 
@@ -118,7 +120,7 @@ only without `--json`.
 | 0 | Success (for `update check`: up to date, or nothing installable) |
 | 1 | Runtime failure (I/O, network, launchd); `doctor` found a failing check |
 | 2 | Usage error or invalid data. Wrapped legacy operations keep their historical 2 for any failure |
-| 3 | Action required: confirm a fingerprint (`hosts login`), or `--yes` needed without a terminal / cancelled |
+| 3 | Action required: confirm a fingerprint (`hosts login`), or `--yes` needed without a terminal / cancelled (`update rollback`) |
 | 4 | A test ran and reported a failed check (`hosts pull-test`) |
 | 5 | Busy: Thermo is running (pairing changes) or another update, rollback or recovery holds the lock |
 | 10 | `update check`: a newer build is available |
@@ -142,6 +144,6 @@ thermo minutes --last 60 --json | jq 'map(.cpuMax) | max'
 thermo samples --host mini --limit 10
 thermo hosts login mini.home.sgdovin.xyz --username homehub           # prints fingerprint, exit 3
 printf '%s\n' "$PW" | thermo hosts login mini.home.sgdovin.xyz --username homehub --accept-pin <fp>
-thermo update check; [ $? -eq 10 ] && thermo update --yes
+thermo update check; [ $? -eq 10 ] && thermo update      # check is read-only; update installs without asking
 thermo update rollback --yes
 ```

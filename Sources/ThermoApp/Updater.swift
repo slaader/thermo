@@ -993,7 +993,8 @@ enum Updater {
   }
   say("Update \(c.installed.version) (build \(c.installed.build)) → \(c.offered)"+(s.simulate ? " [simulation into \(s.prefix.path)]":""))
   if !c.manifest.notes.isEmpty{say(c.manifest.notes)}
-  try confirm(a,"Install \(c.offered)"+(s.simulate ? " into \(s.prefix.path)":" and restart Thermo")+"?")
+  // No confirmation (also on a terminal): `thermo update` installs a newer build when one exists.
+  // --yes is still accepted for compatibility and changes nothing.
   o.expectBuild=c.manifest.build
   try checkRootForCLI(s,o,target:c.manifest.helpers.pair)
   return try start(a,s,o,say:say)
@@ -1115,14 +1116,30 @@ enum Updater {
 }
 
 // MARK: - GUI hook
-/// Polls the feed (2 min after launch, then every 4 h) and drives the "Aktualizovat" menu item.
+/// What the GUI update control shows (toolbar icon in the main window + the app menu item).
+enum UpdateUIState:Equatable{
+ case idle
+ case checking
+ case available(String)   // offered "0.7.1 (build 100)"
+ case updating(String)
+ case error(String)
+}
+
+/// Polls the feed (2 min after launch, then every 4 h) and drives the toolbar icon and the
+/// "Aktualizovat" menu item. Both call `userAction()`: check now, and if a newer build is offered
+/// install it at once through the same coordinator as `thermo update` (no confirmation dialog);
+/// otherwise post a brief non-modal message ("Thermo je aktuální" or the refusal reason).
 final class UpdateMonitor {
  static let interval:TimeInterval=4*3600
  private(set) var available:Updater.Check?
- private(set) var busy=false
+ private(set) var state:UpdateUIState = .idle
+ var busy:Bool{switch state{case .checking,.updating:return true;default:return false}}
  var onChange:(()->Void)?
+ /// Brief non-modal message (popover at the toolbar icon, or a small HUD when the main window is closed).
+ var onMessage:((String)->Void)?
  private var timer:Timer?
  private let queue=DispatchQueue(label:"cz.thermo.updates",qos:.utility)
+ private var en:Bool{L.language=="en"}
  var configured:Bool{let s=Updater.Settings(args:CLIArgs());return s.feed != nil && !s.keys.isEmpty}
  func start(){
   queue.async{Updater.recoverOnLaunchIfNeeded()}
@@ -1130,64 +1147,154 @@ final class UpdateMonitor {
   DispatchQueue.main.asyncAfter(deadline:.now()+120){[weak self] in self?.check(nil)}
   timer=Timer.scheduledTimer(withTimeInterval:Self.interval,repeats:true){[weak self] _ in self?.check(nil)}
  }
+ private func set(_ s:UpdateUIState){state=s;Updater.log(Updater.Settings(args:CLIArgs()),"gui: update control \(s)");onChange?()}
+ static func reason(_ e:Error)->String{
+  if let c=e as? CLIError{return c.description}
+  if let u=e as? UpdateError{return u.description}
+  return e.localizedDescription
+ }
  func check(_ done:((Result<Updater.Check,Error>)->Void)?){
-  guard !busy else{return};busy=true
+  guard !busy else{return}
+  set(.checking)
   queue.async{[weak self] in
    let r=Result{try Updater.check(Updater.Settings(args:CLIArgs()))}
-   DispatchQueue.main.async{guard let self else{return};self.busy=false
-    if case .success(let c)=r{self.available=c.decision == .available ? c:nil}
-    self.onChange?();done?(r)}
+   DispatchQueue.main.async{guard let self else{return}
+    switch r{
+    case .success(let c):self.available=c.decision == .available ? c:nil;self.set(c.decision == .available ? .available(c.offered):.idle)
+    case .failure(let e):self.available=nil;self.set(.error(Self.reason(e)))
+    }
+    done?(r)}
   }
  }
  var menuTitle:String{
-  let en=L.language=="en"
-  if let c=available{return (en ? "Update to ":"Aktualizovat na ")+c.offered+"…"}
-  return en ? "Check for Updates…":"Zkontrolovat aktualizace…"
- }
- /// Menu action: check when nothing is known, otherwise confirm and start the same coordinator as the CLI.
- func userAction(){
-  let en=L.language=="en"
-  guard configured else{alert(en ? "Updates are not configured":"Aktualizace nejsou nastavené",en ? "Set the feed with: defaults write cz.sgdovin.Thermo updateFeedURL <url>":"Nastavte zdroj: defaults write cz.sgdovin.Thermo updateFeedURL <url>");return}
-  guard let c=available else{
-   check{[weak self] r in
-    switch r{
-    case .failure(let e):self?.alert(en ? "Update check failed":"Kontrola aktualizací selhala",String(describing:e))
-    case .success(let c):
-     switch c.decision{
-     case .available:self?.userAction()
-     case .upToDate:self?.alert(en ? "Thermo is up to date":"Thermo je aktuální","\(c.installed.version) (build \(c.installed.build))")
-     // Quarantined builds, stale feeds etc. are refused for a reason; never present them as "up to date".
-     default:self?.alert(en ? "No update offered":"Aktualizace nebyla nabídnuta","\(Updater.explain(c))\n\n"+(en ? "Installed: ":"Nainstalováno: ")+"\(c.installed.version) (build \(c.installed.build))")
-     }
-    }
-   };return
+  switch state{
+  case .available(let o):return (en ? "Update to ":"Aktualizovat na ")+o+"…"
+  case .updating(let o):return (en ? "Updating to ":"Aktualizuji na ")+o+"…"
+  case .checking:return en ? "Checking for Updates…":"Kontroluji aktualizace…"
+  default:return en ? "Check for Updates…":"Zkontrolovat aktualizace…"
   }
-  let a=NSAlert();a.messageText=(en ? "Update Thermo to ":"Aktualizovat Thermo na ")+c.offered+"?";a.informativeText=c.manifest.notes+(en ? "\n\nThermo restarts; a failed start is rolled back automatically.":"\n\nThermo se restartuje; neúspěšný start se automaticky vrátí.")
-  a.addButton(withTitle:en ? "Update":"Aktualizovat");a.addButton(withTitle:en ? "Cancel":"Zrušit")
-  NSApp.activate(ignoringOtherApps:true)
-  guard a.runModal() == .alertFirstButtonReturn else{return}
-  busy=true;onChange?()
+ }
+ var tooltip:String{
+  switch state{
+  case .idle:return en ? "Check for updates":"Zkontrolovat aktualizace"
+  case .checking:return en ? "Checking for updates…":"Kontroluji aktualizace…"
+  case .available(let o):return (en ? "Update to ":"Aktualizovat na ")+o
+  case .updating(let o):return (en ? "Updating to ":"Aktualizuji na ")+o+"…"
+  case .error(let r):return (en ? "Update error: ":"Chyba aktualizace: ")+r
+  }
+ }
+ /// Toolbar icon and menu item.
+ func userAction(){
+  guard !busy else{return}
+  guard configured else{
+   let m=en ? "Updates are not configured (defaults write cz.sgdovin.Thermo updateFeedURL <url>)":"Aktualizace nejsou nastavené (defaults write cz.sgdovin.Thermo updateFeedURL <url>)"
+   set(.error(m));onMessage?(m);return
+  }
+  check{[weak self] r in
+   guard let self else{return}
+   switch r{
+   case .failure(let e):self.onMessage?((self.en ? "Update check failed: ":"Kontrola aktualizací selhala: ")+Self.reason(e))
+   case .success(let c):
+    switch c.decision{
+    case .available:self.install(c)
+    case .upToDate:self.onMessage?((self.en ? "Thermo is up to date":"Thermo je aktuální")+" — \(c.installed.version) (build \(c.installed.build))")
+    // Quarantined builds, stale feeds etc. are refused for a reason; never present them as "up to date".
+    default:self.onMessage?(Updater.explain(c))
+    }
+   }
+  }
+ }
+ /// Starts the update coordinator right away. On success the coordinator restarts this
+ /// LaunchAgent (ending this process); anything else is shown in the icon and a brief message.
+ private func install(_ c:Updater.Check){
+  set(.updating(c.offered))
   queue.async{[weak self] in
    let s=Updater.Settings(args:CLIArgs())
+   var failure:String?
    do{
     try Updater.probeLock(s)
     var o=Updater.RunOptions();o.mode="install";o.expectBuild=c.manifest.build
     try Updater.launchDetached(s,o)
-    // The coordinator now checks again, installs and restarts this LaunchAgent (ending this
-    // process). If it ends without a restart (nothing to do, verification failed, root step
-    // needed), report its result here.
     let r=Updater.waitForRun(s,o.runID,deadline:1800)
-    DispatchQueue.main.async{
-     self?.busy=false;self?.available=nil;self?.onChange?()
-     let result=r?["result"] as? String ?? "timeout"
-     if result != "installed"{self?.alert(en ? "Update not installed":"Aktualizace nebyla nainstalována","\(result): \(r?["message"] as? String ?? "see ~/Library/Logs/Thermo/update.log")")}
-    }
-   }catch{
-    DispatchQueue.main.async{self?.busy=false;self?.onChange?();self?.alert(en ? "Update failed":"Aktualizace selhala",String(describing:error))}
+    let result=r?["result"] as? String ?? "timeout"
+    if result != "installed"{failure="\(result): \(r?["message"] as? String ?? "see ~/Library/Logs/Thermo/update.log")"}
+   }catch{failure=Self.reason(error)}
+   DispatchQueue.main.async{guard let self else{return}
+    self.available=nil
+    if let failure{self.set(.error(failure));self.onMessage?((self.en ? "Update not installed: ":"Aktualizace nebyla nainstalována: ")+failure)}
+    else{self.set(.idle)}
    }
   }
  }
- private func alert(_ title:String,_ text:String){
-  let a=NSAlert();a.messageText=title;a.informativeText=text;NSApp.activate(ignoringOtherApps:true);a.runModal()
+}
+
+/// Update control in the top-right corner of the main window: an SF Symbol that shows the
+/// UpdateMonitor state (rotating while checking/updating, accent + badge when an update is
+/// available, red on error) with the details in its tooltip.
+final class UpdateButton:NSView {
+ private let icon=NSImageView()
+ private let badge=CALayer()
+ var onClick:(()->Void)?
+ override var isFlipped:Bool{true}
+ override init(frame:NSRect){
+  super.init(frame:frame)
+  wantsLayer=true
+  icon.frame=bounds.insetBy(dx:4,dy:4);icon.autoresizingMask=[.width,.height]
+  icon.symbolConfiguration=NSImage.SymbolConfiguration(pointSize:17,weight:.medium);icon.imageScaling = .scaleProportionallyUpOrDown
+  addSubview(icon)
+  badge.backgroundColor=NSColor.systemRed.cgColor;badge.cornerRadius=4.5;badge.frame=CGRect(x:bounds.width-11,y:2,width:9,height:9);badge.isHidden=true
+  layer?.addSublayer(badge)
+  setAccessibilityElement(true);setAccessibilityRole(.button)
+ }
+ required init?(coder:NSCoder){fatalError("not used")}
+ override func mouseDown(with event:NSEvent){alphaValue=0.6}
+ override func mouseUp(with event:NSEvent){
+  alphaValue=1
+  if bounds.contains(convert(event.locationInWindow,from:nil)){onClick?()}
+ }
+ override func accessibilityPerformPress()->Bool{onClick?();return true}
+ override func resetCursorRects(){addCursorRect(bounds,cursor:.pointingHand)}
+ func apply(_ state:UpdateUIState,tooltip:String){
+  let symbol:String,tint:NSColor
+  switch state{
+  case .idle,.checking:symbol="arrow.triangle.2.circlepath";tint = .secondaryLabelColor
+  case .available:symbol="arrow.down.circle.fill";tint = .controlAccentColor
+  case .updating:symbol="arrow.triangle.2.circlepath";tint = .controlAccentColor
+  case .error:symbol="exclamationmark.arrow.triangle.2.circlepath";tint = .systemRed
+  }
+  icon.image=NSImage(systemSymbolName:symbol,accessibilityDescription:tooltip)
+  icon.contentTintColor=tint
+  icon.removeAllSymbolEffects()
+  switch state{
+  case .checking,.updating:icon.addSymbolEffect(.rotate,options:.repeating)
+  default:break
+  }
+  if case .available=state{badge.isHidden=false}else{badge.isHidden=true}
+  toolTip=tooltip;setAccessibilityLabel(tooltip)
+ }
+}
+
+/// Brief non-modal message: a transient popover at `anchor` when it is on screen, otherwise a small
+/// HUD near the top right of the screen. Closes by itself after a few seconds.
+enum TransientMessage {
+ static func show(_ text:String,anchor:NSView?){
+  let label=NSTextField(wrappingLabelWithString:text);label.font=NSFont.systemFont(ofSize:13);label.preferredMaxLayoutWidth=300
+  let size=label.fittingSize,pad:CGFloat=12
+  label.frame=NSRect(x:pad,y:pad,width:size.width,height:size.height)
+  let content=NSView(frame:NSRect(x:0,y:0,width:size.width+2*pad,height:size.height+2*pad));content.addSubview(label)
+  if let anchor,let w=anchor.window,w.isVisible,w.occlusionState.contains(.visible){
+   let vc=NSViewController();vc.view=content
+   let p=NSPopover();p.behavior = .transient;p.contentViewController=vc;p.contentSize=content.frame.size
+   p.show(relativeTo:anchor.bounds,of:anchor,preferredEdge:.maxY)
+   DispatchQueue.main.asyncAfter(deadline:.now()+4){p.performClose(nil)}
+   return
+  }
+  let screen=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1440,height:900)
+  let frame=NSRect(x:screen.maxX-content.frame.width-20,y:screen.maxY-content.frame.height-12,width:content.frame.width,height:content.frame.height)
+  let panel=NSPanel(contentRect:frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+  panel.level = .floating;panel.isOpaque=false;panel.backgroundColor = .clear;panel.hasShadow=true;panel.ignoresMouseEvents=true;panel.isReleasedWhenClosed=false
+  let fx=NSVisualEffectView(frame:content.frame);fx.material = .hudWindow;fx.state = .active;fx.wantsLayer=true;fx.layer?.cornerRadius=10;fx.addSubview(label)
+  panel.contentView=fx;panel.orderFrontRegardless()
+  DispatchQueue.main.asyncAfter(deadline:.now()+4){panel.orderOut(nil)}
  }
 }
