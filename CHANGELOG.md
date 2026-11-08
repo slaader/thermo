@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [Unreleased]
+
+### Added
+- `thermo update --open` (also `update apply --open`): the restarted app opens its main window and
+  reports the outcome, like an update started from the window. Without it the app still restarts in
+  the background, as at login.
+
 ## [0.8.0] - 2026-11-08 (build 102)
 
 ### Changed

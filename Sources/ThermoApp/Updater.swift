@@ -1001,6 +1001,9 @@ enum Updater {
   // --yes is still accepted for compatibility and changes nothing.
   o.expectBuild=c.manifest.build
   try checkRootForCLI(s,o,target:c.manifest.helpers.pair)
+  // --open: the same reopen mark the window's update button sets, so the restarted app (a
+  // --background LaunchAgent) opens its main window and reports the outcome.
+  if a.flags.contains("--open") && !s.simulate{UpdateMonitor.markReopen(run:o.runID,build:c.manifest.build)}
   return try start(a,s,o,say:say)
  }
  static func rollbackCommand(_ a:CLIArgs)throws->Int32{
@@ -1148,14 +1151,20 @@ final class UpdateMonitor {
  /// names the run and the expected build and is cleared only once the outcome is known, so it survives
  /// a failed health check: the candidate app and, after a rollback, the restored app both reopen.
  static let reopenKey="reopenMainAfterUpdate",reopenRunKey="reopenMainRunID",reopenBuildKey="reopenMainBuild"
+ /// The app's own defaults domain, also when written by the `thermo` CLI (same bundle, separate process).
+ static var reopenStore:UserDefaults{UserDefaults(suiteName:Updater.bundleID) ?? .standard}
  struct ReopenRequest{let run:String?;let build:Int?;let at:Double}
  static func reopenRequest()->ReopenRequest?{
-  let d=UserDefaults.standard,at=d.double(forKey:reopenKey)
+  let d=reopenStore,at=d.double(forKey:reopenKey)
   guard at>0,Date().timeIntervalSince1970-at<1800 else{clearReopen();return nil}
   let build=d.integer(forKey:reopenBuildKey)
   return ReopenRequest(run:d.string(forKey:reopenRunKey).flatMap{$0.isEmpty ? nil:$0},build:build>0 ? build:nil,at:at)
  }
- static func clearReopen(){[reopenKey,reopenRunKey,reopenBuildKey].forEach{UserDefaults.standard.removeObject(forKey:$0)}}
+ static func markReopen(run:String,build:Int){
+  let d=reopenStore
+  d.set(run,forKey:reopenRunKey);d.set(build,forKey:reopenBuildKey);d.set(Date().timeIntervalSince1970,forKey:reopenKey);d.synchronize()
+ }
+ static func clearReopen(){[reopenKey,reopenRunKey,reopenBuildKey].forEach{reopenStore.removeObject(forKey:$0)}}
  enum ReopenOutcome{case installed,notInstalled(String),unknown}
  /// The marked run's own result when it wrote one. Otherwise (the coordinator was interrupted and a
  /// recovery run finished the transaction) wait until no transaction is pending and no update holds
@@ -1268,7 +1277,7 @@ final class UpdateMonitor {
    do{
     try Updater.probeLock(s)
     var o=Updater.RunOptions();o.mode="install";o.expectBuild=c.manifest.build
-    UserDefaults.standard.set(o.runID,forKey:Self.reopenRunKey);UserDefaults.standard.set(c.manifest.build,forKey:Self.reopenBuildKey);UserDefaults.standard.set(Date().timeIntervalSince1970,forKey:Self.reopenKey)
+    Self.markReopen(run:o.runID,build:c.manifest.build)
     try Updater.launchDetached(s,o)
     let r=Updater.waitForRun(s,o.runID,deadline:1800)
     let result=r?["result"] as? String ?? "timeout"

@@ -71,7 +71,7 @@ The link survives updates because the bundle path does not change.
 | `thermo widgets reload` | = `--reload-widgets` |
 | `thermo debug askpass-self-test` | = `--askpass-self-test` |
 | `thermo update check [--feed <url>] [--allow-quarantined] [--json]` | Fetch + verify the signed envelope, compare builds |
-| `thermo update [apply] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--no-wait] [--no-detach]` | If a newer build is offered: download, verify, install app + helpers as one transaction, health-check, auto-rollback. **Never asks for confirmation**, also on a terminal (since 0.7.1); `--yes` is still accepted and changes nothing |
+| `thermo update [apply] [--open] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--no-wait] [--no-detach]` | If a newer build is offered: download, verify, install app + helpers as one transaction, health-check, auto-rollback. **Never asks for confirmation**, also on a terminal (since 0.7.1); `--yes` is still accepted and changes nothing. `--open` (since 0.8.1): the restarted app opens its main window and reports the outcome, like an update from the window; without it the app restarts in the background, as at login |
 | `thermo update rollback [--yes] [--to <build>] [--timeout <s>] [--no-wait] [--no-detach]` | Restore the previous copy; rolling *forward* needs an explicit `--to`; repeating is a no-op |
 | `thermo update status [--json]` | Feed, keys, root installer, last check, last transaction, quarantine; recovers an interrupted update |
 
