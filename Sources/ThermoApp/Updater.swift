@@ -1167,16 +1167,17 @@ final class UpdateMonitor {
  /// Whether the main window is open, kept by the app (not changed when the app is stopped), so a
  /// `thermo update` from a terminal can bring the window back after the restart.
  static let mainWindowKey="mainWindowOpen"
- static func setMainWindowOpen(_ open:Bool){reopenStore.set(open,forKey:mainWindowKey)}
- /// Trusted only while a GUI instance runs (it holds Sharing/instance.lock): after a crash or kill the
- /// stored value may still say "open" although no window exists.
- static var mainWindowWasOpen:Bool{reopenStore.bool(forKey:mainWindowKey) && guiRunning}
- static var guiRunning:Bool{
-  let fd=open(PrivateFiles.root.appendingPathComponent("instance.lock").path,O_RDWR|O_CLOEXEC)
-  guard fd>=0 else{return false}
-  defer{close(fd)}
-  if flock(fd,LOCK_EX|LOCK_NB)==0{flock(fd,LOCK_UN);return false}
-  return true
+ static let mainWindowPIDKey="mainWindowOpenPID"
+ static func setMainWindowOpen(_ open:Bool){reopenStore.set(open,forKey:mainWindowKey);reopenStore.set(open ? Int(getpid()):0,forKey:mainWindowPIDKey)}
+ /// Trusted only while the GUI process that recorded it still runs: after a crash or kill the stored
+ /// value may still say "open" although no window exists (no lock probe: CLI commands share that lock).
+ static var mainWindowWasOpen:Bool{
+  guard reopenStore.bool(forKey:mainWindowKey) else{return false}
+  let pid=pid_t(truncatingIfNeeded:reopenStore.integer(forKey:mainWindowPIDKey))
+  guard pid>1,pid != getpid(),kill(pid,0)==0 || errno==EPERM else{return false}
+  var path=[CChar](repeating:0,count:4096)
+  guard proc_pidpath(pid,&path,UInt32(path.count))>0 else{return false}
+  return String(cString:path).hasSuffix("/Contents/MacOS/Thermo")
  }
  static func markReopen(run:String,build:Int){
   let d=reopenStore
