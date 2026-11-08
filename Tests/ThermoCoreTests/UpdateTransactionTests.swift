@@ -86,6 +86,17 @@ final class UpdateTransactionTests:XCTestCase {
   let s=try setup(.install,helpers:false),fx=FakeEffects(helpers:oldPair);fx.unhealthy=[99,100]
   let j=try UpdateTransaction(journalURL:s.journalURL,effects:fx,journal:s.journal).run()
   XCTAssertEqual(j.result,"rollback_incomplete");XCTAssertEqual(build(s.dest),99)
+  XCTAssertTrue(j.pending,"an unhealthy restored build must stay pending")
+  let onDisk=try XCTUnwrap(UpdateTransaction.load(s.journalURL))
+  XCTAssertTrue(onDisk.pending);XCTAssertEqual(onDisk.result,"rollback_incomplete")
+  // Still unhealthy: recovery keeps it pending (no silent "done").
+  let again=try UpdateTransaction(journalURL:s.journalURL,effects:fx,journal:onDisk).recover()
+  XCTAssertTrue(again.pending);XCTAssertEqual(again.result,"rollback_incomplete");XCTAssertEqual(build(s.dest),99)
+  // Health comes back (e.g. the user fixed the cause): recovery finishes the rollback.
+  fx.unhealthy=[100]
+  let healed=try UpdateTransaction(journalURL:s.journalURL,effects:fx,journal:UpdateTransaction.load(s.journalURL)!).recover()
+  XCTAssertFalse(healed.pending);XCTAssertEqual(healed.result,"rolled_back");XCTAssertEqual(build(s.dest),99);XCTAssertTrue(fx.agentRunning)
+  XCTAssertEqual(UpdateTransaction.load(s.journalURL)?.phase,.done)
  }
  func testHelperInstallFailureAbortsBeforeSwap()throws{
   let s=try setup(.install,helpers:true),fx=FakeEffects(helpers:oldPair);fx.applyFails=true

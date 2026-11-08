@@ -254,8 +254,8 @@ public final class UpdateTransaction {
   do{try effects.startAgent()}catch{effects.log("starting the agent failed: \(describe(error))")}
   set(.undoStarted);try after("undo-start-agent")
   if let problem=effects.health(journal.from){
-   journal.result="rollback_incomplete";journal.message="restored build \(journal.from.build) is not healthy either: \(problem) (\(reason))"
-   journal.phase = .done;persistSoft();return journal
+   // Not done: stays pending, so status/startup recovery retries (and nothing is cleaned up).
+   return incomplete("restored build \(journal.from.build) is not healthy either: \(problem) (\(reason))")
   }
   if journal.healthFailed{return finish("rolled_back","\(reason); restored build \(journal.from.build)")}
   return finish("aborted","\(journal.mode == .install ? "update":"rollback") to build \(journal.to.build) not completed (\(reason)); build \(journal.from.build) is installed")
