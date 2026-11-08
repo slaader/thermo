@@ -462,15 +462,15 @@ checks the feed right away:
   window, or an app-modal alert when it is closed). **Ano** starts the update through the same
   coordinator as `thermo update`; **Zrušit** leaves the icon in the "update available" state. Thermo
   restarts, and a failed start rolls back automatically. Just before the coordinator starts, the GUI
-  stores `reopenMainAfterUpdate` (a timestamp) and `reopenMainRunID` (the run id) in its defaults. An
-  app launched while the mark is under 30 minutes old, although started as a `--background`
-  LaunchAgent, reopens the main window, waits (up to 10 min, on its own queue, never blocking feed
-  checks) for that run's result file, or for any run result written after the mark such as a recovery
-  run, and only then clears the mark
-  and says "Thermo aktualizováno na …" (result `installed`) or "Aktualizace se nedokončila (…); Thermo
-  běží ve verzi …". So a candidate that fails its health check and is rolled back leaves the mark for
-  the restored app, which reopens the window and reports the failure. Without any result the mark stays
-  until it expires. A failed start clears the mark. `thermo update` never asks and
+  stores `reopenMainAfterUpdate` (a timestamp), `reopenMainRunID` (the run id) and `reopenMainBuild`
+  (the expected build) in its defaults. An app launched while the mark is under 30 minutes old,
+  although started as a `--background` LaunchAgent, reopens the main window and works out the outcome
+  on its own queue (up to 10 min, never blocking feed checks): the marked run's result file when it
+  wrote one; otherwise, once no transaction is pending and no update holds the lock (an interrupted
+  coordinator finished by a recovery run), whether the expected build is the one running. Only then
+  it clears the mark and says "Thermo aktualizováno na …" or "Aktualizace se nedokončila (…); Thermo
+  běží ve verzi …". A candidate killed by a rollback leaves the mark for the restored app, which
+  reopens the window and reports the failure. Without an outcome the mark stays until it expires. A failed start clears the mark. `thermo update` never asks and
   never reopens the window;
 - otherwise it shows a brief non-modal message, "Thermo je aktuální" or the refusal reason
   (`Updater.explain`, e.g. quarantined or stale feed), and does nothing else. The message is a

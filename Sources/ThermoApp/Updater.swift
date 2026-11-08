@@ -1141,39 +1141,44 @@ final class UpdateMonitor {
  var confirm:((Updater.Check,@escaping (Bool)->Void)->Void)?
  /// Set just before the coordinator starts from the GUI, so the relaunched app (a --background
  /// LaunchAgent) reopens the main window instead of seeming to vanish. Honoured for 30 min. The mark
- /// names the run and is cleared only once that run has a result, so it survives a failed health
- /// check: the candidate app and, after a rollback, the restored app both reopen the window.
- static let reopenKey="reopenMainAfterUpdate",reopenRunKey="reopenMainRunID"
- /// (run id or nil for a mark without one, mark time) when a fresh mark exists.
- static func reopenRequest()->(run:String?,at:Double)?{
+ /// names the run and the expected build and is cleared only once the outcome is known, so it survives
+ /// a failed health check: the candidate app and, after a rollback, the restored app both reopen.
+ static let reopenKey="reopenMainAfterUpdate",reopenRunKey="reopenMainRunID",reopenBuildKey="reopenMainBuild"
+ struct ReopenRequest{let run:String?;let build:Int?;let at:Double}
+ static func reopenRequest()->ReopenRequest?{
   let d=UserDefaults.standard,at=d.double(forKey:reopenKey)
   guard at>0,Date().timeIntervalSince1970-at<1800 else{clearReopen();return nil}
-  return (d.string(forKey:reopenRunKey).flatMap{$0.isEmpty ? nil:$0},at)
+  let build=d.integer(forKey:reopenBuildKey)
+  return ReopenRequest(run:d.string(forKey:reopenRunKey).flatMap{$0.isEmpty ? nil:$0},build:build>0 ? build:nil,at:at)
  }
- /// The result of the marked run, or of any run (e.g. a recovery run) that finished after the mark.
- static func reopenResult(run:String?,since at:Double)->[String:Any]?{
+ static func clearReopen(){[reopenKey,reopenRunKey,reopenBuildKey].forEach{UserDefaults.standard.removeObject(forKey:$0)}}
+ enum ReopenOutcome{case installed,notInstalled(String),unknown}
+ /// The marked run's own result when it wrote one. Otherwise (the coordinator was interrupted and a
+ /// recovery run finished the transaction) wait until no transaction is pending and no update holds
+ /// the lock, then judge by what is installed: the expected build means the update is in place.
+ static func reopenOutcome(_ r:ReopenRequest)->ReopenOutcome?{
   let s=Updater.Settings(args:CLIArgs())
-  if let run,let r=Updater.readJSON(s.runsDir.appendingPathComponent(run+".json")){return r}
-  let files=(try? FileManager.default.contentsOfDirectory(at:s.runsDir,includingPropertiesForKeys:[.contentModificationDateKey])) ?? []
-  let recent=files.filter{$0.pathExtension=="json"}.compactMap{u->(Date,URL)? in guard let m=(try? u.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate,m.timeIntervalSince1970>=at else{return nil};return (m,u)}
-  return recent.max{$0.0<$1.0}.flatMap{Updater.readJSON($0.1)}
+  if let run=r.run,let o=Updater.readJSON(s.runsDir.appendingPathComponent(run+".json")),let result=o["result"] as? String{return result=="installed" ? .installed : .notInstalled(result)}
+  guard Updater.pendingJournal(s)==nil,(try? Updater.probeLock(s)) != nil else{return nil}
+  guard let want=r.build,let have=AppVersion.current.build else{return .unknown}
+  return have==want ? .installed : .notInstalled(L.language=="en" ? "previous version restored":"obnovena předchozí verze")
  }
- static func clearReopen(){UserDefaults.standard.removeObject(forKey:reopenKey);UserDefaults.standard.removeObject(forKey:reopenRunKey)}
- /// Waits (off the main thread) for the run's result, then reports it once and clears the mark.
- /// Separate from `queue` so feed checks never wait behind it. A mark without a result stays (it
- /// expires after 30 min), so a later launch can still reopen the window and report.
+ /// Separate from `queue` so feed checks never wait behind it. A mark without an outcome stays (it
+ /// expires after 30 min), so a later launch (e.g. the app restored by a rollback) reports instead.
  private let reopenQueue=DispatchQueue(label:"cz.thermo.updates.reopen",qos:.utility)
- func reportReopenedRun(_ request:(run:String?,at:Double)){
+ func reportReopenedRun(_ request:ReopenRequest){
   reopenQueue.async{[weak self] in
-   var r:[String:Any]?
+   var outcome:ReopenOutcome?
    let end=Date().addingTimeInterval(600)
-   while r==nil && Date()<end{r=Self.reopenResult(run:request.run,since:request.at);if r==nil{usleep(500_000)}}
-   DispatchQueue.main.async{guard let self else{return}
-    guard let r else{return}
+   while outcome==nil && Date()<end{outcome=Self.reopenOutcome(request);if outcome==nil{sleep(2)}}
+   DispatchQueue.main.async{guard let self,let outcome else{return}
     Self.clearReopen()
     let v=AppVersion.current,now="\(v.version ?? "?") (build \(v.build.map(String.init) ?? "?"))"
-    if (r["result"] as? String)=="installed"{self.onMessage?((self.en ? "Thermo updated to ":"Thermo aktualizováno na ")+now)}
-    else{self.onMessage?((self.en ? "The update did not finish (\(r["result"] as? String ?? "?")); Thermo runs ":"Aktualizace se nedokončila (\(r["result"] as? String ?? "?")); Thermo běží ve verzi ")+now)}
+    switch outcome{
+    case .installed:self.onMessage?((self.en ? "Thermo updated to ":"Thermo aktualizováno na ")+now)
+    case .notInstalled(let why):self.onMessage?((self.en ? "The update did not finish (\(why)); Thermo runs ":"Aktualizace se nedokončila (\(why)); Thermo běží ve verzi ")+now)
+    case .unknown:break
+    }
    }
   }
  }
@@ -1257,7 +1262,7 @@ final class UpdateMonitor {
    do{
     try Updater.probeLock(s)
     var o=Updater.RunOptions();o.mode="install";o.expectBuild=c.manifest.build
-    UserDefaults.standard.set(o.runID,forKey:Self.reopenRunKey);UserDefaults.standard.set(Date().timeIntervalSince1970,forKey:Self.reopenKey)
+    UserDefaults.standard.set(o.runID,forKey:Self.reopenRunKey);UserDefaults.standard.set(c.manifest.build,forKey:Self.reopenBuildKey);UserDefaults.standard.set(Date().timeIntervalSince1970,forKey:Self.reopenKey)
     try Updater.launchDetached(s,o)
     let r=Updater.waitForRun(s,o.runID,deadline:1800)
     let result=r?["result"] as? String ?? "timeout"
