@@ -15,10 +15,20 @@ if [[ "${THERMO_HELPER_PREINSTALLED:-0}" != 1 ]];then
   KEYS_TMP=$(mktemp -t thermo-update-keys)
   { print "# Trusted Thermo update keys, installed by install-local.sh from $APP"
     plutil -extract ThermoUpdatePublicKeys json -o - "$APP/Contents/Info.plist" 2>/dev/null | /usr/bin/python3 -c 'import json,sys;[print(k) for k in json.load(sys.stdin)]' || true; } > "$KEYS_TMP"
+  # Updates that replace the collector helpers need `sudo -k -n thermo-update-root` to work by
+  # rule (Docs/UPDATES.md). THERMO_INSTALL_SUDOERS=1 installs the narrow rule, 0 leaves sudoers
+  # alone; unset asks on a terminal.
+  SUDOERS_USER=-
+  SUDOERS_CHOICE=${THERMO_INSTALL_SUDOERS:-ask}
+  if [[ $SUDOERS_CHOICE == ask && -t 0 && -t 1 ]];then
+   if read -q "?Allow Thermo updates to replace the collector helpers without a password (sudoers rule for thermo-update-root only)? [y/N] ";then SUDOERS_CHOICE=1;else SUDOERS_CHOICE=0;fi;print
+  fi
+  [[ $SUDOERS_CHOICE == 1 ]] && SUDOERS_USER=$(id -un)
   sudo -n /bin/zsh -f -c "$(cat "$APP/Contents/Resources/install-update-root.sh")" thermo-update-root-install \
    "$APP/Contents/Helpers/thermo-update-root" "$(shasum -a 256 "$APP/Contents/Helpers/thermo-update-root" | cut -d ' ' -f1)" \
    "$KEYS_TMP" "$(shasum -a 256 "$KEYS_TMP" | cut -d ' ' -f1)" \
-   "$APP/Contents/Resources/install-collector.sh" "$(shasum -a 256 "$APP/Contents/Resources/install-collector.sh" | cut -d ' ' -f1)"
+   "$APP/Contents/Resources/install-collector.sh" "$(shasum -a 256 "$APP/Contents/Resources/install-collector.sh" | cut -d ' ' -f1)" \
+   "$SUDOERS_USER"
   rm -f "$KEYS_TMP"
  fi
 fi

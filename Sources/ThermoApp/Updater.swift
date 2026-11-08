@@ -20,7 +20,7 @@ enum Updater {
  static let rootDir="/Library/PrivilegedHelperTools/cz.sgdovin.Thermo"
  static let rootInstaller=rootDir+"/thermo-update-root"
  static let simulationMarker=".thermo-simulation-root"
- static let simulationFlags=["--simulate","--test-fail-health","--test-health-hang","--test-no-sudo","--test-root-fail-install","--test-root-fail-restore","--test-root-fail-verify","--test-no-atomic-swap"]
+ static let simulationFlags=["--simulate","--test-fail-health","--test-health-hang","--test-no-sudo","--test-root-fail-install","--test-root-fail-restore","--test-root-fail-verify","--test-no-atomic-swap","--test-sudo-ticket-only","--test-sudo-honour-ticket"]
  static let simulationOptions=["--test-inject","--test-health-delay","--test-root-crash"]
  /// Hidden test hooks accepted by apply/rollback/_run (only with --simulate).
  static var testFlags:[String]{simulationFlags.filter{$0 != "--simulate"}+simulationOptions}
@@ -334,13 +334,23 @@ enum Updater {
   }
  }
  struct RootCall{var result:BoundedProcess.Result;var manual:String}
- /// Simulation hook (--test-no-sudo): every privileged call fails as `sudo -n` without authorisation would.
- nonisolated(unsafe) static var simulateNoSudo=false
- /// A transaction that changes root helpers needs root for the install AND for a possible rollback,
- /// so the authorisation is verified in the process that will run the transaction, before any change.
- /// Matching helper hashes are not enough. There is deliberately no manual "install the helpers
- /// first" command: it would leave a half state that the unprivileged rerun could not roll back.
- static func requireRootAuthorisation(_ s:Settings,_ o:RunOptions,why:String,command:String)throws{
+ /// Simulated sudo policy (simulation only):
+ ///  "rule"   a sudoers NOPASSWD rule for the root installer (the supported configuration);
+ ///  "none"   no rule, no ticket (--test-no-sudo);
+ ///  "ticket" no rule, but a cached sudo ticket that is valid now and expires after two privileged
+ ///           calls (--test-sudo-ticket-only), i.e. after preflight + install, before a rollback.
+ /// Real calls always run `sudo -k -n`, which ignores cached tickets, so only a rule authorises them.
+ /// --test-sudo-honour-ticket emulates the round-2 behaviour (`sudo -n`, ticket accepted) to show
+ /// why: with a ticket the helpers get installed and the rollback then fails (exit 16).
+ nonisolated(unsafe) static var simSudo="rule"
+ nonisolated(unsafe) static var simHonourTicket=false
+ nonisolated(unsafe) static var simTicketCalls=2
+ /// A transaction that changes root helpers needs root for the install AND for a possible rollback.
+ /// Both run `sudo -k -n <root installer>`: cached sudo tickets are ignored, so the preflight succeeds
+ /// only if a sudoers rule allows the root installer without a password, and that rule cannot expire
+ /// halfway through the transaction. Checked in the process that runs the transaction, before any
+ /// change; matching helper hashes are not enough.
+ static func requireRootAuthorisation(_ s:Settings,_ o:RunOptions,why:String)throws{
   if !s.simulate && !rootInstallerTrusted(){
    throw CLIError.failed("\(why), but the root-owned installer \(rootInstaller) is not installed. Run Tools/install-local.sh once on this Mac, then rerun.",ExitCode.rootStepRequired)
   }
@@ -348,23 +358,38 @@ enum Updater {
   guard pre.result.ok else{
    log(s,"root preflight failed: \(pre.result.output)")
    throw CLIError.failed("""
-    \(why), and root authorisation for the install and a possible rollback is not available here ('sudo -n \(rootInstaller) preflight' failed). Nothing was changed.
-    Run it in a terminal, where sudo can ask for the password once and the whole transaction (including any rollback) runs in that terminal:
-      sudo \(rootInstaller) preflight && \(command)
-    or allow passwordless sudo for the root installer (Docs/UPDATES.md, "Root installer").
+    \(why), and no sudoers rule lets \(rootInstaller) run without a password ('sudo -k -n … preflight' failed; a cached sudo ticket does not count, because it could expire before a rollback). Nothing was changed.
+    Install the rule once: rerun Tools/install-local.sh and accept the sudoers rule (or THERMO_INSTALL_SUDOERS=1), see Docs/UPDATES.md, "Root installer".
     """,ExitCode.rootStepRequired)
   }
  }
  static func root(_ s:Settings,_ args:[String],env:[String:String]=[:],timeout:Double=240)->RootCall{
   let manual="sudo "+([rootInstaller]+args).map(shellQuote).joined(separator:" ")
-  if s.simulate && simulateNoSudo{return RootCall(result:.init(status:1,output:"sudo: a password is required (test)",timedOut:false),manual:manual+" (simulation)")}
   if s.simulate{
+   let denied=RootCall(result:.init(status:1,output:"sudo: a password is required (simulated)",timedOut:false),manual:manual+" (simulation)")
+   switch simSudo{
+   case "none":return denied
+   case "ticket":
+    // `sudo -k -n` ignores the ticket; only the emulated old behaviour uses it while it lasts.
+    guard simHonourTicket,simTicketCalls>0 else{return denied}
+    simTicketCalls-=1
+   default:break
+   }
    var e=["PATH":"/usr/bin:/bin:/usr/sbin:/sbin"];e.merge(env){$1}
    return RootCall(result:BoundedProcess.run(simRootBinary(s),args+["--sim-root",s.helperRoot],timeout:timeout,environment:e),manual:manual+" (simulation)")
   }
-  return RootCall(result:BoundedProcess.run("/usr/bin/sudo",["-n",rootInstaller]+args,timeout:timeout,environment:["PATH":"/usr/bin:/bin:/usr/sbin:/sbin"]),manual:manual)
+  return RootCall(result:BoundedProcess.run("/usr/bin/sudo",["-k","-n",rootInstaller]+args,timeout:timeout,environment:["PATH":"/usr/bin:/bin:/usr/sbin:/sbin"]),manual:manual)
+ }
+ static func applySimSudo(_ s:Settings,_ o:RunOptions){
+  guard s.simulate else{return}
+  simSudo=o.noSudo ? "none":o.ticketOnly ? "ticket":"rule";simHonourTicket=o.honourTicket;simTicketCalls=2
  }
  static func shellQuote(_ s:String)->String{s.allSatisfy{$0.isLetter || $0.isNumber || "-_./=:".contains($0)} ? s:"'"+s.replacingOccurrences(of:"'",with:"'\\''")+"'"}
+ /// The supported configuration for helper-changing updates: a sudoers rule that allows exactly the
+ /// root installer without a password (checked with `sudo -k -n`, so a cached ticket does not count).
+ static func rootRuleInstalled()->Bool{
+  rootInstallerTrusted() && BoundedProcess.run("/usr/bin/sudo",["-k","-n",rootInstaller,"preflight"],timeout:15,environment:["PATH":"/usr/bin:/bin:/usr/sbin:/sbin"]).ok
+ }
  static func rootInstallerTrusted()->Bool{
   var st=stat()
   return lstat(rootInstaller,&st)==0 && st.st_mode & S_IFMT==S_IFREG && st.st_uid==0 && st.st_mode & 0o022==0
@@ -466,7 +491,6 @@ enum Updater {
    guard r.result.ok,Updater.installedHelpers(s)==want else{throw CLIError.failed("root installer could not install the helpers (exit \(r.result.status)): \(r.result.output.trimmingCharacters(in:.whitespacesAndNewlines))",ExitCode.failure)}
   }
   func revertHelpers(to pair:HelperPair)->String?{
-   if Updater.installedHelpers(s)==pair,s.simulate{return nil}
    let r=Updater.root(s,["restore-helpers","--trace-sha",pair.trace,"--agent-sha",pair.agent,"--uid",uid],env:rootEnv)
    log("root restore-helpers: exit \(r.result.status) \(r.result.output.trimmingCharacters(in:.whitespacesAndNewlines))")
    if r.result.ok,Updater.installedHelpers(s)==pair{return nil}
@@ -486,7 +510,7 @@ enum Updater {
   var keepPID:Int32=0
   var faults=UpdateFaults()
   var faultText:String?
-  var failHealth=false,healthHang=false,noSudo=false,atomicSwap=true
+  var failHealth=false,healthHang=false,noSudo=false,ticketOnly=false,honourTicket=false,atomicSwap=true
   var healthDelay:Double=0
   var rootFail=""
   var rootCrash=""
@@ -496,7 +520,7 @@ enum Updater {
   init(args a:CLIArgs,mode:String)throws{
    self.mode=mode
    allowQuarantined=a.flags.contains("--allow-quarantined")
-   failHealth=a.flags.contains("--test-fail-health");healthHang=a.flags.contains("--test-health-hang");noSudo=a.flags.contains("--test-no-sudo")
+   failHealth=a.flags.contains("--test-fail-health");healthHang=a.flags.contains("--test-health-hang");noSudo=a.flags.contains("--test-no-sudo");ticketOnly=a.flags.contains("--test-sudo-ticket-only");honourTicket=a.flags.contains("--test-sudo-honour-ticket")
    atomicSwap = !a.flags.contains("--test-no-atomic-swap")
    rootFail=a.flags.contains("--test-root-fail-install") ? "install":a.flags.contains("--test-root-fail-restore") ? "restore":a.flags.contains("--test-root-fail-verify") ? "verify-after-install":""
    rootCrash=a.opt("--test-root-crash") ?? ""
@@ -514,7 +538,7 @@ enum Updater {
    if s.simulate{l+=["--simulate","--prefix",s.prefix.path];if let k=s.trustKeyArg{l+=["--trust-key",k]}}
    if let b=expectBuild{l+=["--expect-build",String(b)]};if let b=expectCurrent{l+=["--expect-current",String(b)]};if let b=target{l+=["--to",String(b)]}
    if allowQuarantined{l.append("--allow-quarantined")}
-   if failHealth{l.append("--test-fail-health")};if healthHang{l.append("--test-health-hang")};if noSudo{l.append("--test-no-sudo")};if !atomicSwap{l.append("--test-no-atomic-swap")}
+   if failHealth{l.append("--test-fail-health")};if healthHang{l.append("--test-health-hang")};if noSudo{l.append("--test-no-sudo")};if ticketOnly{l.append("--test-sudo-ticket-only")};if honourTicket{l.append("--test-sudo-honour-ticket")};if !atomicSwap{l.append("--test-no-atomic-swap")}
    if rootFail=="install"{l.append("--test-root-fail-install")};if rootFail=="restore"{l.append("--test-root-fail-restore")};if rootFail=="verify-after-install"{l.append("--test-root-fail-verify")}
    if !rootCrash.isEmpty{l+=["--test-root-crash",rootCrash]}
    if healthDelay>0{l+=["--test-health-delay",String(healthDelay)]};if let f=faultText{l+=["--test-inject",f]}
@@ -542,7 +566,7 @@ enum Updater {
  static func coordinate(_ s:Settings,_ o0:RunOptions,say:@escaping(String)->Void)->RunResult{
   var o=o0
   let r:RunResult
-  if s.simulate{simulateNoSudo=o.noSudo}
+  applySimSudo(s,o)
   if let fd=try? tryLock(s){
    // An inline coordinator (terminal) must not be cut short by Ctrl-C or a closed terminal.
    let oldInt=signal(SIGINT,SIG_IGN),oldHup=signal(SIGHUP,SIG_IGN)
@@ -600,8 +624,8 @@ enum Updater {
   // rollback is the one the installed app needs (the root installer keeps it).
   let before=installedNow==after ? (appHelpers(s.app) ?? installedNow):(installedNow ?? appHelpers(s.app))
   if before != after{
-   try requireRootAuthorisation(s,o,why:"this update changes the root collector helpers",command:"thermo update apply --no-detach")
-   say("Collector helpers change: the root-owned installer replaces them inside the transaction (root authorisation verified)")
+   try requireRootAuthorisation(s,o,why:"this update changes the root collector helpers")
+   say("Collector helpers change: the root-owned installer replaces them inside the transaction (sudoers rule verified)")
   }else{say("Collector helpers unchanged — no root step")}
   // 3. Transaction.
   let work=s.txnDir.appendingPathComponent(o.runID)
@@ -632,7 +656,7 @@ enum Updater {
   let installedNow=installedHelpers(s),after=appHelpers(s.previous)
   let before=installedNow != nil && installedNow==after ? (appHelpers(s.app) ?? installedNow):(installedNow ?? appHelpers(s.app))
   if let after,before != after{
-   try requireRootAuthorisation(s,o,why:"build \(prev.build) needs different root collector helpers",command:"thermo update rollback --no-detach --to \(prev.build)")
+   try requireRootAuthorisation(s,o,why:"build \(prev.build) needs different root collector helpers")
   }
   let work=s.txnDir.appendingPathComponent(o.runID)
   try FileManager.default.createDirectory(at:work,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -703,9 +727,9 @@ enum Updater {
   guard let r=readLine()?.lowercased(),r=="y" || r=="yes" else{throw CLIError.failed("cancelled",ExitCode.actionRequired)}
  }
  /// Inline (--no-detach) or detached run, then wait for and report the result.
- static func start(_ a:CLIArgs,_ s:Settings,_ o:RunOptions,inline:Bool=false,say:@escaping(String)->Void)throws->Int32{
+ static func start(_ a:CLIArgs,_ s:Settings,_ o:RunOptions,say:@escaping(String)->Void)throws->Int32{
   var o=o;o.keepPID=getpid()
-  if inline || a.flags.contains("--no-detach"){
+  if a.flags.contains("--no-detach"){
    let r=coordinate(s,o,say:say)
    return report(a,["runId":o.runID,"result":r.result,"message":r.message,"exitCode":Int(r.code)].merging(r.extra){$1})
   }
@@ -739,17 +763,12 @@ enum Updater {
  static func rollbackPair(_ s:Settings,installed:HelperPair?,target:HelperPair?)->HelperPair?{
   installed != nil && installed==target ? (appHelpers(s.app) ?? installed):(installed ?? appHelpers(s.app))
  }
- /// Root needed: verify authorisation here (exit 11 before any change) and run the coordinator in
- /// this terminal, so this terminal's sudo authorisation also covers a rollback. (The CLI is not a
- /// child of the LaunchAgent, so it survives the restart; the coordinator ignores Ctrl-C.)
- static func inlineForRoot(_ a:CLIArgs,_ s:Settings,_ o:RunOptions,target:HelperPair,command:String,say:(String)->Void)throws->Bool{
-  if s.simulate{try prepareSimulationRoot(s);simulateNoSudo=o.noSudo}
+ /// Root needed: verify the sudoers rule here too, so the CLI exits 11 before starting anything.
+ static func checkRootForCLI(_ s:Settings,_ o:RunOptions,target:HelperPair)throws{
+  if s.simulate{try prepareSimulationRoot(s);applySimSudo(s,o)}
   let before=rollbackPair(s,installed:installedHelpers(s),target:target)
-  guard before != target else{return false}
-  try requireRootAuthorisation(s,o,why:"this change replaces the root collector helpers",command:command)
-  if a.flags.contains("--no-detach") || a.flags.contains("--no-wait"){return false}
-  say("Root collector helpers change: running the update in this terminal so its root authorisation covers install and rollback")
-  return true
+  guard before != target else{return}
+  try requireRootAuthorisation(s,o,why:"this change replaces the root collector helpers")
  }
  static func applyCommand(_ a:CLIArgs)throws->Int32{
   let s=try Settings.validated(a)
@@ -768,8 +787,8 @@ enum Updater {
   if !c.manifest.notes.isEmpty{say(c.manifest.notes)}
   try confirm(a,"Install \(c.offered)"+(s.simulate ? " into \(s.prefix.path)":" and restart Thermo")+"?")
   o.expectBuild=c.manifest.build
-  let inline=try inlineForRoot(a,s,o,target:c.manifest.helpers.pair,command:"thermo update apply --no-detach",say:say)
-  return try start(a,s,o,inline:inline,say:say)
+  try checkRootForCLI(s,o,target:c.manifest.helpers.pair)
+  return try start(a,s,o,say:say)
  }
  static func rollbackCommand(_ a:CLIArgs)throws->Int32{
   let s=try Settings.validated(a)
@@ -785,9 +804,8 @@ enum Updater {
   if !a.json{print("Roll back \(cur.version) (build \(cur.build)) → \(prev.version) (build \(prev.build))"+(s.simulate ? " [simulation in \(s.prefix.path)]":""))}
   try confirm(a,"Restore \(prev.version) (build \(prev.build))?")
   let say:(String)->Void={if !a.json{print($0)}}
-  var inline=false
-  if let target=appHelpers(s.previous){inline=try inlineForRoot(a,s,o,target:target,command:"thermo update rollback --no-detach --to \(prev.build)",say:say)}
-  return try start(a,s,o,inline:inline,say:say)
+  if let target=appHelpers(s.previous){try checkRootForCLI(s,o,target:target)}
+  return try start(a,s,o,say:say)
  }
  static func statusCommand(_ a:CLIArgs)throws->Int32{
   let s=a.flags.contains("--simulate") ? try Settings.validated(a):Settings(args:a)
