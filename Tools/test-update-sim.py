@@ -266,7 +266,14 @@ def consistent(p, label, same=False):
     check(helpers(p) in (None, want) if b == 99 else helpers(p) == want, f'{label}: helpers {helpers(p)} do not match build {b}')
     s = state(p)
     check(s is None or s['phase'] == 'done', f'{label}: journal still pending: {s and s["phase"]} {s and s.get("message")}')
+    check(daemons(p) != 'stopped', f'{label}: simulated collectors are stopped')
     return b
+
+
+def daemons(p):
+    """Simulated collector daemon state kept by the root installer (absent = never touched = running)."""
+    f = p / 'root/daemons'
+    return f.read_text().strip() if f.exists() else 'running'
 
 
 def prep_root(p, sim):
@@ -344,25 +351,39 @@ def _():
     check(consistent(p, 'install-fail') == 99 and helpers(p) == OLD_HELPERS, 'state')
 
 
-@case('no sudo: exit 11 before any change; guidance runs the whole transaction in an authorised terminal')
+@case('no sudoers rule: exit 11 before any change; guidance installs the rule')
 def _():
     p, sim = fresh()
     for extra in (['--no-detach'], []):  # coordinator guard, and the CLI's own preflight before launching
         r = thermo('update', 'apply', '--yes', *extra, '--test-no-sudo', *sim)
         check(r.returncode == 11, f'{extra}: {r.returncode} {r.stdout}{r.stderr}')
         out = r.stdout + r.stderr
-        check('sudo /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root preflight && thermo update apply --no-detach' in out, out)
+        check('sudoers rule' in out and 'install-local.sh' in out and 'THERMO_INSTALL_SUDOERS=1' in out, out)
         check('install-helpers' not in out and 'install-collector.sh' not in out, 'manual command installs helpers: ' + out)
         check(build_of(p / 'Thermo.app') == 99 and state(p) is None and helpers(p) in (None, OLD_HELPERS), 'mutated')
     check(not list((p / '.thermo-updates/runs').glob('*.plist')) if (p / '.thermo-updates/runs').exists() else True, 'a coordinator job was started')
 
 
-@case('helper change runs the coordinator inline in the terminal (authorisation covers rollback)')
+@case('helper change with the sudoers rule runs detached; the rollback after a slow failing start still restores the helpers')
 def _():
     p, sim = fresh()
-    r = thermo('update', 'apply', '--yes', '--test-fail-health', *sim)
-    check(r.returncode == 13 and 'running the update in this terminal' in r.stdout, r.stdout + r.stderr)
-    check(consistent(p, 'inline') == 99 and helpers(p) == OLD_HELPERS, 'rollback')
+    r = thermo('update', 'apply', '--yes', '--test-fail-health', '--test-health-delay', '3', *sim)
+    check(r.returncode == 13, r.stdout + r.stderr)
+    check(consistent(p, 'rule') == 99 and helpers(p) == OLD_HELPERS, 'rollback')
+
+
+@case('authorisation that is only a cached sudo ticket (valid at start, expiring after the helper install) is refused up front')
+def _():
+    for extra in (['--no-detach'], []):
+        p, sim = fresh()
+        r = thermo('update', 'apply', '--yes', *extra, '--test-sudo-ticket-only', '--test-fail-health', *sim)
+        check(r.returncode == 11 and 'cached sudo ticket does not count' in r.stdout + r.stderr, f'{extra}: {r.returncode} {r.stdout}{r.stderr}')
+        check(build_of(p / 'Thermo.app') == 99 and state(p) is None and helpers(p) in (None, OLD_HELPERS), 'changed something')
+    # Why: honouring the ticket (the round-2 behaviour, `sudo -n`) installs the helpers and the
+    # rollback then finds the ticket expired → exit 16, old app with new helpers.
+    p, sim = fresh()
+    r = thermo('update', 'apply', '--yes', '--no-detach', '--test-sudo-ticket-only', '--test-sudo-honour-ticket', '--test-fail-health', *sim)
+    check(r.returncode == 16 and build_of(p / 'Thermo.app') == 99 and helpers(p) == NEW_HELPERS, f'emulated old behaviour: {r.returncode} {helpers(p)}')
 
 
 @case('helpers installed out of band + no sudo: refused before any change (no exit 16 half state); with sudo the rollback restores them')
@@ -383,7 +404,7 @@ def _():
     check(consistent(p, 'out-of-band') == 99 and helpers(p) == OLD_HELPERS, f'helpers after rollback: {helpers(p)}')
 
 
-ROOT_CRASH_POINTS = ['journal', 'snapshot-copy', 'snapshot-rename', 'install-trace', 'installed', 'committed', 'prune']
+ROOT_CRASH_POINTS = ['journal', 'snapshot-copy', 'snapshot-rename', 'bootout', 'install-trace', 'installed', 'committed', 'prune']
 
 
 def root_call(p, *args, crash=None, fail=None):
@@ -448,6 +469,53 @@ def _():
             check(r.returncode == 0 and helpers(p) == back, f'{label}: second way back failed: {r.returncode} {r.stderr}')
             st = json.loads(root_call(p, 'status').stdout)
             check(st['pending'] is None, f'{label}: root journal still pending')
+            check(daemons(p) == 'running', f'{label}: collectors left stopped')
+
+
+@case('root installer: collectors stopped with unchanged binaries (killed between bootout and replacement) are restarted by restore')
+def _():
+    for op in ('install', 'restore'):
+        p, sim = fresh()
+        prep_root(p, sim)
+        if op == 'restore':
+            check(install_b(p).returncode == 0, 'setup')
+            r, active = restore(p, OLD_HELPERS, crash='bootout'), NEW_HELPERS
+        else:
+            r, active = install_b(p, crash='bootout'), OLD_HELPERS
+        check(r.returncode == 70 and helpers(p) == active and daemons(p) == 'stopped', f'{op}: setup {r.returncode} {daemons(p)}')
+        # The matching hashes are not "unchanged" while the collectors are down: reconcile.
+        r = restore(p, active)
+        check(r.returncode == 0 and 'restarted' in r.stdout and daemons(p) == 'running' and helpers(p) == active, f'{op}: restore {r.returncode} {r.stdout}{r.stderr}')
+        r = restore(p, active)  # repeated recovery / the printed manual restore: now a plain no-op
+        check(r.returncode == 0 and 'unchanged' in r.stdout, f'{op}: repeat {r.returncode} {r.stderr}')
+    # the same through install-helpers when the signed pair is already active
+    p, sim = fresh()
+    prep_root(p, sim)
+    check(install_b(p).returncode == 0, 'install')
+    (p / 'root/daemons').write_text('stopped\n')
+    r = install_b(p)
+    check(r.returncode == 0 and 'restarted' in r.stdout and daemons(p) == 'running', f'install-helpers reconcile: {r.returncode} {r.stderr}')
+
+
+@case('root installer: the accepted build is the floor before helpers change; an interrupted install keeps it')
+def _():
+    m = json.loads(base64.b64decode(json.loads((FEED / 'stable.json').read_text())['manifest']))
+    m.update(build=98, version='0.6.9', helpers={'traceSha256': OLD_HELPERS[0], 'agentSha256': OLD_HELPERS[1]})
+    old_manifest = WORK / 'manifest-98.json'
+    old_manifest.write_text(json.dumps(m))
+    old_env = WORK / 'envelope-98.json'
+    old_env.write_text(run(['swift', ROOT / 'Tools/release-key.swift', 'seal', old_manifest, '--key-file', KEY]).stdout)
+    for point in ROOT_CRASH_POINTS:
+        p, sim = fresh()
+        prep_root(p, sim)
+        r = install_b(p, crash=point)
+        if r.returncode not in (0, 70):
+            raise AssertionError(f'{point}: {r.returncode} {r.stderr}')
+        floor = (p / 'root/update/floor').read_text().strip() if (p / 'root/update/floor').exists() else '0'
+        check(floor == '100', f'{point}: floor {floor} after an interrupted install of build 100')
+        r = root_call(p, 'install-helpers', '--envelope', old_env, '--trace', OLD / 'Contents/Helpers/thermo-trace', '--agent', OLD / 'Contents/Helpers/thermo-agent',
+                      '--trace-sha', OLD_HELPERS[0], '--agent-sha', OLD_HELPERS[1], '--uid', str(os.getuid()))
+        check(r.returncode == 3 and 'older than helper build 100' in r.stderr, f'{point}: signed build 98 accepted: {r.returncode} {r.stderr}')
 
 
 @case('root installer: failed verification after install keeps the old pair (nothing deleted)')
