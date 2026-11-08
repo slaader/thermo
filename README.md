@@ -38,7 +38,7 @@ První experimentální verze nových widgetů používala výběr Macu přes Ap
 
 Pravý klik na plochu → **Upravit widgety → Thermo**. Velikosti S/M/L; každý widget má vlastní Mac a metriku. Výběr Macu potvrď Done. Oprava přepínání studio/mini byla ověřena uživatelem i diagnostikou skutečného timeline malého widgetu.
 
-Střední a velké přehledové widgety, Všechny Macy a střední Velká čísla zobrazují také **RAM v % a využité / celkové GB** (1 GB = 1 000 000 000 bajtů). Jde o stav paměti při pořízení snímku; CPU/GPU procenta dál znamenají vytížení. Starší hostitel bez tohoto údaje jej vynechá.
+Střední a velké přehledové widgety, Všechny Macy a střední Velká čísla zobrazují také **RAM v % a obsazené / celkové GB** (1 GB = 2^30 = 1 073 741 824 bajtů, stejně jako v Monitoru aktivity). Obsazeno = aplikační paměť + pevná (wired) + komprimovaná, tedy „Využitá paměť“ z Monitoru aktivity. Jde o stav paměti při pořízení snímku; CPU/GPU procenta dál znamenají vytížení. Starší hostitel bez tohoto údaje jej vynechá.
 
 WidgetKit aktualizuje **snímky**, četnost řídí macOS. Živá aplikace a menu měří 4 Hz; widget tuto četnost neslibuje. Ukazuje stáří a po 40 minutách označí stará data. Kliknutím otevře vybraný Mac v Thermo. Widget neprovádí síťové ani privilegované operace a čte jen vyhrazenou cache. Starý ThermoWidgetProbe je vyřazený.
 

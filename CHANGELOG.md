@@ -5,6 +5,24 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [Unreleased]
+
+### Changed
+- RAM, swap and GPU memory (GPU memory / GPU allocated) are shown in binary GB (2^30 bytes) under a
+  "GB" label everywhere, like Activity Monitor and Home Hub: widgets, `thermo sensors`, `minutes` and
+  `samples` switch from decimal GB, the main window from the "GiB" label. Disk sizes stay decimal.
+
+### Fixed
+- Memory "used" (`memUsed` in readings and minute rows, the main window, widgets, `thermo sensors`)
+  now counts like Activity Monitor's "Memory Used": app memory (anonymous pages − purgeable) + wired +
+  compressed. The old active + wired + compressed − purgeable missed anonymous pages on the inactive
+  queue, so a loaded but idle model was not counted (studio: 122 GiB reported while the GPU had
+  150 GiB allocated; now ≈ 193 GiB), and it counted file cache on the active queue. Field name, byte
+  units and range are unchanged, so this is a fix, not a reinterpretation. Minute rows written before
+  this build keep the old values, so memory charts change once (usually up; down on a host with a
+  large active file cache). Until every Mac runs this build, the fleet widgets and Home Hub mix both
+  definitions.
+
 ## [0.7.1] - 2026-11-08 (build 100)
 
 ### Added

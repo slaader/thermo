@@ -91,9 +91,10 @@ void thermo_sensors_read(thermo_sensors *s,thermo_hardware *h) {
     vm_statistics64_data_t vm;mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;
     if(host_statistics64(mach_host_self(),HOST_VM_INFO64,(host_info64_t)&vm,&count)==KERN_SUCCESS){
         vm_size_t page=s?s->page:0;
-        uint64_t pages=(uint64_t)vm.active_count+vm.wire_count+vm.compressor_page_count;
-        if(pages>=vm.purgeable_count)pages-=vm.purgeable_count;
-        h->memory_used=pages*page;
+        // "Used" as Activity Monitor counts it. The earlier active+wired+compressed-purgeable missed
+        // anonymous pages on the inactive queue (a loaded but idle model: 122 GiB reported while the GPU
+        // had 150 GiB allocated) and counted file cache on the active queue, which Activity Monitor leaves out.
+        h->memory_used=thermo_memory_used_pages(&vm)*page;
     }
     struct xsw_usage swap;len=sizeof(swap);if(!sysctlbyname("vm.swapusage",&swap,&len,NULL,0)){h->swap_used=swap.xsu_used;h->swap_valid=1;}
     int32_t pressure=0;len=sizeof(pressure);if(!sysctlbyname("kern.memorystatus_vm_pressure_level",&pressure,&len,NULL,0) && (pressure==1 || pressure==2 || pressure==4))h->memory_pressure=pressure;

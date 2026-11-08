@@ -140,8 +140,8 @@ struct WidgetMemoryView:View {
  var body:some View{HStack(spacing:4){
   Text("RAM \(number(memory.percent)) %").foregroundStyle(.secondary)
   Spacer(minLength:4)
-  // Decimal GB: 1 GB = 1,000,000,000 bytes.
-  Text("\(number(Double(memory.usedBytes)/1e9)) / \(number(Double(memory.totalBytes)/1e9)) GB")
+  // Binary GB (2^30 B) under a "GB" label, as Activity Monitor, the main window and Home Hub show RAM.
+  Text("\(number(Double(memory.usedBytes)/1073741824)) / \(number(Double(memory.totalBytes)/1073741824)) GB")
  }.font(.caption2).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
  .accessibilityElement(children:.combine)}
 }

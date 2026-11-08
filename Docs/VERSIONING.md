@@ -18,6 +18,8 @@ app's menu and the pull API `ready` reply all read Info.plist.
 We apply the 1.x rules already, although Thermo is still below 1.0:
 
 - **PATCH** (`0.7.0 → 0.7.1`): fixes only. No wire-protocol, account/auth or storage format change.
+  Correcting how a value is measured while its name, unit and range stay the same is a fix (e.g.
+  `memUsed` counted like Activity Monitor in 0.7.2), not a reinterpretation.
 - **MINOR** (`0.7.x → 0.8.0`): new features, and new **optional** wire/storage fields that older
   clients ignore (e.g. GPU memory in readings in 0.6.0, `appVersion` in `ready` in 0.7.0).
 - **MAJOR** (`0.x → 1.0.0`, `1.x → 2.0.0`): breaking changes — a field removed or reinterpreted, a

@@ -341,7 +341,7 @@ final class MonitorCanvas:NSView {
    label("OBSAZENÝ ČAS",20,474,11,t.muted,.semibold)
    label(snapshot.traceAvailable ? String(format:"Interval %.0f %% · přiřazeno %.0f %% · %.1f s",snapshot.rolling.coverage*100,snapshot.rolling.attributionCoverage*100,snapshot.rolling.spanSeconds) : "Bez rozpadu · čítače CPU nyní",590,474,11,t.muted,width:370)
    table(NSRect(x:20,y:510,width:940,height:312))
-   label(snapshot.hardware.memory_total>0 ? String(format:"Paměť %.1f / %.0f GiB · RAM %@ · SSD %@",Double(snapshot.hardware.memory_used)/1073741824,Double(snapshot.hardware.memory_total)/1073741824,temp(snapshot.hardware.memory_temp),temp(snapshot.hardware.ssd_temp)) : "\(snapshot.hostName) · CPU a GPU · aktualizace 4 Hz",20,842,11,t.muted,width:940)
+   label(snapshot.hardware.memory_total>0 ? String(format:"Paměť %.1f / %.0f GB · RAM %@ · SSD %@",Double(snapshot.hardware.memory_used)/1073741824,Double(snapshot.hardware.memory_total)/1073741824,temp(snapshot.hardware.memory_temp),temp(snapshot.hardware.ssd_temp)) : "\(snapshot.hostName) · CPU a GPU · aktualizace 4 Hz",20,842,11,t.muted,width:940)
    label("4 Hz · historie 10 s · \(snapshot.traceAvailable ? "rozpad aktivní" : snapshot.traceStatus)"+(snapshot.traceAge.map{String(format:" · rozpad před %.2f s",$0)} ?? ""),20,872,10,t.muted,width:940)
   case .cpu:box(bounds.insetBy(dx:1,dy:1),t.card);label(snapshot.traceAvailable ? "CPU · \(state.seconds) s rolling" : "CPU · nyní (čítače)",14,38,12,t.ink,.semibold);groups(NSRect(x:0,y:61,width:bounds.width,height:bounds.height-64),compact:true)
   case .gpu:

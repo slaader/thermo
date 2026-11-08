@@ -2,6 +2,7 @@
 #define THERMO_H
 #include <stdint.h>
 #include <stddef.h>
+#include <mach/mach.h>
 
 #define THERMO_MAX_CORES 1024
 typedef struct { uint32_t user, system, idle, nice; } thermo_cpu_ticks;
@@ -17,6 +18,8 @@ uint64_t thermo_mach_to_ns(uint64_t ticks);
 int thermo_read_cpus(thermo_cpu_ticks *out, size_t capacity, uint32_t *count);
 int thermo_read_processes(thermo_process *out, size_t capacity);
 double thermo_cpu_fraction(thermo_cpu_ticks previous, thermo_cpu_ticks current);
+// Activity Monitor "Memory Used" in pages: app memory (anonymous - purgeable) + wired + compressed.
+uint64_t thermo_memory_used_pages(const vm_statistics64_data_t *vm);
 typedef struct thermo_sensors thermo_sensors;
 typedef struct {
     double cpu_temp, gpu_temp, memory_temp, ssd_temp, fan0, fan1, gpu_percent;

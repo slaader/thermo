@@ -37,6 +37,8 @@ enum Out {
  static func encodable<T:Encodable>(_ v:T){let e=JSONEncoder();e.outputFormatting=[.sortedKeys,.prettyPrinted,.withoutEscapingSlashes];if let d=try? e.encode(v),let s=String(data:d,encoding:.utf8){print(s)}}
  static func err(_ s:String){fputs("thermo: "+s+"\n",stderr)}
  static func gb(_ b:UInt64?)->String{b.map{String(format:"%.1f GB",Double($0)/1e9)} ?? "—"}
+ // Memory in binary GB (2^30 B), the unit Activity Monitor, the main window and Home Hub use. Disks stay decimal.
+ static func mem(_ b:UInt64?)->String{b.map{String(format:"%.1f GB",Double($0)/1073741824)} ?? "—"}
  static func pct(_ v:Double?)->String{v.map{String(format:"%.0f %%",$0)} ?? "—"}
  static func temp(_ v:Double?)->String{v.map{String(format:"%.0f °C",$0)} ?? "—"}
  static func table(_ rows:[[String]]){
@@ -287,8 +289,8 @@ enum ThermoCommands {
   guard let s=thermo_sensors_create() else{throw CLIError.failed("sensors unavailable",ExitCode.failure)};defer{thermo_sensors_destroy(s)}
   var h=thermo_hardware();thermo_sensors_read(s,&h)
   let pressure=MemoryPressure.level(kernel:h.memory_pressure)
-  Out.table([["GPU",h.gpu_percent.isFinite ? Out.pct(h.gpu_percent):"—"],["GPU memory",h.gpu_memory_used>0 ? Out.gb(h.gpu_memory_used):"—"],["GPU allocated",h.gpu_memory_alloc>0 ? Out.gb(h.gpu_memory_alloc):"—"],
-             ["Memory","\(Out.gb(h.memory_used)) / \(Out.gb(h.memory_total))"],["Memory pressure",pressure.map{["normal","warning","critical"][$0]} ?? "—"],["Swap",h.swap_valid != 0 ? Out.gb(h.swap_used):"—"],
+  Out.table([["GPU",h.gpu_percent.isFinite ? Out.pct(h.gpu_percent):"—"],["GPU memory",h.gpu_memory_used>0 ? Out.mem(h.gpu_memory_used):"—"],["GPU allocated",h.gpu_memory_alloc>0 ? Out.mem(h.gpu_memory_alloc):"—"],
+             ["Memory","\(Out.mem(h.memory_used)) / \(Out.mem(h.memory_total))"],["Memory pressure",pressure.map{["normal","warning","critical"][$0]} ?? "—"],["Swap",h.swap_valid != 0 ? Out.mem(h.swap_used):"—"],
              ["CPU temperature",h.cpu_temp.isFinite && h.cpu_temp>0 ? Out.temp(h.cpu_temp):"—"],["GPU temperature",h.gpu_temp.isFinite && h.gpu_temp>0 ? Out.temp(h.gpu_temp):"—"]])
   return ExitCode.ok
  }
@@ -304,7 +306,7 @@ enum ThermoCommands {
   MinuteStore().rows(after:Date().timeIntervalSince1970-last*60,limit:min(limit,20_000)){rows=$0;more=$1;sem.signal()};sem.wait()
   if a.json{Out.encodable(rows);return ExitCode.ok}
   if rows.isEmpty{print("No minute rows in the last \(Int(last)) min (is Thermo running?)");return ExitCode.ok}
-  Out.table([["MINUTE","S","CPU","CPU MAX","GPU","CPU °C","GPU °C","MEMORY","POWER"]]+rows.map{r in [Out.time(r.t),"\(r.seconds)",Out.pct(r.cpu),Out.pct(r.cpuMax),Out.pct(r.gpu),Out.temp(r.cpuTemp),Out.temp(r.gpuTemp),Out.gb(r.memUsed),r.power.map{String(format:"%.1f W",$0)} ?? "—"]})
+  Out.table([["MINUTE","S","CPU","CPU MAX","GPU","CPU °C","GPU °C","MEMORY","POWER"]]+rows.map{r in [Out.time(r.t),"\(r.seconds)",Out.pct(r.cpu),Out.pct(r.cpuMax),Out.pct(r.gpu),Out.temp(r.cpuTemp),Out.temp(r.gpuTemp),Out.mem(r.memUsed),r.power.map{String(format:"%.1f W",$0)} ?? "—"]})
   if more{print("(more rows; raise --limit)")}
   return ExitCode.ok
  }
@@ -323,7 +325,7 @@ enum ThermoCommands {
     }
     let readings=Array(s.readings.suffix(limit))
     if json{Out.encodable(readings)}
-    else{Out.table([["TIME","N","CPU","GPU","CPU °C","GPU °C","MEMORY"]]+readings.map{x in [Out.time(x.t),"\(x.n)",Out.pct(x.cpu),Out.pct(x.gpu),Out.temp(x.cpuTemp),Out.temp(x.gpuTemp),Out.gb(x.memUsed)]})}
+    else{Out.table([["TIME","N","CPU","GPU","CPU °C","GPU °C","MEMORY"]]+readings.map{x in [Out.time(x.t),"\(x.n)",Out.pct(x.cpu),Out.pct(x.gpu),Out.temp(x.cpuTemp),Out.temp(x.gpuTemp),Out.mem(x.memUsed)]})}
     peer.stop();exit(ExitCode.ok)
    }
   }

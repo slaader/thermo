@@ -53,6 +53,14 @@ double thermo_cpu_fraction(thermo_cpu_ticks p, thermo_cpu_ticks c) {
     return total ? (double)(user+system+nice)/(double)total : -1.0;
 }
 
+uint64_t thermo_memory_used_pages(const vm_statistics64_data_t *vm) {
+    // internal_page_count holds only pageable anonymous pages (active, inactive, speculative queues),
+    // so wired and compressor pages are added, not double counted. Purgeable pages are anonymous.
+    // The active/inactive queues and file-backed pages are deliberately not used: they mix in file cache.
+    uint64_t internal=vm->internal_page_count, purgeable=vm->purgeable_count;
+    return (internal>=purgeable ? internal-purgeable : 0)+(uint64_t)vm->wire_count+vm->compressor_page_count;
+}
+
 int thermo_read_processes(thermo_process *out, size_t capacity) {
     int count = proc_listallpids(NULL,0);
     if (count <= 0) return -1;

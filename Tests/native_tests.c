@@ -21,6 +21,18 @@ int main(void) {
     c=(thermo_cpu_ticks){.user=2,.idle=105};
     assert(fabs(thermo_cpu_fraction(p,c)-.5)<1e-12);
 
+    // Memory used = anonymous - purgeable + wired + compressed (Activity Monitor). Queue and file-cache
+    // counters must not change the result: studio with an idle 150 GiB model sat mostly on "inactive".
+    vm_statistics64_data_t vm={.internal_page_count=11768323,.purgeable_count=32736,.wire_count=738960,.compressor_page_count=205013,
+        .active_count=7080887,.inactive_count=7063599,.speculative_count=18258,.external_page_count=2394421,.free_count=1594577};
+    assert(thermo_memory_used_pages(&vm)==12679560);
+    vm.active_count=1;vm.inactive_count=1;vm.speculative_count=0;vm.external_page_count=99999999;vm.free_count=0;
+    assert(thermo_memory_used_pages(&vm)==12679560);
+    vm=(vm_statistics64_data_t){.internal_page_count=10,.purgeable_count=20,.wire_count=5,.compressor_page_count=7};
+    assert(thermo_memory_used_pages(&vm)==12); // purgeable above internal clamps to zero
+    vm=(vm_statistics64_data_t){.internal_page_count=UINT32_MAX,.wire_count=UINT32_MAX,.compressor_page_count=UINT32_MAX};
+    assert(thermo_memory_used_pages(&vm)==3*(uint64_t)UINT32_MAX); // no 32-bit overflow
+
     // Independent unit check: proc_taskinfo is Mach time, getrusage is seconds.
     thermo_process *processes=calloc(4096,sizeof(*processes));
     volatile uint64_t busy_value=1;
@@ -99,6 +111,6 @@ int main(void) {
     assert(end_calls==1 && next_boundary==stalled);
     assert(dup2(saved_stdout,STDOUT_FILENO)>=0);close(saved_stdout);close(pair[0]);close(pair[1]);clearerr(stdout);
     free(wire_tasks);free(wire_shares);free(wire_buffer);
-    puts("PASS: CPU delta, zero-progress, rollover, 80/20 attribution, IRQ separation, unknown time, process identity, overflow, exec cache, continuous hour, late event and terminal socket timeout");
+    puts("PASS: CPU delta, zero-progress, rollover, 80/20 attribution, IRQ separation, unknown time, process identity, overflow, exec cache, continuous hour, late event, terminal socket timeout and memory used");
     return 0;
 }
