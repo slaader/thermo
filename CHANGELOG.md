@@ -8,6 +8,13 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 ## [Unreleased]
 
 ### Changed
+- Redesigned main window (1200 pt): CPU, GPU and Memory cards with a big average over the selected
+  window, a "now" ring (last 1 s) and a 10-minute chart; a Cores card with one sub-card per core type;
+  "GPU · who uses it" (GPU time per process); Memory answers used / GPU holds / of which active / apps
+  and system / available / GPU can still take / swap, with pressure and RAM temperature; a Disks card
+  per physical device; the process table gains a "GPU" column. One averaging-window switch (1/5/10/30 s)
+  drives every rolling number. The core detail opens as a bubble inside the window; fan speeds are in
+  the footer. The "GPU detail" button is gone (GPU is now on the main window).
 - The update icon (and the app menu item) asks before installing: "Je k dispozici nová verze … —
   přeješ si teď aktualizovat?" with **Ano** / **Zrušit**. Cancel leaves the icon in the "update
   available" state. `thermo update` still never asks.

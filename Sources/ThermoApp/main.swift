@@ -183,24 +183,25 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  }
  func showMain(){
   if main==nil {
-   let p=PanelController(identity:"main",title:"Thermo",kind:.dashboard,size:NSSize(width:980,height:900),state:state,widget:false,pinned:state.pinned)
+   let p=PanelController(identity:"main",title:"Thermo",kind:.dashboard,size:MonitorCanvas.dashboardSize,state:state,widget:false,pinned:state.pinned)
    main=p;bind(p)
    p.onPin={ [weak self] value in self?.state.pinned=value }
+   p.canvas.onCoreClose={ [weak self] in guard let self else{return};self.telemetry.setSelection(core:nil);self.remoteViews[self.selectedHost]?.selectedCore=nil;self.subscribePeer() }
    p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.main===p else{return};self.main?.window.delegate=nil;self.main?.window.contentView=nil;self.main=nil;self.updateButton=nil;self.updateVisibility()} }
    let control=NSSegmentedControl(labels:["1 s","5 s","10 s","30 s"],trackingMode:.selectOne,target:self,action:#selector(changeWindow(_:)))
-   control.frame=NSRect(x:155,y:464,width:215,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
+   control.frame=NSRect(x:820,y:17,width:196,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
+   let avg=NSTextField(labelWithString:L.language=="en" ? "average window":"okno průměru");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:690,y:22,width:122,height:16);p.canvas.addSubview(avg)
    p.canvas.addSubview(control);segmented=control
-   let hold=NSButton(checkboxWithTitle:L.text("Podržet řazení"),target:self,action:#selector(freezeOrder));hold.frame=NSRect(x:390,y:465,width:175,height:26);p.canvas.addSubview(hold);freeze=hold
-   let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:805,y:429,width:150,height:25);Glass.style(clear);p.canvas.addSubview(clear)
-   let picker=NSPopUpButton(frame:NSRect(x:20,y:16,width:280,height:30),pullsDown:false);picker.target=self;picker.action=#selector(changeHost(_:));p.canvas.addSubview(picker);hostPicker=picker;refreshHosts()
-   let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:320,y:16,width:175,height:30);Glass.style(add);p.canvas.addSubview(add)
-   let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:505,y:16,width:130,height:30);Glass.style(accounts);p.canvas.addSubview(accounts)
-   let language=NSPopUpButton(frame:NSRect(x:650,y:16,width:82,height:30));language.addItems(withTitles:["CZ","EN"]);language.selectItem(at:L.language=="en" ? 1:0);language.target=self;language.action=#selector(changeLanguage(_:));p.canvas.addSubview(language);languagePicker=language
-   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:748,y:16,width:172,height:30);Glass.style(remove);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
+   let hold=NSButton(checkboxWithTitle:L.text("Podržet řazení"),target:self,action:#selector(freezeOrder));hold.frame=NSRect(x:880,y:680,width:150,height:24);p.canvas.addSubview(hold);freeze=hold
+   let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:1036,y:679,width:132,height:25);Glass.style(clear);p.canvas.addSubview(clear)
+   let picker=NSPopUpButton(frame:NSRect(x:20,y:16,width:260,height:30),pullsDown:false);picker.target=self;picker.action=#selector(changeHost(_:));p.canvas.addSubview(picker);hostPicker=picker;refreshHosts()
+   let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:292,y:16,width:170,height:30);Glass.style(add);p.canvas.addSubview(add)
+   let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:472,y:16,width:120,height:30);Glass.style(accounts);p.canvas.addSubview(accounts)
+   let language=NSPopUpButton(frame:NSRect(x:1028,y:16,width:76,height:30));language.addItems(withTitles:["CZ","EN"]);language.selectItem(at:L.language=="en" ? 1:0);language.target=self;language.action=#selector(changeLanguage(_:));p.canvas.addSubview(language);languagePicker=language
+   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:602,y:16,width:150,height:30);Glass.style(remove);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
    // Update control, top-right corner (same code path as the app menu item).
-   let upd=UpdateButton(frame:NSRect(x:930,y:16,width:30,height:30));upd.onClick={[weak self] in self?.updates.userAction()}
+   let upd=UpdateButton(frame:NSRect(x:1148,y:16,width:30,height:30));upd.onClick={[weak self] in self?.updates.userAction()}
    p.canvas.addSubview(upd);updateButton=upd;refreshUpdateItem()
-   let gpuButton=NSButton(title:L.text("Detail GPU"),target:self,action:#selector(openGPUDetail));gpuButton.bezelStyle = .inline;gpuButton.frame=NSRect(x:530,y:194,width:104,height:24);Glass.style(gpuButton);p.canvas.addSubview(gpuButton)
    p.canvas.update(latest);updateControls()
   }
   main?.show(activate:true);updateVisibility()
@@ -230,6 +231,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   else if ContinuousTime.now>=deadline{pendingProcessRoute=nil;let a=NSAlert();a.messageText=L.language=="en" ? "This process is no longer in the current window.":"Proces ze snímku již není v aktuálním intervalu.";a.informativeText=L.language=="en" ? "The PID and creation time did not match current telemetry.":"PID a čas vzniku neodpovídají aktuálně dostupnému procesu.";a.addButton(withTitle:L.text("Hotovo"));if let w=main?.window{a.beginSheetModal(for:w)}}
  }
  func showCore(_ id:Int){
+  // 0.8: the core detail is a bubble inside the main window.
+  if let m=main{core?.window.performClose(nil);m.canvas.coreID=id;if selectedHost==config.hostID{telemetry.setSelection(core:id)}else{remoteViews[selectedHost]?.selectedCore=id;subscribePeer()};m.canvas.needsDisplay=true;return}
   if core==nil {
    let p=PanelController(identity:"core",title:"Thermo · detail jádra",kind:.core,size:NSSize(width:600,height:476),state:state,widget:false,pinned:defaults.object(forKey:"pin.core") as? Bool ?? true)
    core=p;bind(p)

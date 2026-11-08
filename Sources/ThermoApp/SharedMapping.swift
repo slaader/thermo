@@ -54,6 +54,7 @@ final class RemotePresentation {
   if !ready{v.traceStatus="Načítání vybraného procesu…"}
   v.history=s.history.map{h in var b=HistoryBin(id:h.id);if let g=h.gpu{b.gpu=g;b.gpuWeight=1};if let t=h.temperature{b.temperature=t;b.tempWeight=1};return b}
   if let h=coreHistory,h.core==selectedCore{for entry in h.bins{if let i=v.history.firstIndex(where:{$0.id==entry.id}){var b=v.history[i];b.cpu=Array(repeating:0,count:s.host.cores);b.cpuWeight=Array(repeating:0,count:s.host.cores);if let load=entry.load{b.cpu[h.core]=load;b.cpuWeight[h.core]=1};b.attribution=Array(repeating:[:],count:s.host.cores);for r in entry.shares{let o=entry.owners[r.owner],key=OwnerKey(o.identity);b.attribution[h.core][key]=BreakdownRow(id:key,pid:key.pid,name:o.name,kind:key.kind,ns:r.ns)};b.compacted = !entry.shares.isEmpty;b.traceDuration=10;b.traceCovered=Double(entry.coveredNS)/1e9;v.history[i]=b}}}
+  v.applyMonitoringData(s,seconds:5)
   return v
  }
 }
