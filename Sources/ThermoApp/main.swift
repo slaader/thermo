@@ -144,6 +144,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   buildMenu();buildStatus()
   updates.onChange={[weak self] in self?.refreshUpdateItem()}
   updates.onMessage={[weak self] text in TransientMessage.show(text,anchor:self?.updateButton)}
+  updates.confirm={[weak self] check,answer in self?.confirmUpdate(check,answer)}
   updates.start()
   telemetry.setWindow(seconds:state.seconds)
   telemetry.onSnapshot={ [weak self] value in self?.update(value) }
@@ -151,7 +152,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.wake()}
   NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main){[weak self] _ in self?.panels.forEach{$0.clamp()}}
   telemetry.start()
-  if !CommandLine.arguments.contains("--background"){showMain()}
+  let reopened=UpdateMonitor.takeReopenRequest()
+  if reopened || !CommandLine.arguments.contains("--background"){showMain()}
+  if reopened{let v=AppVersion.current;let text=(L.language=="en" ? "Thermo updated to ":"Thermo aktualizováno na ")+"\(v.version ?? "?") (build \(v.build.map(String.init) ?? "?"))"
+   DispatchQueue.main.asyncAfter(deadline:.now()+0.5){[weak self] in TransientMessage.show(text,anchor:self?.updateButton)}}
   updateVisibility()
  }
  var panels:[PanelController] {Array(widgets.values)+(main.map{[$0]} ?? [])+(core.map{[$0]} ?? [])+(gpuDetail.map{[$0]} ?? [])+(powerDetail.map{[$0]} ?? [])}
@@ -246,6 +250,15 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  }
  @objc func openMain(){showMain()}
  @objc func runUpdate(){updates.userAction()}
+ /// "A new version is available — update now?" Yes / Cancel; a sheet on the main window when it is open.
+ func confirmUpdate(_ c:Updater.Check,_ answer:@escaping (Bool)->Void){
+  let en=L.language=="en",a=NSAlert()
+  a.messageText=en ? "A new version \(c.offered) is available":"Je k dispozici nová verze \(c.offered)"
+  a.informativeText=(en ? "You have \(c.installed.version) (build \(c.installed.build)). Update now?\n\nThermo closes for a moment and reopens when the update is done.":"Teď máš \(c.installed.version) (build \(c.installed.build)). Přeješ si teď aktualizovat?\n\nThermo se na chvíli zavře a po dokončení se znovu otevře.")
+  a.addButton(withTitle:en ? "Yes":"Ano");a.addButton(withTitle:en ? "Cancel":"Zrušit")
+  if let w=main?.window,w.isVisible{a.beginSheetModal(for:w){answer($0 == .alertFirstButtonReturn)}}
+  else{NSApp.activate(ignoringOtherApps:true);answer(a.runModal() == .alertFirstButtonReturn)}
+ }
  func refreshUpdateItem(){updateItem?.title=updates.menuTitle;updateItem?.isEnabled = !updates.busy;updateButton?.apply(updates.state,tooltip:updates.tooltip)}
  func buildStatus(){
   for (kind,width) in [(StatusIcon.Kind.temperature,CGFloat(66)),(.load,CGFloat(30)),(.cores,CGFloat(ProcessInfo.processInfo.processorCount*4+4))] {

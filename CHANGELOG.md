@@ -5,6 +5,18 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [Unreleased]
+
+### Changed
+- The update icon (and the app menu item) asks before installing: "Je k dispozici nová verze … —
+  přeješ si teď aktualizovat?" with **Ano** / **Zrušit**. Cancel leaves the icon in the "update
+  available" state. `thermo update` still never asks.
+- After an update started from the window, the relaunched Thermo reopens the main window and shows
+  "Thermo aktualizováno na …" instead of staying hidden in the background.
+
+### Added
+- The app version and build ("Thermo 0.7.2 (build 101)") in the bottom-right corner of the main window.
+
 ## [0.7.2] - 2026-11-08 (build 101)
 
 ### Changed

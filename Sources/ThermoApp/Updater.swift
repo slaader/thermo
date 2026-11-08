@@ -1137,6 +1137,15 @@ final class UpdateMonitor {
  var onChange:(()->Void)?
  /// Brief non-modal message (popover at the toolbar icon, or a small HUD when the main window is closed).
  var onMessage:((String)->Void)?
+ /// Asks the user whether to install the offered version now (Yes / Cancel); the closure reports the answer.
+ var confirm:((Updater.Check,@escaping (Bool)->Void)->Void)?
+ /// Set just before the coordinator starts from the GUI, so the relaunched app (a --background
+ /// LaunchAgent) reopens the main window instead of seeming to vanish. Honoured for 30 min.
+ static let reopenKey="reopenMainAfterUpdate"
+ static func takeReopenRequest()->Bool{
+  let d=UserDefaults.standard;let at=d.double(forKey:reopenKey);d.removeObject(forKey:reopenKey)
+  return at>0 && Date().timeIntervalSince1970-at<1800
+ }
  private var timer:Timer?
  private let queue=DispatchQueue(label:"cz.thermo.updates",qos:.utility)
  private var en:Bool{L.language=="en"}
@@ -1196,7 +1205,10 @@ final class UpdateMonitor {
    case .failure(let e):self.onMessage?((self.en ? "Update check failed: ":"Kontrola aktualizací selhala: ")+Self.reason(e))
    case .success(let c):
     switch c.decision{
-    case .available:self.install(c)
+    case .available:
+     // Ask first; with no confirm handler (tests, headless) nothing is installed from a click.
+     guard let confirm=self.confirm else{self.onMessage?(self.tooltip);return}
+     confirm(c){[weak self] yes in if yes{self?.install(c)}}
     case .upToDate:self.onMessage?((self.en ? "Thermo is up to date":"Thermo je aktuální")+" — \(c.installed.version) (build \(c.installed.build))")
     // Quarantined builds, stale feeds etc. are refused for a reason; never present them as "up to date".
     default:self.onMessage?(Updater.explain(c))
@@ -1208,6 +1220,7 @@ final class UpdateMonitor {
  /// LaunchAgent (ending this process); anything else is shown in the icon and a brief message.
  private func install(_ c:Updater.Check){
   set(.updating(c.offered))
+  UserDefaults.standard.set(Date().timeIntervalSince1970,forKey:Self.reopenKey)
   queue.async{[weak self] in
    let s=Updater.Settings(args:CLIArgs())
    var failure:String?
@@ -1221,7 +1234,7 @@ final class UpdateMonitor {
    }catch{failure=Self.reason(error)}
    DispatchQueue.main.async{guard let self else{return}
     self.available=nil
-    if let failure{self.set(.error(failure));self.onMessage?((self.en ? "Update not installed: ":"Aktualizace nebyla nainstalována: ")+failure)}
+    if let failure{UserDefaults.standard.removeObject(forKey:Self.reopenKey);self.set(.error(failure));self.onMessage?((self.en ? "Update not installed: ":"Aktualizace nebyla nainstalována: ")+failure)}
     else{self.set(.idle)}
    }
   }

@@ -457,9 +457,15 @@ shows the state, with details in the tooltip:
 **Clicking it** (or choosing the app menu item **Zkontrolovat aktualizace…** /
 **Aktualizovat na 0.7.2 (build 101)…**, which uses the same code path, `UpdateMonitor.userAction()`)
 checks the feed right away:
-- if a newer build is offered, it starts the update at once through the same coordinator as
-  `thermo update`. There is no confirmation dialog and no instructions dialog. Thermo restarts, and
-  a failed start rolls back automatically;
+- if a newer build is offered, it asks first (since 0.7.3): "Je k dispozici nová verze 0.7.3
+  (build 102)" with the installed version and the buttons **Ano** / **Zrušit** (a sheet on the main
+  window, or an app-modal alert when it is closed). **Ano** starts the update through the same
+  coordinator as `thermo update`; **Zrušit** leaves the icon in the "update available" state. Thermo
+  restarts, and a failed start rolls back automatically. Just before the coordinator starts, the GUI
+  stores `reopenMainAfterUpdate` (a timestamp) in its defaults; the relaunched app, although started
+  as a `--background` LaunchAgent, reopens the main window and shows "Thermo aktualizováno na …" if
+  the mark is under 30 minutes old. A failed start clears the mark. `thermo update` never asks and
+  never reopens the window;
 - otherwise it shows a brief non-modal message, "Thermo je aktuální" or the refusal reason
   (`Updater.explain`, e.g. quarantined or stale feed), and does nothing else. The message is a
   transient popover at the icon, or a small HUD when the main window is closed.

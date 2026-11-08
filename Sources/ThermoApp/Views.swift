@@ -23,6 +23,7 @@ private final class TextLayout {
  let line:CTLine
  let ascent:CGFloat
  let descent:CGFloat
+ let width:CGFloat
  init(_ string:String,size:CGFloat,weight:NSFont.Weight,color:NSColor,width:CGFloat) {
   let face=NSFont.systemFont(ofSize:size,weight:weight)
   let font=face as CTFont
@@ -32,11 +33,13 @@ private final class TextLayout {
    let tail=CTLineCreateWithAttributedString(NSAttributedString(string:"…",attributes:attributes))
    self.line=CTLineCreateTruncatedLine(line,Double(width),.end,tail) ?? line
   } else {self.line=line}
-  var a:CGFloat=0,d:CGFloat=0;CTLineGetTypographicBounds(self.line,&a,&d,nil);ascent=a;descent=d
+  var a:CGFloat=0,d:CGFloat=0;self.width=CGFloat(CTLineGetTypographicBounds(self.line,&a,&d,nil));ascent=a;descent=d
  }
 }
+/// "Thermo 0.7.2 (build 101)", bottom-right corner of the main window.
+let appVersionLabel:String={let v=AppVersion.current;return "Thermo \(v.version ?? "?")"+(v.build.map{" (build \($0))"} ?? "")}()
 private let labelCache=NSCache<NSString,TextLayout>()
-func label(_ value:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat=12,_ color:NSColor = .white,_ weight:NSFont.Weight = .regular,width:CGFloat=900) {
+func label(_ value:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat=12,_ color:NSColor = .white,_ weight:NSFont.Weight = .regular,width:CGFloat=900,alignRight:Bool=false) {
  guard let graphics=NSGraphicsContext.current else{return}
  let value=L.text(value)
  let key="\(size):\(weight.rawValue):\(color.hash):\(Int(width)):\(value)" as NSString
@@ -50,7 +53,7 @@ func label(_ value:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat=12,_ color:NSCo
  let context=graphics.cgContext
  context.saveGState();context.clip(to:NSRect(x:x,y:y,width:width,height:size*1.55))
  context.textMatrix=graphics.isFlipped ? CGAffineTransform(scaleX:1,y:-1) : .identity
- context.textPosition=CGPoint(x:x,y:y+(graphics.isFlipped ? layout.ascent+1 : max(layout.descent,2)))
+ context.textPosition=CGPoint(x:alignRight ? x+max(0,width-layout.width) : x,y:y+(graphics.isFlipped ? layout.ascent+1 : max(layout.descent,2)))
  CTLineDraw(layout.line,context);context.restoreGState()
 }
 func box(_ rect:NSRect,_ color:NSColor,_ radius:CGFloat=12) {
@@ -342,7 +345,8 @@ final class MonitorCanvas:NSView {
    label(snapshot.traceAvailable ? String(format:"Interval %.0f %% · přiřazeno %.0f %% · %.1f s",snapshot.rolling.coverage*100,snapshot.rolling.attributionCoverage*100,snapshot.rolling.spanSeconds) : "Bez rozpadu · čítače CPU nyní",590,474,11,t.muted,width:370)
    table(NSRect(x:20,y:510,width:940,height:312))
    label(snapshot.hardware.memory_total>0 ? String(format:"Paměť %.1f / %.0f GB · RAM %@ · SSD %@",Double(snapshot.hardware.memory_used)/1073741824,Double(snapshot.hardware.memory_total)/1073741824,temp(snapshot.hardware.memory_temp),temp(snapshot.hardware.ssd_temp)) : "\(snapshot.hostName) · CPU a GPU · aktualizace 4 Hz",20,842,11,t.muted,width:940)
-   label("4 Hz · historie 10 s · \(snapshot.traceAvailable ? "rozpad aktivní" : snapshot.traceStatus)"+(snapshot.traceAge.map{String(format:" · rozpad před %.2f s",$0)} ?? ""),20,872,10,t.muted,width:940)
+   label("4 Hz · historie 10 s · \(snapshot.traceAvailable ? "rozpad aktivní" : snapshot.traceStatus)"+(snapshot.traceAge.map{String(format:" · rozpad před %.2f s",$0)} ?? ""),20,872,10,t.muted,width:740)
+   label(appVersionLabel,760,872,10,t.muted,width:200,alignRight:true)
   case .cpu:box(bounds.insetBy(dx:1,dy:1),t.card);label(snapshot.traceAvailable ? "CPU · \(state.seconds) s rolling" : "CPU · nyní (čítače)",14,38,12,t.ink,.semibold);groups(NSRect(x:0,y:61,width:bounds.width,height:bounds.height-64),compact:true)
   case .gpu:
    metrics(NSRect(x:0,y:30,width:bounds.width,height:130),type:.gpu)
