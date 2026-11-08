@@ -40,7 +40,8 @@ argv.removeFirst()
 var opts:[String:String]=[:]
 let allowed:[String:Set<String>]=["preflight":["--sim-root"],"status":["--sim-root"],
  "install-helpers":["--envelope","--trace","--agent","--trace-sha","--agent-sha","--uid","--sim-root"],
- "restore-helpers":["--trace-sha","--agent-sha","--uid","--sim-root"]]
+ "restore-helpers":["--trace-sha","--agent-sha","--uid","--sim-root","--collector"],
+ "bootstrap-helpers":["--trace","--agent","--trace-sha","--agent-sha","--uid","--build","--collector","--sim-root"]]
 guard let accepted=allowed[command] else{fail(2,"unknown command \(command)")}
 while !argv.isEmpty{
  let k=argv.removeFirst()
@@ -74,7 +75,28 @@ func trusted(_ path:String,file:Bool=false)->Bool{
   p=(p as NSString).deletingLastPathComponent;if p.isEmpty{p="/"}
  }
 }
-let keysFile=root+"/update-keys.txt",collectorScript=root+"/install-collector.sh",state=root+"/update"
+let keysFile=root+"/update-keys.txt",state=root+"/update"
+/// Bootstrap context: the local install (Tools/install-bootstrap.sh, run as root through general sudo
+/// by the user) runs a root-owned STAGED copy of this binary. Commands that act without a signed
+/// manifest (bootstrap-helpers, --collector) are refused when this process is the binary the sudoers
+/// rule allows (/Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root), so the rule never
+/// grants them. The executable path comes from the kernel (proc_pidpath).
+func ownExecutable()->String?{
+ var buf=[CChar](repeating:0,count:4*Int(MAXPATHLEN))
+ guard proc_pidpath(getpid(),&buf,UInt32(buf.count))>0 else{return nil}
+ return String(cString:buf)
+}
+let bootstrapContext:Bool={
+ if simulate{return true}
+ guard geteuid()==0,let exe=ownExecutable(),let real=realpath(exe,nil) else{return false}
+ let path=String(cString:real);free(real)
+ return path != realRoot+"/thermo-update-root" && trusted(path)
+}()
+let collectorScript:String={
+ guard let c=opts["--collector"] else{return root+"/install-collector.sh"}
+ guard bootstrapContext else{fail(3,"--collector is only accepted from the local install (bootstrap)")}
+ return c
+}()
 let activeTrace=root+"/thermo-trace",activeAgent=root+"/thermo-agent"
 guard trusted(root) else{fail(3,"\(root) is not a trusted root-owned directory")}
 
@@ -274,7 +296,9 @@ func openJournal()->Journal{
 func transact(_ op:String,_ journal:Journal,_ dir:String,_ want:HelperPair,_ uid:uid_t,restoring:Bool,build:Int?=nil)->Bool{
  var j=journal
  let from=activePair()
- let fromVerified=from != nil && collectorRunning(uid) && (!recoveredCrash || j.verified.contains(pairID(from!)) || crashedFromStillActive==pairID(from!))
+ // In a local bootstrap the active pair is root-owned content installed by an earlier trusted
+ // install, so it is kept restorable even if its collectors are not running right now.
+ let fromVerified=from != nil && (collectorRunning(uid) || op=="bootstrap-helpers") && (!recoveredCrash || j.verified.contains(pairID(from!)) || crashedFromStillActive==pairID(from!))
  j.pending=["op":op,"want":pairID(want),"from":from.map(pairID) ?? "","fromVerified":fromVerified,"phase":"snapshot","startedAt":UpdateTransaction.now(),"build":build ?? 0]
  saveJournal(j);crashPoint("journal")
  if fromVerified,let from{snapshot(from)}
@@ -370,5 +394,24 @@ case "restore-helpers":
  guard hashFile(dir+"/thermo-trace")==want.trace,hashFile(dir+"/thermo-agent")==want.agent else{fail(4,"stored copy changed while staging")}
  guard transact("restore-helpers",j,dir,want,uid,restoring:true) else{fail(4,"collector installation or verification failed while restoring; the stored pairs are unchanged, retry is possible")}
  say("restored helpers")
+case "bootstrap-helpers":
+ // Local install of the helpers of a trusted local bundle (no signed manifest): journaled like any
+ // helper change, the active pair stays restorable, and the floor rises to the bundle's build.
+ guard bootstrapContext else{fail(3,"bootstrap-helpers is only accepted from the local install (Tools/install-local.sh)")}
+ let want=pairArgs(),uid=targetUID()
+ guard let b=opts["--build"].flatMap({Int($0)}),(1...10_000_000).contains(b) else{fail(2,"--build needs the bundle's build number")}
+ let lock=lockState();defer{close(lock)}
+ let journal=openJournal()
+ let dir=stage();defer{removeTree(dir)}
+ for (name,src,sha) in [("thermo-trace",opts["--trace"] ?? "",want.trace),("thermo-agent",opts["--agent"] ?? "",want.agent)]{
+  let bytes=readCandidate(src,max:32<<20)
+  guard UpdateHash.data(bytes)==sha else{fail(3,"\(name): SHA-256 differs from the bundle's")}
+  writeRootFile(dir+"/"+name,bytes,mode:0o700)
+ }
+ // Durable, under the lock, before anything is replaced; never lowers a higher floor.
+ if b>readFloor(){writeFloor(b)}
+ if activePair()==want && collectorRunning(uid){say("unchanged: helpers already active; floor \(readFloor())");exit(0)}
+ guard transact("bootstrap-helpers",journal,dir,want,uid,restoring:false,build:b) else{fail(4,"collector installation or verification failed; the previous helpers stay restorable")}
+ say("installed local helpers of build \(b); floor \(readFloor())")
 default:fail(2,"unknown command \(command)")
 }
