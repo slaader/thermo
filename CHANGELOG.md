@@ -14,6 +14,11 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   that revokes only that device's token. The form below appears only for "New account" or "Change
   password – <name>" (username locked). The fingerprint has a Copy button. Thermo now records the last
   sign-in/reconnect per token (config.json `tokenSeen`, written at most once a minute per token).
+- Redesigned desktop widgets in the 0.8 style: Overview (CPU / GPU / Memory rings and temperature
+  pills, like the Mac tile in Home Hub), CPU and GPU (average, "now" ring, 10-minute sparkline; GPU
+  shows its top consumers), new Memory and Disks widgets, and updated Fleet, Big numbers, Processes
+  (with a GPU column) and Power. The separate Temperature widget is gone; existing Temperature widgets
+  show CPU. Widget cache additions are optional, so 0.7.x hosts still render (missing details show "—").
 - Redesigned main window (1200 pt): CPU, GPU and Memory cards with a big average over the selected
   window, a "now" ring (last 1 s) and a 10-minute chart; a Cores card with one sub-card per core type;
   "GPU · who uses it" (GPU time per process); Memory answers used / GPU holds / of which active / apps

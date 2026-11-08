@@ -103,3 +103,91 @@ public struct ThermoRoute:Sendable {
   var c=URLComponents();c.scheme="thermo";c.host="host";c.path="/"+host;c.queryItems=[URLQueryItem(name:"view",value:view)];if let owner{c.queryItems! += [URLQueryItem(name:"pid",value:String(owner.pid)),URLQueryItem(name:"birth",value:String(owner.birth))]};return c.url.flatMap{ThermoRoute(url:$0)==nil ? nil:$0}
  }
 }
+
+/// Flat, additive widget-cache format. The legacy WidgetSample stays readable by
+/// 0.7; optional 0.8 fields decode from that same JSON object without a migration.
+@dynamicMemberLookup
+public struct WidgetSnapshot:Codable,Sendable {
+ public var base:WidgetSample
+ public var memoryBreakdown:MemoryBreakdown?
+ public var trends:[TrendPoint]?
+ public var gpuConsumers:[GPUProcessReading]?
+ public var gpuWindowSeconds:Int?
+ public var disks:[DiskSpace]?
+ public var cpuNow:Double?,gpuNow:Double?
+ public var cpuTemperature:Double?,gpuTemperature:Double?,memoryTemperature:Double?
+ public var averageSeconds:Int?
+ public init(base:WidgetSample=WidgetSample()){self.base=base}
+ public subscript<T>(dynamicMember keyPath:WritableKeyPath<WidgetSample,T>)->T {
+  get{base[keyPath:keyPath]}
+  set{base[keyPath:keyPath]=newValue}
+ }
+ public init(shared s:SharedSnapshot,sourceAge:Double=0,now:Date=Date()){
+  base=WidgetSample();base.host=s.host;base.updatedAt=now.addingTimeInterval(-max(0,sourceAge))
+  base.coreLoads=s.cores.map{c in c.rolling.map{$0*c.sampleCoverage}}
+  let values=base.coreLoads.compactMap{$0};base.cpu=values.count==s.host.cores && !values.isEmpty ? values.reduce(0,+)/Double(values.count):nil
+  base.gpu=s.gpuRolling;base.temperature=s.temperatureRolling
+  base.cpuHistory=s.history.map(\.cpu);base.gpuHistory=s.history.map(\.gpu);base.temperatureHistory=s.history.map(\.temperature)
+  base.power=s.power;base.topProcesses30=s.topProcesses30;base.memory=s.memory
+  memoryBreakdown=s.memoryBreakdown
+  if base.memory==nil,let m=memoryBreakdown{base.memory=MemoryReading(usedBytes:m.used,totalBytes:m.total)}
+  trends=s.trends;disks=s.disks;averageSeconds=s.windowSeconds
+  let window=s.gpuWindows?.first{$0.seconds==30}
+  gpuConsumers=(window?.consumers ?? s.gpuConsumers).map{Array($0.sorted{$0.percent>$1.percent}.prefix(8))}
+  gpuWindowSeconds=window?.seconds ?? s.gpuWindowSeconds
+  let live=s.cores.compactMap(\.live)
+  cpuNow=live.count==s.host.cores && !live.isEmpty ? live.reduce(0,+)/Double(live.count):nil
+  // Never turn a stale sensor into a fresh-looking pill or ring.
+  if (s.sensorAge ?? .infinity)<=2 {
+   gpuNow=s.gpu;cpuTemperature=s.cpuTemperature;gpuTemperature=s.gpuTemperature
+  }
+ }
+ private enum CodingKeys:String,CodingKey {case memoryBreakdown,trends,gpuConsumers,gpuWindowSeconds,disks,cpuNow,gpuNow,cpuTemperature,gpuTemperature,memoryTemperature,averageSeconds}
+ public init(from decoder:Decoder)throws {
+  base=try WidgetSample(from:decoder)
+  let c=try decoder.container(keyedBy:CodingKeys.self)
+  memoryBreakdown=try c.decodeIfPresent(MemoryBreakdown.self,forKey:.memoryBreakdown)
+  trends=try c.decodeIfPresent([TrendPoint].self,forKey:.trends)
+  gpuConsumers=try c.decodeIfPresent([GPUProcessReading].self,forKey:.gpuConsumers)
+  gpuWindowSeconds=try c.decodeIfPresent(Int.self,forKey:.gpuWindowSeconds)
+  disks=try c.decodeIfPresent([DiskSpace].self,forKey:.disks)
+  cpuNow=try c.decodeIfPresent(Double.self,forKey:.cpuNow);gpuNow=try c.decodeIfPresent(Double.self,forKey:.gpuNow)
+  cpuTemperature=try c.decodeIfPresent(Double.self,forKey:.cpuTemperature);gpuTemperature=try c.decodeIfPresent(Double.self,forKey:.gpuTemperature)
+  memoryTemperature=try c.decodeIfPresent(Double.self,forKey:.memoryTemperature)
+  averageSeconds=try c.decodeIfPresent(Int.self,forKey:.averageSeconds)
+ }
+ public func encode(to encoder:Encoder)throws {
+  try base.encode(to:encoder)
+  var c=encoder.container(keyedBy:CodingKeys.self)
+  try c.encodeIfPresent(memoryBreakdown,forKey:.memoryBreakdown);try c.encodeIfPresent(trends,forKey:.trends)
+  try c.encodeIfPresent(gpuConsumers,forKey:.gpuConsumers);try c.encodeIfPresent(gpuWindowSeconds,forKey:.gpuWindowSeconds)
+  try c.encodeIfPresent(disks,forKey:.disks);try c.encodeIfPresent(cpuNow,forKey:.cpuNow);try c.encodeIfPresent(gpuNow,forKey:.gpuNow)
+  try c.encodeIfPresent(cpuTemperature,forKey:.cpuTemperature);try c.encodeIfPresent(gpuTemperature,forKey:.gpuTemperature)
+  try c.encodeIfPresent(memoryTemperature,forKey:.memoryTemperature);try c.encodeIfPresent(averageSeconds,forKey:.averageSeconds)
+ }
+ public func validate()throws {
+  try base.validate();try memoryBreakdown?.validate()
+  guard (trends?.count ?? 0)<=60,(gpuConsumers?.count ?? 0)<=8,(disks?.count ?? 0)<=32,
+   Set(gpuConsumers?.map(\.owner) ?? []).count==(gpuConsumers?.count ?? 0),
+   averageSeconds.map({[1,5,10,30].contains($0)}) ?? true,gpuWindowSeconds.map({[1,5,10,30].contains($0)}) ?? true,
+   [cpuNow,gpuNow].allSatisfy({$0.map{$0.isFinite && (0...100).contains($0)} ?? true}),
+   [cpuTemperature,gpuTemperature,memoryTemperature].allSatisfy({$0.map{$0.isFinite && (-30...150).contains($0)} ?? true}) else{throw WireError.invalid}
+  try trends?.forEach{try $0.validate()};try gpuConsumers?.forEach{try $0.validate()};try disks?.forEach{try $0.validate()}
+ }
+ /// Widgets never use disk mount paths. Omit those long paths to retain all
+ /// physical devices, all 60 trend points, and the existing 64 KiB reader limit.
+ public func cacheData()throws->Data {
+  try validate();var compact=self
+  compact.disks=disks?.map{var row=$0;row.mount="";return row}
+  let data=try JSONEncoder().encode(compact)
+  guard data.count<=65536 else{throw WireError.oversized};return data
+ }
+}
+
+public extension WidgetFiles {
+ static func snapshot(id:String)->WidgetSnapshot? {
+  guard UUID(uuidString:id) != nil,let data=try? boundedRead(directory.appendingPathComponent(id+".json")),
+   let sample=try? JSONDecoder().decode(WidgetSnapshot.self,from:data),sample.host.id==id,(try? sample.validate()) != nil else{return nil}
+  return sample
+ }
+}
