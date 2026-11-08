@@ -186,7 +186,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    main=p;bind(p)
    p.onPin={ [weak self] value in self?.state.pinned=value }
    p.canvas.onCoreClose={ [weak self] in guard let self else{return};self.telemetry.setSelection(core:nil);self.remoteViews[self.selectedHost]?.selectedCore=nil;self.subscribePeer() }
-   p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.main===p else{return};self.main?.window.delegate=nil;self.main?.window.contentView=nil;self.main=nil;self.updateButton=nil;self.updateVisibility()} }
+   p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.main===p else{return};UpdateMonitor.setMainWindowOpen(false);self.main?.window.delegate=nil;self.main?.window.contentView=nil;self.main=nil;self.updateButton=nil;self.updateVisibility()} }
    let control=NSSegmentedControl(labels:["1 s","5 s","10 s","30 s"],trackingMode:.selectOne,target:self,action:#selector(changeWindow(_:)))
    control.frame=NSRect(x:820,y:17,width:196,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
    let avg=NSTextField(labelWithString:L.language=="en" ? "average":"průměr");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:742,y:22,width:72,height:16);avg.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(avg)
@@ -203,7 +203,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    p.canvas.addSubview(upd);updateButton=upd;refreshUpdateItem()
    p.canvas.update(latest);updateControls()
   }
-  main?.show(activate:true);updateVisibility()
+  main?.show(activate:true);UpdateMonitor.setMainWindowOpen(true);updateVisibility()
  }
  func showWidget(_ kind:WidgetKind,focus:Bool=false){
   if widgets[kind]==nil {

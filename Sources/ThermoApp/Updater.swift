@@ -1003,7 +1003,8 @@ enum Updater {
   try checkRootForCLI(s,o,target:c.manifest.helpers.pair)
   // --open: the same reopen mark the window's update button sets, so the restarted app (a
   // --background LaunchAgent) opens its main window and reports the outcome.
-  if a.flags.contains("--open") && !s.simulate{UpdateMonitor.markReopen(run:o.runID,build:c.manifest.build)}
+  // Without --open the window comes back only if it was open before the update.
+  if !s.simulate && (a.flags.contains("--open") || UpdateMonitor.mainWindowWasOpen){UpdateMonitor.markReopen(run:o.runID,build:c.manifest.build);say(a.flags.contains("--open") ? "The main window opens after the restart." : "The main window was open; it reopens after the restart (always: --open).")}
   return try start(a,s,o,say:say)
  }
  static func rollbackCommand(_ a:CLIArgs)throws->Int32{
@@ -1160,6 +1161,11 @@ final class UpdateMonitor {
   let build=d.integer(forKey:reopenBuildKey)
   return ReopenRequest(run:d.string(forKey:reopenRunKey).flatMap{$0.isEmpty ? nil:$0},build:build>0 ? build:nil,at:at)
  }
+ /// Whether the main window is open, kept by the app (not changed when the app is stopped), so a
+ /// `thermo update` from a terminal can bring the window back after the restart.
+ static let mainWindowKey="mainWindowOpen"
+ static func setMainWindowOpen(_ open:Bool){reopenStore.set(open,forKey:mainWindowKey)}
+ static var mainWindowWasOpen:Bool{reopenStore.bool(forKey:mainWindowKey)}
  static func markReopen(run:String,build:Int){
   let d=reopenStore
   d.set(run,forKey:reopenRunKey);d.set(build,forKey:reopenBuildKey);d.set(Date().timeIntervalSince1970,forKey:reopenKey);d.synchronize()

@@ -8,9 +8,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 ## [Unreleased]
 
 ### Added
-- `thermo update --open` (also `update apply --open`): the restarted app opens its main window and
-  reports the outcome, like an update started from the window. Without it the app still restarts in
-  the background, as at login.
+- `thermo update` brings the main window back after the restart when it was open before the update,
+  and reports the outcome like an update started from the window; `--open` (also `update apply
+  --open`) does that always. Otherwise the app still restarts in the background, as at login. The app
+  keeps `mainWindowOpen` in its defaults for this.
 
 ## [0.8.0] - 2026-11-08 (build 102)
 
