@@ -78,6 +78,8 @@ Hosts can be addressed in `hosts test/pull-test/remove` and `samples --host`.
 
 `apply` and `rollback` start a coordinator that holds the update lock until the final health check
 or rollback (its own launchd job; `--no-detach` runs it in this process, `--no-wait` returns at once).
+When the change replaces root helpers, the CLI verifies root authorisation first and runs the
+coordinator in the terminal, so the same authorisation covers a rollback.
 A second `update`/`rollback` meanwhile exits 5. Details: [UPDATES.md](UPDATES.md).
 
 Testing options (see [UPDATES.md](UPDATES.md#testing-without-touching-the-installation)):
@@ -85,8 +87,8 @@ Testing options (see [UPDATES.md](UPDATES.md#testing-without-touching-the-instal
 file `.thermo-simulation-root` and must not be or lie in a production location; `--trust-key
 <base64|file>` adds a trusted public key (simulation only). Hidden simulation-only hooks:
 `--test-fail-health`, `--test-health-hang`, `--test-health-delay <s>`, `--test-no-sudo`,
-`--test-root-fail-install`, `--test-root-fail-restore`, `--test-no-atomic-swap`,
-`--test-inject crash-after:<step>|fail:<step>`.
+`--test-root-fail-install`, `--test-root-fail-restore`, `--test-root-fail-verify`,
+`--test-root-crash <point>`, `--test-no-atomic-swap`, `--test-inject crash-after:<step>|fail:<step>`.
 
 ## Legacy flags
 
@@ -118,7 +120,7 @@ only without `--json`.
 | 4 | A test ran and reported a failed check (`hosts pull-test`) |
 | 5 | Busy: Thermo is running (pairing changes) or another update, rollback or recovery holds the lock |
 | 10 | `update check`: a newer build is available |
-| 11 | Update needs the root helper step and `sudo -n` of the root-owned installer was not possible (or it is not installed); nothing was changed, the exact command is printed |
+| 11 | The change replaces root helpers and root authorisation for install and rollback is not available (`sudo -n thermo-update-root preflight` failed, or the root installer is not installed); nothing was changed. Run `sudo …/thermo-update-root preflight && thermo update apply --no-detach` in a terminal |
 | 12 | Verification failed: envelope signature, archive size/SHA-256 or byte cap, bundle identity/version/revision/keys, code signature, helper hashes, an inconsistent version or a stale (replayed) feed |
 | 13 | The new build failed its health check and was rolled back |
 | 14 | The update feed or archive could not be fetched |

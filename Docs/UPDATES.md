@@ -13,7 +13,7 @@ identity can authenticate an update. Trust comes from an **Ed25519 release key**
 | Actor | Can | Cannot |
 | --- | --- | --- |
 | Network / feed host (LAN, tailnet, a compromised mini_server or Caddy) | withhold updates; serve garbage (rejected; byte caps stop oversize responses); replay an older signed release (refused: builds must increase, and a feed that goes back below a build it already offered is `stale-feed`) | install anything not signed with a trusted key |
-| **Same-user attacker** (malware running as the logged-in user) | everything the user can do: change `/Applications/Thermo.app` (admin users can write there), the LaunchAgent, `defaults` (feed URL), the update state under `~/Library/Caches`, and run `thermo update`. User-level integrity of Thermo cannot be defended against this attacker, and the updater does not try. | get **root** through the update path. Root only ever runs the root-owned `thermo-update-root`, which accepts nothing but a helper pair from a manifest it verifies itself with **root-owned** keys (build ≥ the highest it installed), or the **root-owned** previous pair. No script or binary from the downloaded bundle, the backup copy or any other user-writable path is executed as root, including in the printed manual command. Even if that attacker may run `sudo -n thermo-update-root`, the worst outcomes are reinstalling a validly signed helper pair or going back one step to the kept previous pair, and breaking the collector (denial of service). |
+| **Same-user attacker** (malware running as the logged-in user) | everything the user can do: change `/Applications/Thermo.app` (admin users can write there), the LaunchAgent, `defaults` (feed URL), the update state under `~/Library/Caches`, and run `thermo update`. User-level integrity of Thermo cannot be defended against this attacker, and the updater does not try. | get **root** through the update path. Root only ever runs the root-owned `thermo-update-root`, which accepts nothing but a helper pair from a manifest it verifies itself with **root-owned** keys (build ≥ the highest it installed), or a pair from its **root-owned** store of verified pairs (at most the active one and the three newest). No script or binary from the downloaded bundle, the backup copy or any other user-writable path is executed as root, including in the printed manual command. Even if that attacker may run `sudo -n thermo-update-root`, the worst outcomes are reinstalling a validly signed helper pair or switching back to one of those kept verified pairs (all of them were signed or ran verified), and breaking the collector (denial of service). |
 | Holder of the release private key | sign a release; installed Macs install it, **including its root helpers** (root on every Mac at its next update) | — hence the key lives in the Keychain, with an encrypted offline backup and a rotation procedure ([Signing key](#signing-key)) |
 | Root / the build Mac | anything | out of scope |
 
@@ -137,12 +137,25 @@ Inside the coordinator:
    identifier, version/build, `ThermoSourceRevision`, embedded update keys equal to the manifest's
    `keys` (never empty), `codesign --verify --deep --strict`, helper hashes, and the presence of
    `thermo-update-root`.
-5. **Root step decision** (helpers change?). If yes, preflight `sudo -n thermo-update-root preflight`
-   **before any change**. If the root installer is missing, the fix is `Tools/install-local.sh`.
-   If `sudo -n` is not allowed, the update exits **11** with the one command to run in a terminal
-   (it names only the root-owned installer and the staged files, which it verifies itself);
-   afterwards rerun `thermo update`.
-6. **Transaction** (below), then the result. A build that failed its health check is quarantined.
+5. **Root authorisation.** A transaction that changes helpers needs root for the install *and* for
+   a possible rollback, so the coordinator itself runs `sudo -n thermo-update-root preflight`
+   **before any change**. This also applies when the new helpers are already active but the
+   installed app needs the old ones: matching hashes are not enough. If the root installer is
+   missing, the fix is `Tools/install-local.sh`. If `sudo -n` is not allowed, the update exits
+   **11** and nothing changes. The guidance is to authenticate the terminal and run the whole
+   transaction there:
+   `sudo /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root preflight && thermo update apply --no-detach`.
+   There is deliberately no "install the helpers first" command: it would leave a half state that
+   an unprivileged rerun could not roll back. When the CLI sees that root is needed, it checks
+   authorisation itself and runs the coordinator inline in the terminal (unless `--no-wait`), so the
+   terminal's sudo authorisation covers install and rollback. An inline coordinator ignores Ctrl-C
+   and a closed terminal.
+6. **Transaction** (below), then the result. Terminal policy is applied by `Updater.finalize`
+   (`UpdatePolicy.apply`): after normal completion, after recovery, and again at every coordinator
+   start, so a crash cannot lose it. A build that failed its health check is quarantined as soon as
+   that is known (also while the rollback is still pending); a finished manual rollback quarantines
+   the build rolled back from; a finished install clears the build's quarantine and raises the
+   stale-feed floor.
 
 ### Transaction and journal
 
@@ -155,7 +168,11 @@ which is checked before the first change:
 - `Updates/failed/`: failed builds kept for diagnosis (the last two).
 
 `Updates/state.json` is the journal. It is written atomically before or after each step: temporary
-file, fsync, rename, fsync of the directory.
+file, fsync, rename, fsync of the directory. Every forward phase must be on disk before the next
+step runs; a failed write (disk full) aborts into an undo. In particular, the previous copy is never
+rotated and nothing is cleaned up without a durable `committing` record. If the terminal record
+cannot be written, the transaction stays pending (its files are kept) and the next run finishes it
+from the journal on disk.
 
 | Phase | Step |
 | --- | --- |
@@ -183,20 +200,23 @@ starts with a pending journal and a free lock. It inspects the bundles (Info.pli
 of trusting the last journaled phase:
 
 - an interrupted 3-rename exchange is repaired first;
-- a transaction that had reached `committing` is finished;
+- a transaction that had reached `committing` is finished, and so is one whose bundles show a
+  finished commit rotation even if the journal lags behind;
 - anything earlier is undone.
 
 Every step is idempotent: the swap-back happens only if `dest` holds the new build, and
 `restore-helpers` is a no-op when the pair is already active. Recovery can be retried after a crash
 at any point, including during recovery itself. The unit tests crash after every step (both
 exchange kinds, plus crashes during recovery) and inject failures at every step (disk full, failed
-renames, failed journal writes, failed helper restore). They check that an app is always at
-`dest` after recovery and that the installed build and the helpers match.
+renames, a journal that becomes unwritable at any phase, failed helper restore). They judge by the
+journal on disk and check that an app is always at `dest` after recovery and that the installed
+build and the helpers match.
 
 ### Health check
 
 Every subprocess has a hard deadline and runs in its own process group, which is killed (TERM, then
-KILL) on timeout; a timeout counts as a failure and leads to rollback. Checks:
+KILL) on timeout; a timeout counts as a failure and leads to rollback. Output is read from a pipe
+while the process runs: at most 1 MiB is kept and the rest is discarded. Checks:
 
 - Info.plist build;
 - `codesign --verify` (120 s);
@@ -233,7 +253,7 @@ Logs: `~/Library/Logs/Thermo/update.log` (simulation: `<prefix>/.thermo-updates/
 | `thermo-update-root` | 0755 | install-local.sh → install-update-root.sh |
 | `update-keys.txt` | 0644 | same; the app's embedded `ThermoUpdatePublicKeys` at install time |
 | `install-collector.sh` | 0755 | same; a root-owned copy |
-| `update/` | 0700 | thermo-update-root: `previous/` pair, `floor`, `lock`, staging |
+| `update/` | 0700 | thermo-update-root: `journal.json`, `pairs/` (store of verified pairs), `floor`, `lock`, staging |
 
 `thermo-update-root` refuses to run unless every path component is root-owned and not group/other
 writable. Its commands:
@@ -244,18 +264,36 @@ writable. Its commands:
   3. refuses a build below `floor`;
   4. copies both candidates into root-owned staging without following symlinks (regular files only,
      ≤ 32 MiB) and checks their SHA-256;
-  5. snapshots the active pair, then runs the root-owned `install-collector.sh`, which replaces the
-     daemons and verifies that both run (and restores the old pair itself on failure);
-  6. only then keeps the snapshot as `update/previous` and raises `floor`.
+  5. runs one journaled operation (below) with the root-owned `install-collector.sh`, which replaces
+     the daemons and verifies that both run (and restores the old pair itself on failure);
+  6. raises `floor`.
 
   If the pair is already active, it only checks the collector.
 - `restore-helpers --trace-sha H --agent-sha H --uid N`: a no-op if the pair is active (the
-  collector is still verified); otherwise it installs the root-owned `update/previous` pair if it
-  matches, or exits 5.
+  collector is still verified); otherwise it installs that pair from the root-owned store of
+  verified pairs (same journaled operation), or exits 5.
 - `preflight` and `status`.
 
 Exit codes: 0 ok, 2 usage, 3 refused, 4 collector install/verification failed, 5 pair not
 available, 6 busy.
+
+**Journaled helper operations.** `update/journal.json` (written durably) holds the verified pair ids
+(newest first) and at most one pending operation. Each operation:
+
+1. records itself as pending (op, `from` = active pair, whether the collector runs with it, `want`);
+2. if `from` is verified, copies it into `update/pairs/<trace>-<agent>/` (a `.tmp` directory,
+   fsync'd, then renamed);
+3. installs;
+4. commits: `want` (stored as well) and `from` become the newest verified pairs;
+5. prunes, keeping the active pair and the three newest verified pairs.
+
+A root installer killed at any of these points leaves the previously verified pair in the store and
+its id in the verified list or the pending record. The next operation folds a crashed pending
+record back into the verified list. After a crash, the active pair counts as verified only if it is
+a known pair, so a half-installed mixed pair never does. A failure deletes nothing. The old single
+`update/previous/` directory is migrated into the store. The simulation tests kill the root
+installer at every point (pending record, snapshot copy, snapshot rename, between the two helper
+files, after the install, after the commit, during pruning), during both install and restore.
 
 **Changing the root installer or its keys always takes a manual `Tools/install-local.sh` run** (with
 sudo) on each Mac. Updates never modify them.
@@ -267,7 +305,9 @@ without a terminal. Create it with `sudo visudo -f /etc/sudoers.d/thermo-update`
 sgdovin ALL=(root) NOPASSWD: /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root
 ```
 
-Without it, an update that changes helpers exits 11 and prints the command to run in a terminal.
+Without it, an update that changes helpers exits 11 (nothing changed) and prints
+`sudo …/thermo-update-root preflight && thermo update apply --no-detach`, which runs the whole
+transaction, including any rollback, in that terminal.
 
 ## GUI
 
@@ -317,8 +357,12 @@ publish-release.sh refuses:
 - (if a release exists) a release signed by no key that the previous release trusts;
 - without `--dry-run`, any signing key that is not in `Config/UpdatePublicKeys.txt`.
 
-It writes the release into a private staging directory, verifies the envelope with the new app's
-keys and with the previous release's keys, publishes `releases/<build>/`, and replaces `stable.json`
+It writes the release into a private staging directory and validates it with the **client's own
+code**: the published app runs `Thermo update _validate-feed` over the staged envelope and archive,
+with the new app's keys and with the previous release's keys. That is the same envelope, manifest
+(schema, product, channel, final semver, URL, hashes, keys, size limits) and archive validation
+installed Macs perform. Nothing is published if it fails, and a non-https `--base-url` is refused up
+front. Then it publishes `releases/<build>/`, and replaces `stable.json`
 last (atomic rename). It then creates the local tag `vX.Y.Z` (not with `--dry-run`). It never
 uploads or pushes.
 
@@ -406,8 +450,9 @@ The simulated layout:
 
 launchd, LaunchServices, WidgetKit and process kills are skipped. `--trust-key <base64|file>` adds a
 test key. Hidden hooks (simulation only): `--test-fail-health`, `--test-health-hang`,
-`--test-health-delay <s>`, `--test-no-sudo`, `--test-root-fail-install`, `--test-root-fail-restore`,
-`--test-no-atomic-swap`, `--test-inject crash-after:<step>|fail:<step>`.
+`--test-health-delay <s>`, `--test-no-sudo` (every privileged call fails), `--test-root-fail-install`,
+`--test-root-fail-restore`, `--test-root-fail-verify`, `--test-root-crash <point>`,
+`--test-no-atomic-swap`, `--test-inject crash-after:<step>|fail:<step>|fail:journal-write@<phase>`.
 
 ```sh
 swift test -c release                     # unit tests incl. the transaction fault-injection matrix

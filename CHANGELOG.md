@@ -23,8 +23,12 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   quarantined; replayed older feeds are refused.
 - Root-owned update installer `thermo-update-root`, installed by `Tools/install-local.sh`. It
   verifies the signed manifest with root-owned keys and is the only code an update runs as root.
+  It journals its helper operations and keeps a store of verified pairs, so a root installer killed
+  at any point leaves the old pair restorable. A helper change needs root authorisation before any
+  change (otherwise exit 11, nothing changed), and the CLI then runs the update in the terminal.
 - Reproducible root helpers, a build receipt with the source revision, and `Tools/publish-release.sh`,
-  which writes the static Caddy feed layout and refuses stale or unsigned-key builds.
+  which writes the static Caddy feed layout, refuses stale or unsigned-key builds, and validates the
+  release with the client's own code before writing it.
 - Pull API: the `ready` reply carries optional `appVersion` and `appBuild`.
 
 ## [0.6.0] - 2026-11-07 (builds 97–98)
