@@ -1,0 +1,35 @@
+import Foundation
+
+/// One 10-second point of the selected process (since 0.9). cpu in cores (1.0 = one core fully busy),
+/// gpu in % of one GPU-second per second (queue-time estimate), memory = physical footprint in bytes.
+public struct FocusPoint:Sendable,Equatable {
+ public var t:Double
+ public var cpu:Double?,cpuPeak:Double?,gpu:Double?,memory:UInt64?
+ public init(t:Double,cpu:Double?=nil,cpuPeak:Double?=nil,gpu:Double?=nil,memory:UInt64?=nil){self.t=t;self.cpu=cpu;self.cpuPeak=cpuPeak;self.gpu=gpu;self.memory=memory}
+}
+/// 10-minute trend of the process selected in the dashboard. It exists only while a process is selected
+/// and starts empty (or seeded from the 60 s sparkline) when the selection changes.
+public struct ProcessFocusTrend:Sendable {
+ private struct Bin:Sendable {var cpu=Stat(),gpu=Stat(),memory=Stat()}
+ public private(set) var owner:OwnerIdentity?
+ private var bins:[Int64:Bin]=[:]
+ private var newest:Int64?
+ public init(){}
+ public mutating func reset(_ owner:OwnerIdentity?){self.owner=owner;bins=[:];newest=nil}
+ public mutating func add(owner:OwnerIdentity,unix:Double,cores:Double?,gpu:Double?,memory:UInt64?,weight:Double=1){
+  guard unix.isFinite,unix>0,weight.isFinite,weight>0 else{return}
+  if owner != self.owner{reset(owner)}
+  let id=Int64((unix/10).rounded(.down))
+  if let newest,id<newest-1{bins=[:];self.newest=nil}   // clock stepped back: start over
+  var b=bins[id] ?? Bin()
+  b.cpu.add(cores.flatMap{$0.isFinite && $0>=0 ? $0:nil},weight:weight);b.gpu.add(gpu.flatMap{$0.isFinite && $0>=0 ? $0:nil},weight:weight);b.memory.add(memory.map{Double($0)},weight:weight)
+  bins[id]=b
+  if id>(newest ?? Int64.min){newest=id;bins=bins.filter{$0.key>id-60}}
+ }
+ /// Seeds CPU from per-second values (oldest first, the last one is the second that ends at `end`).
+ public mutating func seed(owner:OwnerIdentity,end:Double,perSecond:[Double?]){
+  reset(owner)
+  for (i,v) in perSecond.enumerated(){guard let v else{continue};add(owner:owner,unix:end-Double(perSecond.count-1-i),cores:v,gpu:nil,memory:nil)}
+ }
+ public var points:[FocusPoint]{bins.keys.sorted().compactMap{k in bins[k].map{b in FocusPoint(t:Double(k)*10,cpu:b.cpu.mean,cpuPeak:b.cpu.max,gpu:b.gpu.mean,memory:b.memory.mean.map{UInt64($0)})}}}
+}

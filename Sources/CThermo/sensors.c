@@ -16,7 +16,8 @@ typedef struct {uint16_t version,length;uint32_t cpu,gpu,mem;} smc_limit;
 typedef struct {uint32_t size,type;uint8_t attributes;} smc_info;
 typedef struct {uint32_t key;smc_version version;smc_limit limit;smc_info info;uint8_t result,status,command;uint32_t index;uint8_t bytes[32];} smc_data;
 typedef struct {uint32_t key;smc_info info;int group;} sensor;
-struct thermo_sensors {io_connect_t smc;io_service_t gpu;size_t count;uint64_t memory_total;vm_size_t page;sensor keys[512];};
+// values[] caches the last reading of every key (NAN = invalid) for the rotating sweep below.
+struct thermo_sensors {io_connect_t smc;io_service_t gpu;size_t count;uint64_t memory_total;vm_size_t page;sensor keys[512];double values[512];size_t cursor;int primed;};
 static uint32_t code(const char *s) {return (uint32_t)(uint8_t)s[0]<<24|(uint32_t)(uint8_t)s[1]<<16|(uint32_t)(uint8_t)s[2]<<8|(uint8_t)s[3];}
 static int request(io_connect_t c,smc_data *in,smc_data *out) {
     size_t size=sizeof(*out);memset(out,0,size);
@@ -38,6 +39,7 @@ static double read_key(io_connect_t c,uint32_t key,smc_info info) {
 }
 thermo_sensors *thermo_sensors_create(void) {
     thermo_sensors *s=calloc(1,sizeof(*s));if(!s)return NULL;
+    for(int i=0;i<512;i++)s->values[i]=NAN;
     io_iterator_t iter=0;
     if(IOServiceGetMatchingServices(kIOMainPortDefault,IOServiceMatching("AppleSMC"),&iter)==KERN_SUCCESS){
         io_service_t device;
@@ -64,15 +66,46 @@ thermo_sensors *thermo_sensors_create(void) {
     return s;
 }
 void thermo_sensors_destroy(thermo_sensors *s){if(!s)return;if(s->smc)IOServiceClose(s->smc);if(s->gpu)IOObjectRelease(s->gpu);free(s);}
-void thermo_sensors_read(thermo_sensors *s,thermo_hardware *h) {
+static double accept_value(const sensor *k,double v){
+    if(!isfinite(v) || (k->group<4 && (v<0 || v>125)) || (k->group>=4 && (v<0 || v>20000)))return NAN;
+    return v;
+}
+void thermo_sensors_read(thermo_sensors *s,thermo_hardware *h){thermo_sensors_read_sweep(s,h,1);}
+// Rotating sweep (since 0.9): a full sweep of all ~300 SMC keys cost ~6 ms CPU and ~70 ms wall per read.
+// Each read now refreshes 1/sweep of the keys round-robin, plus the four hottest keys of every
+// temperature group and all SSD/fan keys; group maxima come from the cached values. Every key is at most
+// `sweep` reads old; the four previously hottest keys are fresh, while a newly hottest key can lag until
+// its next slice. sweep 1 = every key every read (also used after wake and rate changes).
+void thermo_sensors_read_sweep(thermo_sensors *s,thermo_hardware *h,int sweep) {
     *h=(thermo_hardware){.cpu_temp=NAN,.gpu_temp=NAN,.memory_temp=NAN,.ssd_temp=NAN,.fan0=NAN,.fan1=NAN,.gpu_percent=NAN};
     uint64_t phase=thermo_thread_cpu_ns();
     double values[6]={NAN,NAN,NAN,NAN,NAN,NAN};
-    if(s)for(size_t i=0;i<s->count;i++){
-        sensor k=s->keys[i];double v=read_key(s->smc,k.key,k.info);
-        if(!isfinite(v) || (k.group<4 && (v<0 || v>125)) || (k.group>=4 && (v<0 || v>20000)))continue;
-        if(!isfinite(values[k.group]) || v>values[k.group])values[k.group]=v;
-        if(k.group==0)h->cpu_sensors++;if(k.group==1)h->gpu_sensors++;
+    if(s && s->count){
+        if(sweep<1 || !s->primed)sweep=1;
+        if(sweep>64)sweep=64;
+        unsigned char fresh[512];memset(fresh,0,sizeof(fresh));
+        if(sweep==1){for(size_t i=0;i<s->count;i++){s->values[i]=accept_value(&s->keys[i],read_key(s->smc,s->keys[i].key,s->keys[i].info));fresh[i]=1;}s->cursor=0;s->primed=1;}
+        else{
+            // Hottest four cached keys per temperature group, always re-read.
+            for(int g=0;g<3;g++){
+                size_t top[4];int n=0;
+                for(size_t i=0;i<s->count;i++){
+                    if(s->keys[i].group!=g || !isfinite(s->values[i]))continue;
+                    if(n<4){top[n++]=i;}
+                    else{int low=0;for(int j=1;j<4;j++)if(s->values[top[j]]<s->values[top[low]])low=j;if(s->values[i]>s->values[top[low]])top[low]=i;}
+                }
+                for(int j=0;j<n;j++)fresh[top[j]]=1;
+            }
+            for(size_t i=0;i<s->count;i++)if(s->keys[i].group>=3)fresh[i]=1;
+            size_t slice=(s->count+(size_t)sweep-1)/(size_t)sweep;
+            for(size_t j=0;j<slice;j++){fresh[s->cursor]=1;s->cursor=(s->cursor+1)%s->count;}
+            for(size_t i=0;i<s->count;i++)if(fresh[i])s->values[i]=accept_value(&s->keys[i],read_key(s->smc,s->keys[i].key,s->keys[i].info));
+        }
+        for(size_t i=0;i<s->count;i++){
+            sensor k=s->keys[i];double v=s->values[i];if(!isfinite(v))continue;
+            if(!isfinite(values[k.group]) || v>values[k.group])values[k.group]=v;
+            if(k.group==0)h->cpu_sensors++;if(k.group==1)h->gpu_sensors++;
+        }
     }
     h->cpu_temp=values[0];h->gpu_temp=values[1];h->memory_temp=values[2];h->ssd_temp=values[3];h->fan0=values[4];h->fan1=values[5];
     h->smc_cpu_ms=(thermo_thread_cpu_ns()-phase)/1e6;phase=thermo_thread_cpu_ns();

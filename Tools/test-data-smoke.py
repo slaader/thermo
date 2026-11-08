@@ -12,7 +12,7 @@ maps = sorted(scratch.rglob('CThermo.modulemap')) + sorted(scratch.rglob('CTherm
 if not maps:
     raise SystemExit('CThermo module map not found in .build-data')
 sources = [root / 'Sources/ThermoApp' / (name + '.swift') for name in [
-    'Models', 'Rolling', 'Wire', 'Topology', 'History', 'Telemetry', 'MonitoringData', 'SharedMapping'
+    'Models', 'Rolling', 'Wire', 'Topology', 'History', 'Telemetry', 'MonitoringData', 'SharedMapping', 'ProcessFocus'
 ]]
 target = scratch / 'telemetry-smoke'
 subprocess.run(['xcrun', 'swiftc', '-O', '-swift-version', '5', '-I', str(products),

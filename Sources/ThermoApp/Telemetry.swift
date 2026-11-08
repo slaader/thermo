@@ -17,6 +17,10 @@ struct Snapshot {
     var topProcesses30:ProcessWindow?
     var power:PowerSnapshot?
     var hostName=""
+    /// Collector rate of the shown host (4, 2 or 1 Hz).
+    var sampleHz=SampleRate.defaultHz
+    /// The selected process seen through the CPU/GPU/Memory/Cores cards (nil = whole Mac).
+    var focus:ProcessFocus?
     var remoteAge:Double?
     var sourceStatus=""
     var traceAge:Double?
@@ -85,6 +89,13 @@ final class Telemetry {
     private var gpuSourceAvailable=false
     private var gpuSampleCPUms=0.0
     private var windowSeconds = 10
+    private var sampleHz = SampleRate.defaultHz
+    private var lastSampleTick: UInt64 = 0
+    private var lastProcessScan: UInt64 = 0
+    private var focusTrend = ProcessFocusTrend()
+    private var hardwareGeneration=0,sensorFullSweep=false
+    private var previousInterval=SampleRate.intervalNS(SampleRate.defaultHz)
+    private var lastPressureRelief: UInt64 = 0
     private var selectedProcess: OwnerKey?
     private let deliveryLock = NSLock()
     private var latestDelivery: Snapshot?
@@ -93,7 +104,8 @@ final class Telemetry {
     private var count: UInt32 = 0
     private var previousTime: UInt64 = 0
     private var previousProcesses: [Int32: thermo_process] = [:]
-    private var processes = [thermo_process](repeating: thermo_process(), count: 16384)
+    // Fallback process scan buffer, allocated only while the breakdown is unavailable (1.7 MB).
+    private var processes:[thermo_process] = []
     private var snapshot = Snapshot()
     private var bins: [UInt64: HistoryBin] = [:]
     private var historySummaries:[UInt64:HistoryBin]=[:]
@@ -164,10 +176,12 @@ final class Telemetry {
             let source = DispatchSource.makeTimerSource(queue: queue)
             let clock = DispatchTime.now().uptimeNanoseconds
             source.schedule(deadline:DispatchTime(uptimeNanoseconds:(clock/250_000_000+1)*250_000_000),repeating:.milliseconds(250),leeway:.milliseconds(3))
-            source.setEventHandler { [weak self] in self?.sample() }
+            source.setEventHandler { [weak self] in self?.tick() }
             timer = source; source.resume()
         }
     }
+    /// 4, 2 or 1 samples per second (since 0.9). The trace breakdown keeps its 250 ms frames.
+    func setRate(hz:Int){queue.async{[self] in let hz=SampleRate.valid(hz);guard hz != sampleHz else{return};sampleHz=hz;lastSampleTick=0;sensorFullSweep=true;cadence.resetBaseline()}}
     func setShareDemand(_ fast:Bool){queue.async{[self] in shareFast=fast;lastSharedContinuous=0}}
     func setSharing(_ enabled:Bool){queue.async{[self] in shareEnabled=enabled}}
     func setShareSelections(_ selection:ShareSelection){queue.async{[self] in shareSelections=selection.owners}}
@@ -201,8 +215,9 @@ final class Telemetry {
             if enabled { startTrace() } else { stopTrace(); snapshot.traceStatus = "Rozpad je vypnutý" }
         }
     }
-    func sleep() { queue.async { [self] in sleeping = true; stopTrace() } }
+    func sleep() { queue.async { [self] in sleeping = true;hardwareGeneration+=1;stopTrace() } }
     func wake() { queue.async { [self] in
+        hardwareGeneration+=1;sensorFullSweep=true;sensorMidpoint=0;snapshot.hardware=Snapshot().hardware;memoryCache=[:];lastSampleTick=0;lastProcessScan=0
         sleeping = false; previousTime = thermo_now_ns();gpuProcessWindow=GPUProcessWindow();lastGPURequest=0;lastGPUObservation=0;gpuSourceAvailable=false;historyEngine.resetTrends()
         _ = thermo_read_cpus(&previous, previous.count, &count)
         previousProcesses.removeAll(); cadence.resetBaseline(); bins.removeAll();top30=nil;lastTop30=0;powerAccumulator=PowerAccumulator();historySummaries.removeAll();dirtyHistory.removeAll();lastPrunedHistory=nil; rolling.reset(); counterWindow=CounterWindow();temperatureWindow=ScalarRolling();continuousPrevious=ContinuousTime.now;session=UUID().uuidString;gpuWindow = ScalarRolling(); snapshot.history = []; lastTraceEnd = 0; previousSensorTime = 0; previousHot = nil; previousGPU = nil; startTrace()
@@ -353,6 +368,10 @@ final class Telemetry {
             snapshot.traceStatus = "Rozpad: události plánovače · experimentální"
             addTrace(frame)
             guard acceptingTrace else { return }
+            if let key=selectedProcess,key.kind=="application"{
+                let unixEnd=Date().timeIntervalSince1970+(Double(frame.end_ns)-Double(thermo_now_ns()))/1e9
+                focusTrend.addCPU(frame,selected:key,unixEnd:unixEnd)
+            }
         }
     }
     private func bin(_ id: UInt64) -> HistoryBin {
@@ -378,6 +397,12 @@ final class Telemetry {
             b.attribution=closed.rows;b.traceDuration=10;b.traceCovered=closed.covered;b.compacted=true;bins[id]=b
         }
     }
+    private func tick() {
+        guard !sleeping else{return}
+        let now=thermo_now_ns()
+        guard SampleRate.takes(tickAt:Date().timeIntervalSince1970,hz:sampleHz,sinceLast:lastSampleTick>0 && now>lastSampleTick ? now-lastSampleTick:nil) else{return}
+        lastSampleTick=now;sample()
+    }
     private func sample() {
         guard !sleeping else { return }
         let sampleCPUstart = thermo_thread_cpu_ns();defer { sampleCPUms = Double(thermo_thread_cpu_ns()-sampleCPUstart)/1e6 }
@@ -385,14 +410,16 @@ final class Telemetry {
         var current = previous; var n: UInt32 = 0
         let readOK = thermo_read_cpus(&current, current.count, &n) == 0
         if readOK && n != count { bins.removeAll();historySummaries.removeAll();dirtyHistory.removeAll();lastPrunedHistory=nil; rolling.reset();snapshot.topology = HardwareTopology.detect(count:Int(n));snapshot.history = []; previousProcesses.removeAll() }
-        let valid = readOK && n == count && dt > 0 && dt < 1_000_000_000
+        let interval=SampleRate.intervalNS(sampleHz),expectedInterval=max(interval,previousInterval)
+        let valid = readOK && n == count && dt > 0 && dt < max(1_000_000_000,expectedInterval*2+250_000_000)
+        previousInterval=interval
         snapshot.cores = valid ? (0..<Int(n)).map { thermo_cpu_fraction(previous[$0],current[$0])*100 } : Array(repeating: -1,count:Int(n))
         if n > 0 { count = n }; previous = current
         requestHardware()
         snapshot.hardwareAge = sensorMidpoint>0 ? Double(now-sensorMidpoint)/1e9 : .infinity
         snapshot.traceDesired = wantsTrace
         snapshot.time = now; snapshot.sequence += 1; snapshot.thermal = ProcessInfo.processInfo.thermalState.rawValue
-        cadence.record(dt);snapshot.missed = cadence.missed
+        cadence.record(dt,interval:expectedInterval);snapshot.missed = cadence.missed;snapshot.sampleHz = sampleHz
         if valid {
             pieces(start: previousTime,end: now) { id,ns in
                 var b = bin(id); let weight = Double(ns)/1e9; b.duration += weight
@@ -430,32 +457,43 @@ final class Telemetry {
             return historySummaries[id]
         }
         dirtyHistory.removeAll(keepingCapacity:true)
-        if !snapshot.traceAvailable && dashboardVisible && snapshot.sequence % 4 == 0 {
+        if snapshot.traceAvailable && !processes.isEmpty && now-lastProcessScan>60_000_000_000 {processes=[]}
+        if !snapshot.traceAvailable && (dashboardVisible || selectedProcess != nil || !shareSelections.isEmpty) && now-lastProcessScan>=900_000_000 {
             // Fallback is process-only; never infer a process-to-core mapping.
+            lastProcessScan=now
+            if processes.isEmpty {processes=[thermo_process](repeating:thermo_process(),count:16384)}
             let n = thermo_read_processes(&processes,processes.count)
             if n > 0 {
                 var next: [Int32:thermo_process] = [:]; var rows: [ProcessRow] = []
+                let wanted=Set(shareSelections.map(OwnerKey.init))
                 for i in 0..<Int(n) {
                     var p = processes[i];if next[p.pid] != nil{continue};next[p.pid] = p
                     if let old = previousProcesses[p.pid], old.start_sec == p.start_sec, old.start_usec == p.start_usec, p.cpu_ns >= old.cpu_ns, p.observed_ns > old.observed_ns, p.observed_ns-old.observed_ns < 1_500_000_000 {
                         let load = Double(p.cpu_ns-old.cpu_ns)/Double(p.observed_ns-old.observed_ns)
-                        if load > 0.001 { let name = withUnsafePointer(to:&p.name) { $0.withMemoryRebound(to:CChar.self,capacity:64) { String(cString:$0) } }; rows.append(ProcessRow(id:OwnerKey(pid:Int(p.pid),task:p.start_sec*1_000_000+p.start_usec,kind:"application"),pid:Int(p.pid),name:name,cores:load)) }
+                        let key=OwnerKey(pid:Int(p.pid),task:p.start_sec*1_000_000+p.start_usec,kind:"application")
+                        if load > 0.001 || key==selectedProcess || wanted.contains(key) { let name = withUnsafePointer(to:&p.name) { $0.withMemoryRebound(to:CChar.self,capacity:64) { String(cString:$0) } }; rows.append(ProcessRow(id:key,pid:Int(p.pid),name:name,cores:load)) }
                     }
                 }
                 previousProcesses = next; snapshot.processes = rows.sorted { $0.cores > $1.cores }
             }
         }
-        if snapshot.sequence % 8 == 0 { snapshot.cadenceP95 = cadence.p95 }
+        if snapshot.sequence % (2*sampleHz) == 0 { snapshot.cadenceP95 = cadence.p95 }
         snapshot.selectedProcess = selectedProcess;snapshot.selectedCore = selectedCore
-        snapshot.rolling = rolling.render(selectedProcess:selectedProcess,selectedCore:selectedCore,includeProcesses:dashboardVisible)
+        // Nothing on screen needs the per-core/process render while all panels are hidden and no process
+        // is selected (the menu bar uses the counters; sharing and widgets use the ledger).
+        if dashboardVisible || selectedProcess != nil || selectedCore != nil {
+            snapshot.rolling = rolling.render(selectedProcess:selectedProcess,selectedCore:selectedCore,includeProcesses:dashboardVisible || selectedProcess != nil)
+        } else if !snapshot.rolling.processes.isEmpty || !snapshot.rolling.cores.isEmpty {snapshot.rolling = RollingSnapshot()}
+        let willPublish=shareFast || snapshot.sequence % sampleHz == 0
         snapshot.gpuRolling = gpuWindow.average(end:sensorMidpoint,seconds:windowSeconds) ?? .nan
         let gpuFresh=gpuSourceAvailable && lastGPUObservation>0 && now>=lastGPUObservation && now-lastGPUObservation<=2_500_000_000
         let gpuRows=gpuFresh ? gpuProcessWindow.query(at:Double(now)/1e9,seconds:windowSeconds):[]
         snapshot.gpuConsumers=gpuRows.prefix(256).map(GPUConsumer.init)
         snapshot.gpuAttributedPercent=gpuFresh ? gpuRows.reduce(0){$0+$1.percent}:nil
         snapshot.gpuWindowSeconds=windowSeconds
-        snapshot.gpuWindows=gpuFresh ? [1,5,10,30].map{seconds in
-            let rows=gpuProcessWindow.query(at:Double(now)/1e9,seconds:seconds)
+        // Per-window consumer lists are only read by the dashboard and the shared snapshot.
+        snapshot.gpuWindows=gpuFresh && (dashboardVisible || willPublish || selectedProcess != nil) ? [1,5,10,30].map{seconds in
+            let rows=seconds==windowSeconds ? gpuRows:gpuProcessWindow.query(at:Double(now)/1e9,seconds:seconds)
             return GPUWindowReading(seconds:seconds,consumers:Array(rows.prefix(256)),attributedPercent:rows.reduce(0){$0+$1.percent})
         }:[]
         let gpuByOwner=Dictionary(uniqueKeysWithValues:gpuRows.map{(OwnerKey($0.owner),$0.percent)})
@@ -468,7 +506,7 @@ final class Telemetry {
             let h=snapshot.hardware,fresh=snapshot.hardwareAge<=2,cpu=snapshot.cpu
             let memory=fresh && h.memory_total>0 && h.memory_used<=h.memory_total
             let power=snapshot.power.flatMap{p in (p.ageSeconds ?? .infinity)<=3 ? p.values?.total:nil}
-            historyEngine.ingest(Sample(unix:Date().timeIntervalSince1970,cpu:valid && cpu>=0 ? SharedSnapshot.finite(cpu):nil,gpu:fresh ? SharedSnapshot.finite(h.gpu_percent):nil,
+            historyEngine.ingest(Sample(unix:Date().timeIntervalSince1970,weight:valid ? Double(dt)/1e9:Double(interval)/1e9,cpu:valid && cpu>=0 ? SharedSnapshot.finite(cpu):nil,gpu:fresh ? SharedSnapshot.finite(h.gpu_percent):nil,
                 cpuTemp:fresh && h.cpu_temp>0 ? SharedSnapshot.finite(h.cpu_temp,min:-30,max:150):nil,gpuTemp:fresh && h.gpu_temp>0 ? SharedSnapshot.finite(h.gpu_temp,min:-30,max:150):nil,
                 memUsed:memory ? h.memory_used:nil,memTotal:memory ? h.memory_total:nil,power:power,
                 gpuMem:fresh && h.gpu_memory_used_valid != 0 && (h.memory_total==0 || h.gpu_memory_used<=h.memory_total) ? h.gpu_memory_used:nil,
@@ -477,7 +515,12 @@ final class Telemetry {
         }
         snapshot.trends=historyEngine.trends;snapshot.disks=historyEngine.diskReply().disks
         updateTop30()
-        if shareFast || snapshot.sequence % 4 == 0 {publishShared()}
+        updateFocus(weight:valid ? Double(dt)/1e9:Double(interval)/1e9)
+        if willPublish {publishShared()}
+        if now-lastPressureRelief>=30_000_000_000 {
+            // Give freed malloc pages back to the system; the collector churns short-lived buffers.
+            lastPressureRelief=now;malloc_zone_pressure_relief(nil,0)
+        }
         deliver(snapshot)
     }
     private func requestHardware() {
@@ -485,12 +528,14 @@ final class Telemetry {
         guard !sensorPending else{hardwareMissed += 1;return};sensorPending = true
         let request=thermo_now_ns(),readGPU=lastGPURequest==0 || request-lastGPURequest>=900_000_000
         if readGPU{lastGPURequest=request}
+        // Every SMC key is refreshed within 2 s whatever the rate (see thermo_sensors_read_sweep).
+        let sweep=Int32(sensorFullSweep ? 1:2*sampleHz),token=hardwareGeneration;sensorFullSweep=false
         hardwareQueue.async { [weak self] in
             guard let self else{return}
-            let begin=thermo_now_ns();var h=thermo_hardware();thermo_sensors_read(self.sensors,&h);let end=thermo_now_ns()
+            let begin=thermo_now_ns();var h=thermo_hardware();thermo_sensors_read_sweep(self.sensors,&h,sweep);let end=thermo_now_ns()
             let gpu=readGPU ? GPUProcessSampler.read():nil,gpuTime=thermo_now_ns()
             self.queue.async { [weak self] in
-                guard let self else{return};self.sensorPending=false;guard !self.sleeping else{return};self.acceptHardware(h,begin:begin,end:end)
+                guard let self else{return};self.sensorPending=false;guard !self.sleeping,self.hardwareGeneration==token else{return};self.acceptHardware(h,begin:begin,end:end)
                 if readGPU {
                     self.gpuSourceAvailable=gpu != nil;self.lastGPUObservation=gpuTime
                     self.gpuProcessWindow.add(gpu?.counters ?? [],at:Double(gpuTime)/1e9)
@@ -504,7 +549,7 @@ final class Telemetry {
         snapshot.hardware = hardware;sensorMidpoint = begin+(end-begin)/2;snapshot.sensorMS = Double(end-begin)/1e6
         // Temperature/GPU are sample-and-hold between actual sensor midpoints.
         // Maxima belong to the bin containing the observation, never an earlier bin.
-        if previousSensorTime>0 && sensorMidpoint>previousSensorTime && sensorMidpoint-previousSensorTime<1_000_000_000 {
+        if previousSensorTime>0 && sensorMidpoint>previousSensorTime && sensorMidpoint-previousSensorTime<2_500_000_000 {
             if let hot=previousHot {temperatureWindow.add(start:previousSensorTime,end:sensorMidpoint,value:hot)}
             if let gpu=previousGPU {gpuWindow.add(start:previousSensorTime,end:sensorMidpoint,value:gpu)}
             pieces(start:previousSensorTime,end:sensorMidpoint) { id,ns in
@@ -533,8 +578,36 @@ final class Telemetry {
         let processDiagnostics:[[String:Any]]
         if snapshot.traceAvailable {processDiagnostics=snapshot.rolling.processes.sorted{$0.rollingCores>$1.rollingCores}.prefix(10).map{["name":$0.name,"pid":$0.key.pid,"core_equivalents":$0.rollingCores]}}
         else {processDiagnostics=snapshot.processes.prefix(10).map{["name":$0.name,"pid":$0.pid,"core_equivalents":$0.cores]}}
-        let object: [String: Any] = ["trace_source_ends":traceSourceEnds,"trace_timing":traceTiming,"trace_timing_worst":traceTimingWorst,"trace_publication_max_ms":tracePublicationMax,"trace_receive_max_ms":traceReceiveMax,"trace_queue_max_ms":traceQueueMax,"trace_resolve_max_ms":traceResolveMax,"trace_cache_resets":traceCacheResets,"last_trace_failure":lastTraceFailure,"power":powerSampler.diagnostics(),"shared_validation_errors":sharedErrors,"pid": ProcessInfo.processInfo.processIdentifier, "sequence":snapshot.sequence,"cores":snapshot.cores.count,"cpu_percent":snapshot.cpu,"hottest_core_percent":snapshot.cores.max() ?? -1,"cpu_temp": snapshot.hardware.cpu_temp.isFinite ? snapshot.hardware.cpu_temp : NSNull(),"gpu_temp":snapshot.hardware.gpu_temp.isFinite ? snapshot.hardware.gpu_temp : NSNull(),"gpu_percent":snapshot.hardware.gpu_percent.isFinite ? snapshot.hardware.gpu_percent : NSNull(),"sensor_ms":snapshot.sensorMS,"hardware_missed":hardwareMissed,"hardware_age_seconds":snapshot.hardwareAge.isFinite ? snapshot.hardwareAge : NSNull(),"rolling_seconds":windowSeconds,"rolling_coverage":snapshot.rolling.coverage,"rolling_retained_frames":rolling.retainedFrames,"rolling_retained_owners":rolling.retainedOwners,"topology":snapshot.topology.groups.map { ["name":$0.name,"ids":$0.cores.map(\.id)] as [String:Any] },"sensor_midpoint_ns":sensorMidpoint,"trace_generation":generation,"session_frames":restartPolicy.sessionFrames,"restart_delay_seconds":restartPolicy.delay,"smc_thread_cpu_ms":snapshot.hardware.smc_cpu_ms,"gpu_process_cpu_ms":gpuSampleCPUms,"gpu_process_wall_ms":snapshot.gpuSampleMS,"gpu_attributed_percent":snapshot.gpuAttributedPercent as Any? ?? NSNull(),"gpu_thread_cpu_ms":snapshot.hardware.gpu_cpu_ms,"system_thread_cpu_ms":snapshot.hardware.system_cpu_ms,"sample_thread_cpu_ms":sampleCPUms,"decode_cpu_ms_total":Double(decodeCPU)/1e6,"ingest_cpu_ms_total":Double(ingestCPU)/1e6,"trace_bytes_total":traceBytes,"draw_cpu_ms":drawCPUms,"cadence_p95_ms":snapshot.cadenceP95,"cadence_max_ms":cadence.maximumMS,"missed":snapshot.missed,"trace_frames":snapshot.traceFrames,"trace_errors":snapshot.traceErrors,"trace_available":snapshot.traceAvailable,"trace_status":snapshot.traceStatus,"history_bins":snapshot.history.count,"attribution_sum_max_error_ns":rolling.accountingErrorNS,"rolling_attribution_coverage":snapshot.rolling.attributionCoverage,"processes":processDiagnostics,"timestamp":Date().timeIntervalSince1970,"ui":uiState]
+        let object: [String: Any] = ["trace_source_ends":traceSourceEnds,"trace_timing":traceTiming,"trace_timing_worst":traceTimingWorst,"trace_publication_max_ms":tracePublicationMax,"trace_receive_max_ms":traceReceiveMax,"trace_queue_max_ms":traceQueueMax,"trace_resolve_max_ms":traceResolveMax,"trace_cache_resets":traceCacheResets,"last_trace_failure":lastTraceFailure,"power":powerSampler.diagnostics(),"shared_validation_errors":sharedErrors,"pid": ProcessInfo.processInfo.processIdentifier, "sequence":snapshot.sequence,"cores":snapshot.cores.count,"cpu_percent":snapshot.cpu,"hottest_core_percent":snapshot.cores.max() ?? -1,"cpu_temp": snapshot.hardware.cpu_temp.isFinite ? snapshot.hardware.cpu_temp : NSNull(),"gpu_temp":snapshot.hardware.gpu_temp.isFinite ? snapshot.hardware.gpu_temp : NSNull(),"gpu_percent":snapshot.hardware.gpu_percent.isFinite ? snapshot.hardware.gpu_percent : NSNull(),"sensor_ms":snapshot.sensorMS,"hardware_missed":hardwareMissed,"hardware_age_seconds":snapshot.hardwareAge.isFinite ? snapshot.hardwareAge : NSNull(),"rolling_seconds":windowSeconds,"sample_hz":sampleHz,"rolling_coverage":snapshot.rolling.coverage,"rolling_retained_frames":rolling.retainedFrames,"rolling_retained_owners":rolling.retainedOwners,"topology":snapshot.topology.groups.map { ["name":$0.name,"ids":$0.cores.map(\.id)] as [String:Any] },"sensor_midpoint_ns":sensorMidpoint,"trace_generation":generation,"session_frames":restartPolicy.sessionFrames,"restart_delay_seconds":restartPolicy.delay,"smc_thread_cpu_ms":snapshot.hardware.smc_cpu_ms,"gpu_process_cpu_ms":gpuSampleCPUms,"gpu_process_wall_ms":snapshot.gpuSampleMS,"gpu_attributed_percent":snapshot.gpuAttributedPercent as Any? ?? NSNull(),"gpu_thread_cpu_ms":snapshot.hardware.gpu_cpu_ms,"system_thread_cpu_ms":snapshot.hardware.system_cpu_ms,"sample_thread_cpu_ms":sampleCPUms,"decode_cpu_ms_total":Double(decodeCPU)/1e6,"ingest_cpu_ms_total":Double(ingestCPU)/1e6,"trace_bytes_total":traceBytes,"draw_cpu_ms":drawCPUms,"cadence_p95_ms":snapshot.cadenceP95,"cadence_max_ms":cadence.maximumMS,"missed":snapshot.missed,"trace_frames":snapshot.traceFrames,"trace_errors":snapshot.traceErrors,"trace_available":snapshot.traceAvailable,"trace_status":snapshot.traceStatus,"history_bins":snapshot.history.count,"attribution_sum_max_error_ns":rolling.accountingErrorNS,"rolling_attribution_coverage":snapshot.rolling.attributionCoverage,"processes":processDiagnostics,"timestamp":Date().timeIntervalSince1970,"ui":uiState]
         if let data = try? JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]) { try? data.write(to:diagnosticURL,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:diagnosticURL.path) }
+    }
+    /// Footprint of one process, cached for 1 s per process. nil = gone or not readable (another user).
+    private var memoryCache:[OwnerKey:(at:UInt64,bytes:UInt64?,status:Int32)]=[:]
+    private func processMemory(_ key:OwnerKey)->(bytes:UInt64?,status:Int32){
+        let now=thermo_now_ns()
+        if let cached=memoryCache[key],now-cached.at<1_000_000_000{return (cached.bytes,cached.status)}
+        var bytes:UInt64=0
+        let status:Int32=key.task==0 || key.task>>63 != 0 ? -3:key.pid>0 ? thermo_process_memory(Int32(truncatingIfNeeded:key.pid),key.task,&bytes):-2
+        let value:UInt64?=status==0 ? bytes:nil
+        if memoryCache.count>32{memoryCache=memoryCache.filter{now-$0.value.at<5_000_000_000}}
+        memoryCache[key]=(now,value,status);return (value,status)
+    }
+    /// Selected process: values for the focus cards and a 10-minute trend (10 s points).
+    private func updateFocus(weight:Double){
+        guard let key=selectedProcess,key.kind=="application" else{focusTrend.reset(nil);snapshot.focus=nil;return}
+        let row=snapshot.traceAvailable ? snapshot.rolling.processes.first{$0.key==key}:nil
+        let fallback=row==nil ? snapshot.processes.first{$0.id==key}:nil
+        let (memory,status)=processMemory(key)
+        let zero=snapshot.traceAvailable && status != -2 ? 0.0:nil
+        let live=row.map{$0.liveCores} ?? fallback?.cores ?? zero
+        let rollingCores=snapshot.traceAvailable ? row.flatMap{$0.hasRolling ? $0.rollingCores:nil} ?? zero:nil
+        let gpu=snapshot.gpuAttributedPercent != nil ? (snapshot.gpuConsumers.first{$0.key==key}?.percent ?? 0):nil
+        let gpuNow=snapshot.gpuWindows.first{$0.seconds==1}.map{w in w.consumers.first{OwnerKey($0.owner)==key}?.percent ?? 0}
+        let owner=key.identity
+        if focusTrend.owner != owner{focusTrend.reset(owner);if let row{focusTrend.seed(owner:owner,end:Date().timeIntervalSince1970,perSecond:row.spark)}}
+        focusTrend.add(owner:owner,unix:Date().timeIntervalSince1970,cores:snapshot.traceAvailable ? nil:live,gpu:gpuNow,memory:memory,weight:weight)
+        let name=row?.name ?? fallback?.name ?? snapshot.gpuConsumers.first{$0.key==key}?.name ?? "PID \(key.pid)"
+        snapshot.focus=ProcessFocus(key:key,name:name,color:row?.color ?? processColor(key,name:name),liveCores:live,rollingCores:rollingCores,gpuPercent:gpu,gpuNow:gpuNow,memory:memory,memoryState:memory != nil ? .ok : status == -1 ? .denied : status == -3 ? .unverified : .gone,trend:focusTrend.points)
     }
     private func configureHost(){
         let c=PrivateFiles.load();host.id=c.hostID;host.name=PrivateFiles.computerName;host.os=ProcessInfo.processInfo.operatingSystemVersionString
@@ -562,9 +635,10 @@ final class Telemetry {
     private func publishShared(){
         let now=continuousPrevious,counters=counterWindow.query(end:UInt64(now*1e9),seconds:5),ledger=rolling.ledger(seconds:5)
         var result=SharedSnapshot();result.host=host;result.host.traceCapability=snapshot.traceAvailable ? "schedulerEvents":"noSource";result.session=session;result.sequence=UInt64(snapshot.sequence);result.sampleContinuous=now;result.sampleUnix=Date().timeIntervalSince1970;result.spanNS=snapshot.traceAvailable ? ledger.span:counters.spanNS;result.traceCoveredNS=snapshot.traceAvailable ? ledger.covered:0;result.traceAvailable=snapshot.traceAvailable;result.attributionIncluded=snapshot.traceAvailable;result.traceEndContinuous=rolling.latestEnd>0 ? now-Double(snapshot.time>=rolling.latestEnd ? snapshot.time-rolling.latestEnd:0)/1e9:nil;result.selections=shareSelections
-        result.power=snapshot.power
+        result.power=snapshot.power;result.sampleHz=sampleHz
         let hardware=snapshot.hardware
-        if snapshot.hardwareAge<=1,hardware.memory_used>0,hardware.memory_total>0,hardware.memory_used<=hardware.memory_total {
+        let sensorFresh=snapshot.hardwareAge<=max(1,1.5/Double(sampleHz))
+        if sensorFresh,hardware.memory_used>0,hardware.memory_total>0,hardware.memory_used<=hardware.memory_total {
             result.memory=MemoryReading(usedBytes:hardware.memory_used,totalBytes:hardware.memory_total)
         }
         result.memoryBreakdown=snapshot.memoryBreakdown
@@ -584,8 +658,25 @@ final class Telemetry {
         let top=totals.sorted{$0.value.1>$1.value.1}.prefix(64)
         let live=rolling.liveTotals()
         for (key,info) in top{result.processes.append(ProcessReading(owner:owner(key,info.0),live:min(Double(count),max(0,live[key] ?? 0)),rolling:result.spanNS>0 ? min(Double(count),Double(info.1)/Double(result.spanNS)):0))}
-        for key in shareSelections.map(OwnerKey.init) where !top.contains(where:{$0.key==key}){if let info=totals[key]{result.processes.append(ProcessReading(owner:owner(key,info.0),live:min(Double(count),max(0,live[key] ?? 0)),rolling:result.spanNS>0 ? min(Double(count),Double(info.1)/Double(result.spanNS)):0))}}
+        for key in shareSelections.map(OwnerKey.init) where !top.contains(where:{$0.key==key}){
+            let info=totals[key],memory=processMemory(key)
+            guard info != nil || (key.task>0 && key.task>>63==0 && memory.status != -2) else{continue}
+            let fallback=snapshot.traceAvailable ? nil:snapshot.processes.first{$0.id==key}
+            let name=info?.0 ?? fallback?.name ?? gpuRows.first{OwnerKey($0.owner)==key}?.name ?? "PID \(key.pid)"
+            result.processes.append(ProcessReading(owner:owner(key,name),live:min(Double(count),max(0,snapshot.traceAvailable ? live[key] ?? 0:fallback?.cores ?? 0)),rolling:result.spanNS>0 ? min(Double(count),Double(info?.1 ?? 0)/Double(result.spanNS)):0))
+        }
         for i in result.processes.indices{result.processes[i].gpuPercent=gpuByOwner[OwnerKey(result.owners[result.processes[i].owner].identity)]}
+        // Memory only for processes a client selected (one proc_pid_rusage each, at most once a second).
+        if !shareSelections.isEmpty{
+            let selected=Set(shareSelections.map(OwnerKey.init))
+            for i in result.processes.indices{
+                let key=OwnerKey(result.owners[result.processes[i].owner].identity)
+                if selected.contains(key){result.processes[i].memoryBytes=processMemory(key).bytes}
+            }
+            // An exited identity may still have CPU time in the rolling ledger. Its missing row tells
+            // the focus UI it is gone; core attribution retains that historical time independently.
+            result.processes.removeAll{selected.contains(OwnerKey(result.owners[$0.owner].identity)) && processMemory(OwnerKey(result.owners[$0.owner].identity)).status == -2}
+        }
         let wanted=Set(shareSelections.map(OwnerKey.init))
         for i in 0..<Int(count){
             var shares:[OwnerSlice]=[]
@@ -598,7 +689,7 @@ final class Telemetry {
             result.cores.append(CoreReading(id:i,live:snapshot.cores.indices.contains(i) ? SharedSnapshot.finite(snapshot.cores[i]):nil,rolling:counters.loads.indices.contains(i) ? counters.loads[i]:nil,sampleCoverage:coverage,shares:shares))
         }
         result.gpu=SharedSnapshot.finite(snapshot.hardware.gpu_percent);result.gpuRolling=gpuWindow.average(end:sensorMidpoint,seconds:5)
-        result.cpuTemperature=snapshot.hardware.cpu_temp>0 ? SharedSnapshot.finite(snapshot.hardware.cpu_temp,min:-30,max:150):nil;result.gpuTemperature=snapshot.hardware.gpu_temp>0 ? SharedSnapshot.finite(snapshot.hardware.gpu_temp,min:-30,max:150):nil;result.temperatureRolling=temperatureWindow.average(end:sensorMidpoint,seconds:5);result.sensorAge=snapshot.hardwareAge.isFinite ? min(86400,snapshot.hardwareAge):nil;result.sensorCoverage=snapshot.hardwareAge<1 ? 1:0;result.thermal=snapshot.thermal
+        result.cpuTemperature=snapshot.hardware.cpu_temp>0 ? SharedSnapshot.finite(snapshot.hardware.cpu_temp,min:-30,max:150):nil;result.gpuTemperature=snapshot.hardware.gpu_temp>0 ? SharedSnapshot.finite(snapshot.hardware.gpu_temp,min:-30,max:150):nil;result.temperatureRolling=temperatureWindow.average(end:sensorMidpoint,seconds:5);result.sensorAge=snapshot.hardwareAge.isFinite ? min(86400,snapshot.hardwareAge):nil;result.sensorCoverage=sensorFresh ? 1:0;result.thermal=snapshot.thermal
         result.history=snapshot.history.map{HistoryReading(id:$0.id,cpu:$0.load(nil),gpu:$0.gpuAverage,temperature:$0.temp)}
         if (try? result.validate(expectedHost:host.id)) != nil{onWidgetSnapshot?(result);if shareEnabled && (shareFast || snapshot.sequence<=24 || now-lastSharedContinuous>=30){lastSharedContinuous=now;onShared?(result)}}else{sharedErrors+=1;if sharedErrors==1 || sharedErrors%240==0{if let data=try? JSONEncoder().encode(result),data.count<=65536{let file=diagnosticURL.deletingLastPathComponent().appendingPathComponent("last-invalid-shared.json");try? data.write(to:file,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)};os_log("Thermo: source snapshot validation failed; see shared_validation_errors in diagnostics",type:.error)}}
     }

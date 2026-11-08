@@ -1,11 +1,14 @@
 import Foundation
 
 // Pull API data: 1-second readings (5-minute ring with a cursor), 1-minute rows on disk,
-// and disk space. Averages and maxima are computed from every 250 ms sample.
+// and disk space. Averages and maxima are computed from every collector sample (4, 2 or 1 per second,
+// see SampleRate); each sample is weighted by the time it covers, so averages do not depend on the rate.
 
-// One 250 ms input sample. Missing values stay nil.
+// One collector sample. Missing values stay nil.
 public struct Sample:Sendable {
  public var unix:Double
+ /// Seconds this sample stands for (the collector interval: 0.25, 0.5 or 1). nil = 0.25 (older callers).
+ public var weight:Double?
  public var cpu:Double?,gpu:Double?,cpuTemp:Double?,gpuTemp:Double?
  public var memUsed:UInt64?,memTotal:UInt64?
  public var power:Double?
@@ -15,7 +18,7 @@ public struct Sample:Sendable {
  // preserved too (zero was already valid on the wire). Existing field names, units and meanings stay unchanged.
  public var memPressure:Int?      // MemoryPressure level 0 normal, 1 warning, 2 critical
  public var swapUsed:UInt64?      // bytes
- public init(unix:Double,cpu:Double?=nil,gpu:Double?=nil,cpuTemp:Double?=nil,gpuTemp:Double?=nil,memUsed:UInt64?=nil,memTotal:UInt64?=nil,power:Double?=nil,gpuMem:UInt64?=nil,memPressure:Int?=nil,swapUsed:UInt64?=nil,gpuMemAlloc:UInt64?=nil){self.unix=unix;self.cpu=cpu;self.gpu=gpu;self.cpuTemp=cpuTemp;self.gpuTemp=gpuTemp;self.memUsed=memUsed;self.memTotal=memTotal;self.power=power;self.gpuMem=gpuMem;self.memPressure=memPressure;self.swapUsed=swapUsed;self.gpuMemAlloc=gpuMemAlloc}
+ public init(unix:Double,weight:Double?=nil,cpu:Double?=nil,gpu:Double?=nil,cpuTemp:Double?=nil,gpuTemp:Double?=nil,memUsed:UInt64?=nil,memTotal:UInt64?=nil,power:Double?=nil,gpuMem:UInt64?=nil,memPressure:Int?=nil,swapUsed:UInt64?=nil,gpuMemAlloc:UInt64?=nil){self.unix=unix;self.weight=weight;self.cpu=cpu;self.gpu=gpu;self.cpuTemp=cpuTemp;self.gpuTemp=gpuTemp;self.memUsed=memUsed;self.memTotal=memTotal;self.power=power;self.gpuMem=gpuMem;self.memPressure=memPressure;self.swapUsed=swapUsed;self.gpuMemAlloc=gpuMemAlloc}
 }
 // Kernel memory pressure (kern.memorystatus_vm_pressure_level: 1 normal, 2 warning, 4 critical)
 // mapped to an ordered level 0 normal, 1 warning, 2 critical, so "max" means "worst".
@@ -28,7 +31,9 @@ func validBytes(_ x:UInt64?,within total:UInt64?)->Bool{x.map{$0<=Swift.min(tota
 public struct Reading:Codable,Sendable,Equatable {
  public var seq:UInt64=0
  public var t:Double          // Unix seconds at the start of this second
- public var n:Int             // 250 ms samples in this second (normally 4)
+ public var n:Int             // collector samples in this second (normally 4 at 4 Hz, 2 at 2 Hz, 1 at 1 Hz)
+ /// Optional since 0.9: seconds of sampled time in this second (normally 1). Older peers omit it.
+ public var covered:Double?
  public var cpu:Double?,cpuMax:Double?
  public var gpu:Double?,gpuMax:Double?
  public var cpuTemp:Double?,cpuTempMax:Double?
@@ -50,8 +55,10 @@ public struct Reading:Codable,Sendable,Equatable {
         memTotal.map({$0>0 && $0<=1<<50}) ?? true,memUsed.map({$0<=(memTotal ?? 0)}) ?? true,
         validBytes(gpuMem,within:memTotal),validBytes(gpuMemMax,within:memTotal),gpuMem.map({$0<=(gpuMemMax ?? $0)}) ?? true,
         validBytes(gpuMemAlloc,within:memTotal),validBytes(gpuMemAllocMax,within:memTotal),gpuMemAlloc.map({$0<=(gpuMemAllocMax ?? $0)}) ?? true,
-        memPressure.map(MemoryPressure.levels.contains) ?? true,validBytes(swapUsed,within:nil) else{throw WireError.invalid}
+        memPressure.map(MemoryPressure.levels.contains) ?? true,validBytes(swapUsed,within:nil),ok(covered,0...2) else{throw WireError.invalid}
  }
+ /// Weight of this second in minute rows: sampled time, or n quarter-seconds from peers before 0.9.
+ var minuteWeight:Double{covered ?? Double(n)/4}
 }
 struct Stat:Sendable {
  var sum=0.0,weight=0.0,max:Double?=nil
@@ -61,7 +68,7 @@ struct Stat:Sendable {
 }
 public struct SecondAggregator:Sendable {
  private var second:Int64?
- private var n=0,cpu=Stat(),gpu=Stat(),cpuTemp=Stat(),gpuTemp=Stat(),power=Stat()
+ private var n=0,covered=0.0,cpu=Stat(),gpu=Stat(),cpuTemp=Stat(),gpuTemp=Stat(),power=Stat()
  private var memUsed:UInt64?,memTotal:UInt64?
  private var gpuMem:UInt64?,gpuMemMax:UInt64?,gpuMemAlloc:UInt64?,gpuMemAllocMax:UInt64?,memPressure:Int?,swapUsed:UInt64?
  public init(){}
@@ -74,8 +81,10 @@ public struct SecondAggregator:Sendable {
    if id>current{done=finish()}
    reset() // A clock step backwards drops the open second instead of mixing times.
   }
-  second=id;n+=1
-  cpu.add(s.cpu);gpu.add(s.gpu);cpuTemp.add(s.cpuTemp);gpuTemp.add(s.gpuTemp);power.add(s.power)
+  // Weighted by covered time: a 1 Hz sample counts as much as four 250 ms samples.
+  let w=s.weight.flatMap{$0.isFinite && $0>0 ? Swift.min($0,2):nil} ?? 0.25
+  second=id;n+=1;covered+=w
+  cpu.add(s.cpu,weight:w);gpu.add(s.gpu,weight:w);cpuTemp.add(s.cpuTemp,weight:w);gpuTemp.add(s.gpuTemp,weight:w);power.add(s.power,weight:w)
   if let used=s.memUsed,let total=s.memTotal,total>0,used<=total{memUsed=used;memTotal=total}
   if let g=s.gpuMem,validBytes(g,within:s.memTotal){gpuMem=g;gpuMemMax=max(gpuMemMax ?? g,g)}
   if let g=s.gpuMemAlloc,validBytes(g,within:s.memTotal){gpuMemAlloc=g;gpuMemAllocMax=max(gpuMemAllocMax ?? g,g)}
@@ -83,10 +92,10 @@ public struct SecondAggregator:Sendable {
   if let w=s.swapUsed,validBytes(w,within:nil){swapUsed=w}
   return done
  }
- private mutating func reset(){n=0;cpu=Stat();gpu=Stat();cpuTemp=Stat();gpuTemp=Stat();power=Stat();memUsed=nil;memTotal=nil;gpuMem=nil;gpuMemMax=nil;gpuMemAlloc=nil;gpuMemAllocMax=nil;memPressure=nil;swapUsed=nil}
+ private mutating func reset(){n=0;covered=0;cpu=Stat();gpu=Stat();cpuTemp=Stat();gpuTemp=Stat();power=Stat();memUsed=nil;memTotal=nil;gpuMem=nil;gpuMemMax=nil;gpuMemAlloc=nil;gpuMemAllocMax=nil;memPressure=nil;swapUsed=nil}
  private func finish()->Reading?{
   guard let second,n>0 else{return nil}
-  var r=Reading(t:Double(second),n:min(n,8))
+  var r=Reading(t:Double(second),n:min(n,8));r.covered=Swift.min(2,(covered*1000).rounded()/1000)
   r.cpu=cpu.mean;r.cpuMax=cpu.max;r.gpu=gpu.mean;r.gpuMax=gpu.max
   r.cpuTemp=cpuTemp.mean;r.cpuTempMax=cpuTemp.max;r.gpuTemp=gpuTemp.mean;r.gpuTempMax=gpuTemp.max
   r.power=power.mean;r.powerMax=power.max;r.memUsed=memUsed;r.memTotal=memTotal
@@ -203,7 +212,7 @@ public struct MinuteAggregator:Sendable {
   var done:MinuteRow?
   if let current=minute,id != current{if id>current{done=finish()};reset()}
   minute=id;seconds+=1
-  let w=Double(r.n)
+  let w=r.minuteWeight
   cpu.add(average:r.cpu,max:r.cpuMax,weight:w);gpu.add(average:r.gpu,max:r.gpuMax,weight:w);cpuTemp.add(average:r.cpuTemp,max:r.cpuTempMax,weight:w)
   gpuTemp.add(average:r.gpuTemp,max:r.gpuTempMax,weight:w);power.add(average:r.power,max:r.powerMax,weight:w)
   if let used=r.memUsed,let total=r.memTotal{memSum+=Double(used);memCount+=1;memMax=max(memMax ?? used,used);memTotal=total}

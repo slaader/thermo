@@ -20,9 +20,10 @@ final class RemotePresentation {
  private var sparks:[OwnerKey:[UInt64:(Double,Double)]]=[:]
  private var lastSample:Double?
  private var coreHistory:CoreHistory?
+ private var focusTrend=ProcessFocusTrend()
  func history(_ h:CoreHistory){coreHistory=h}
  func snapshot(_ s:SharedSnapshot,age:Double)->Snapshot{
-  var v=Snapshot();v.power=s.power;v.topProcesses30=s.topProcesses30;v.hostName=s.host.name;v.remoteAge=age;v.sourceStatus=age>2 ? "Stará data":"Živě · 4 Hz · průměr 5 s";v.time=UInt64(ContinuousTime.now*1e9);v.sequence=Int(truncatingIfNeeded:s.sequence)
+  var v=Snapshot();v.power=s.power;v.topProcesses30=s.topProcesses30;v.hostName=s.host.name;v.remoteAge=age;v.sampleHz=s.sampleHz ?? 4;v.sourceStatus=age>2 ? "Stará data":"Živě · \(v.sampleHz) Hz · průměr 5 s";v.time=UInt64(ContinuousTime.now*1e9);v.sequence=Int(truncatingIfNeeded:s.sequence)
   v.traceAge=s.traceEndContinuous.map{max(0,s.sampleContinuous-$0)+age}
   v.cores=s.cores.map{$0.live ?? -1};v.hardware.cpu_temp=s.cpuTemperature ?? .nan;v.hardware.gpu_temp=s.gpuTemperature ?? .nan;v.hardware.gpu_percent=s.gpu ?? .nan;v.gpuRolling=s.gpuRolling ?? .nan;v.hardwareAge=s.sensorAge ?? .infinity;v.thermal=s.thermal
   v.hardware.memory_used=s.memory?.usedBytes ?? 0;v.hardware.memory_total=s.memory?.totalBytes ?? 0
@@ -42,11 +43,13 @@ final class RemotePresentation {
    cores.append(CoreMetric(id:core.id,busy:busy,unknown:unknown,segments:segments.sorted{$0.percent>$1.percent},selectedPercent:ready ? highlight:0))
   }
   let bucket=UInt64(max(0,s.sampleContinuous)),oldest=bucket>59 ? bucket-59:0
-  let dt=lastSample.map{s.sampleContinuous-$0} ?? 0;lastSample=s.sampleContinuous
+  let dt=lastSample.map{s.sampleContinuous-$0} ?? 0
+  let focusWeight=lastSample==nil ? 1/Double(v.sampleHz):dt>0 && dt<1.6 ? dt:0;lastSample=s.sampleContinuous
   sparks=sparks.mapValues{$0.filter{$0.key>=oldest}}.filter{!$0.value.isEmpty}
   var metrics:[ProcessMetric]=[]
   for p in s.processes{let o=s.owners[p.owner],key=OwnerKey(o.identity);var history=sparks[key] ?? [:]
-   if dt>0 && dt<0.75{let current=history[bucket] ?? (0,0);history[bucket]=(current.0+p.live*dt,current.1+dt)};sparks[key]=history
+   // One sample per source interval (0.25–1 s); longer gaps stay holes in the sparkline.
+   if dt>0 && dt<1.6{let current=history[bucket] ?? (0,0);history[bucket]=(current.0+p.live*dt,current.1+dt)};sparks[key]=history
    let values=(0..<60).map{i -> Double? in guard Int64(bucket)>=Int64(59-i),let value=history[UInt64(Int64(bucket)-Int64(59-i))],value.1>=0.7 else{return nil};return value.0/value.1}
    metrics.append(ProcessMetric(key:key,name:o.name,color:processColor(key,name:o.name),liveCores:p.live,rollingCores:p.rolling,spark:values,hasRolling:s.traceAvailable))
   }
@@ -55,6 +58,10 @@ final class RemotePresentation {
   v.history=s.history.map{h in var b=HistoryBin(id:h.id);if let g=h.gpu{b.gpu=g;b.gpuWeight=1};if let t=h.temperature{b.temperature=t;b.tempWeight=1};return b}
   if let h=coreHistory,h.core==selectedCore{for entry in h.bins{if let i=v.history.firstIndex(where:{$0.id==entry.id}){var b=v.history[i];b.cpu=Array(repeating:0,count:s.host.cores);b.cpuWeight=Array(repeating:0,count:s.host.cores);if let load=entry.load{b.cpu[h.core]=load;b.cpuWeight[h.core]=1};b.attribution=Array(repeating:[:],count:s.host.cores);for r in entry.shares{let o=entry.owners[r.owner],key=OwnerKey(o.identity);b.attribution[h.core][key]=BreakdownRow(id:key,pid:key.pid,name:o.name,kind:key.kind,ns:r.ns)};b.compacted = !entry.shares.isEmpty;b.traceDuration=10;b.traceCovered=Double(entry.coveredNS)/1e9;v.history[i]=b}}}
   v.applyMonitoringData(s,seconds:5)
+  if let selected,ready,selected.kind=="application"{
+   if focusTrend.owner != selected.identity,let metric=metrics.first(where:{$0.key==selected}){focusTrend.seed(owner:selected.identity,end:s.sampleUnix,perSecond:metric.spark)}
+   v.focus=Self.focus(s,selected:selected,trend:&focusTrend,weight:focusWeight)
+  }else{focusTrend.reset(nil)}
   return v
  }
 }

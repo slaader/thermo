@@ -39,6 +39,11 @@ typedef struct {
 thermo_sensors *thermo_sensors_create(void);
 void thermo_sensors_destroy(thermo_sensors *);
 void thermo_sensors_read(thermo_sensors *, thermo_hardware *);
+// Rotating SMC sweep: each call re-reads 1/sweep of the keys plus the hottest keys (see sensors.c).
+void thermo_sensors_read_sweep(thermo_sensors *, thermo_hardware *, int sweep);
+// Physical footprint of a process, checked against its birth time (start_sec*1e6+usec; 0 = do not check).
+// 0 = ok, -1 = not permitted (another user's process), -2 = gone or a different process now has the PID.
+int thermo_process_memory(int32_t pid, uint64_t birth, uint64_t *footprint);
 // Read-only AGX counters, one row per AppUsage slot. Returns -1 on unavailable source,
 // -2 when capacity is insufficient (discard the partial scan), otherwise row count.
 typedef struct {

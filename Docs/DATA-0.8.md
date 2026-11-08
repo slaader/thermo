@@ -2,7 +2,8 @@
 
 ## UI API
 
-`Snapshot` still arrives at 4 Hz. All new fields default empty/nil for an old peer.
+`Snapshot` arrives at the collector rate (since 0.9: 4, 2 or 1 Hz, `Telemetry.setRate(hz:)`; the trace
+breakdown stays on 250 ms frames). All new fields default empty/nil for an old peer.
 The single local `Telemetry.setWindow(seconds:)` selects 1/5/10/30 seconds for GPU
 processes as well as existing CPU and GPU rolling values. Memory is an instantaneous
 sensor reading, disk capacity refreshes every 15 seconds, and trends are independent

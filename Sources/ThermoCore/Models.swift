@@ -50,7 +50,10 @@ public struct ProcessReading:Codable,Sendable {
  public var live:Double
  public var rolling:Double
  public var gpuPercent:Double?
- public init(owner:Int,live:Double,rolling:Double,gpuPercent:Double?=nil){self.owner=owner;self.live=live;self.rolling=rolling;self.gpuPercent=gpuPercent}
+ /// Optional since 0.9: physical memory footprint in bytes, sent only for processes a client selected
+ /// (and only when the source may read it: processes of the same user).
+ public var memoryBytes:UInt64?
+ public init(owner:Int,live:Double,rolling:Double,gpuPercent:Double?=nil,memoryBytes:UInt64?=nil){self.owner=owner;self.live=live;self.rolling=rolling;self.gpuPercent=gpuPercent;self.memoryBytes=memoryBytes}
 }
 public struct HistoryReading:Codable,Sendable {
  public var id:UInt64
@@ -105,6 +108,8 @@ public struct SharedSnapshot:Codable,Sendable {
  public var gpuWindows:[GPUWindowReading]?
  public var disks:[DiskSpace]?
  public var thermal=0
+ /// Optional since 0.9: the source's collector rate (4, 2 or 1 Hz). Older sources omit it (4 Hz).
+ public var sampleHz:Int?
  public init(){}
  public static func finite(_ x:Double,min low:Double=0,max high:Double=100)->Double?{x.isFinite && x>=low && x<=high ? x:nil}
  public func validate(expectedHost:String?=nil)throws {
@@ -126,7 +131,8 @@ public struct SharedSnapshot:Codable,Sendable {
   guard (trends?.count ?? 0)<=60,(gpuConsumers?.count ?? 0)<=256,(disks?.count ?? 0)<=32,
         (gpuWindows?.count ?? 0)<=4,Set(gpuWindows?.map(\.seconds) ?? []).count==(gpuWindows?.count ?? 0),
         Set(gpuConsumers?.map(\.owner) ?? []).count==(gpuConsumers?.count ?? 0),
-        valid(gpuAttributedPercent,0...1_000_000),gpuWindowSeconds.map({[1,5,10,30].contains($0)}) ?? true else{throw WireError.invalid}
+        valid(gpuAttributedPercent,0...1_000_000),gpuWindowSeconds.map({[1,5,10,30].contains($0)}) ?? true,
+        sampleHz.map(SampleRate.allowed.contains) ?? true,processes.allSatisfy({$0.memoryBytes.map{$0<=1<<50} ?? true}) else{throw WireError.invalid}
   try gpuWindows?.forEach{try $0.validate()};try trends?.forEach{try $0.validate()};try gpuConsumers?.forEach{try $0.validate()};try disks?.forEach{try $0.validate()}
   let kinds:Set<String>=["application","idle","system","interrupt","unattributed","other"]
   guard Set(owners.map(\.identity)).count==owners.count,

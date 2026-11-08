@@ -4,6 +4,7 @@
 #include <mach/mach_time.h>
 #include <libproc.h>
 #include <sys/proc_info.h>
+#include <sys/resource.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -87,4 +88,18 @@ int thermo_read_processes(thermo_process *out, size_t capacity) {
     }
     free(pids);
     return (int)written;
+}
+
+int thermo_process_memory(int32_t pid,uint64_t birth,uint64_t *footprint) {
+    if(pid<=0 || !footprint)return -2;
+    struct proc_bsdinfo info;memset(&info,0,sizeof(info));
+    if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info))!=(int)sizeof(info))return errno==EPERM ? -1:-2;
+    if(birth && (uint64_t)info.pbi_start_tvsec*1000000ull+info.pbi_start_tvusec!=birth)return -2;
+    struct rusage_info_v4 usage;memset(&usage,0,sizeof(usage));
+    if(proc_pid_rusage(pid,RUSAGE_INFO_V4,(rusage_info_t *)&usage)!=0)return errno==ESRCH ? -2:-1;
+    // A PID can exit and be reused between the two syscalls. Never return the replacement's footprint.
+    uint64_t start=(uint64_t)info.pbi_start_tvsec*1000000ull+info.pbi_start_tvusec;
+    if(proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,sizeof(info))!=(int)sizeof(info) ||
+       (uint64_t)info.pbi_start_tvsec*1000000ull+info.pbi_start_tvusec!=start)return -2;
+    *footprint=usage.ri_phys_footprint;return 0;
 }

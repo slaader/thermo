@@ -1,6 +1,6 @@
-# Thermo 0.7.0 · build 99
+# Thermo 0.9.0 · build 104
 
-Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4× za sekundu**; přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače.
+Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU čítače sbírá **4×, 2× nebo 1× za sekundu** (volba **měření** vedle průměru); přesný obsazený čas CPU jader přiřazuje procesům z událostí plánovače (vždy 250 ms rámce).
 
 - [RAM v % a GB ve větších widgetech, build 91](Reports/widget-memory-build91/verification.json)
 - [Ikona widgetu a úplný produkt Xcode, build 90](Reports/widget-icon-build90/verification.json)
@@ -12,6 +12,14 @@ Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU číta�
 - [Review Claude Opus 5.5](Reports/v0.4/opus-review2.md)
 - [Specifikace](Docs/SPEC.md)
 - [Příkazová řádka `thermo`](Docs/CLI.md) · [Aktualizace](Docs/UPDATES.md) · [Verzování](Docs/VERSIONING.md) · [Changelog](CHANGELOG.md)
+
+## Fokus procesu, frekvence měření a disky (0.9)
+
+**Klik na proces** v tabulce přepne karty CPU, GPU, Paměť a Jádra jen na tento proces (nad kartami je pruh s jeho jménem). CPU ukazuje průměr za zvolené okno v % jednoho jádra (jako Monitor aktivity), podíl z celého CPU, nejvytíženější jádro, kroužek „teď“ a 10minutový graf. GPU ukazuje čas ve frontách GPU (odhad), podíl na přiřazeném GPU čase a graf. Paměť ukazuje fyzickou stopu procesu (sloupec Paměť v Monitoru aktivity), podíl z RAM a graf. Jádra ukazují průměr procesu po skupinách. Opětovný klik nebo **Všechny procesy** vrátí celý Mac. Graf začíná výběrem (CPU se doplní z 60s mini grafu). Paměť lze číst u procesů přihlášeného uživatele; u systémových procesů Thermo napíše proč chybí. Vzdálený Mac posílá paměť vybraného procesu od verze 0.9.
+
+**Měření 4 / 2 / 1 Hz** určuje, jak často tento Mac čte CPU čítače, čidla, GPU a paměť, kreslí okno a menu bar a plní data pro Home Hub. Rozpad plánovače zůstává na 250 ms rámcích, takže přiřazení procesům a jádrům i okna 1/5/10/30 s zůstávají přesná. Data pro Home Hub: sekundové hodnoty jsou vážené časem, průměry se frekvencí nemění; při 2 Hz / 1 Hz jsou sekundová maxima jen z 2 / 1 vzorku (při 1 Hz maximum = průměr sekundy). Minutové průměry se nemění. Home Hub nepotřebuje úpravu.
+
+**Disky:** od 3 disků dva sloupce s kompaktními řádky; vejde se 6 disků, další ukáže „+N další“.
 
 ## Ovládání
 

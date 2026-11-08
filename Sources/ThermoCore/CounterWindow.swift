@@ -14,7 +14,7 @@ public struct CounterWindow:Sendable {
  public init(){}
  public mutating func reset(){slices=[];anchor=nil;count=0}
  public mutating func add(start:UInt64,end:UInt64,loads:[Double?]){
-  guard end>start,end-start<=1_000_000_000,!loads.isEmpty,loads.count<=64,slices.last.map({start >= $0.end}) ?? true else{return}
+  guard end>start,end-start<=2_500_000_000,!loads.isEmpty,loads.count<=64,slices.last.map({start >= $0.end}) ?? true else{return}
   if count != loads.count{reset();count=loads.count}
   if anchor==nil{anchor=start}
   slices.append(Slice(start:start,end:end,loads:loads.map{$0.flatMap{SharedSnapshot.finite($0)}}))

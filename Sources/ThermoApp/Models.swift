@@ -84,11 +84,11 @@ struct CadenceStats {
     private(set) var intervals: [Double] = []
     private(set) var missed = 0
     private(set) var maximumMS = 0.0
-    mutating func record(_ ns: UInt64) {
+    mutating func record(_ ns: UInt64, interval: UInt64 = 250_000_000) {
         let ms = Double(ns)/1e6;maximumMS = max(maximumMS,ms)
         intervals.append(ms);if intervals.count>2400 { intervals.removeFirst() }
         // Count a long stall even when CPU deltas are discarded as invalid.
-        if ns>375_000_000 { missed += max(1,Int(ns/250_000_000)-1) }
+        if ns>interval+interval/2 { missed += max(1,Int(ns/interval)-1) }
     }
     mutating func resetBaseline() { intervals.removeAll();maximumMS = 0 }
     var p95: Double { let values = intervals.sorted();return values.isEmpty ? 0 : values[Int(Double(values.count-1)*0.95)] }

@@ -135,6 +135,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var icons:[StatusIcon]=[]
  var latest=Snapshot()
  var segmented:NSSegmentedControl?
+ var rateControl:NSSegmentedControl?
+ var sampleHz=SampleRate.defaultHz
  var freeze:NSButton?
  var smokeDone=false
  var lifecycleStarted=false
@@ -149,7 +151,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   guard locked else{NSApp.terminate(nil);return}
   config=PrivateFiles.load();do{try PrivateFiles.save(config)}catch{NSApp.terminate(nil);return}
   AppIconRegistration.refresh()
-  measurementActivity=ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Thermo měří využití CPU čtyřikrát za sekundu")
+  sampleHz=SampleRate.valid(defaults.object(forKey:"sampleHz") as? Int ?? SampleRate.defaultHz)
+  measurementActivity=ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Thermo měří využití CPU a teploty (1–4× za sekundu)")
   selectedHost=config.hostID
   share=ShareHub(config:config);share.onDemand={ [weak self] in self?.telemetry.setShareDemand($0) };share.onSelection={ [weak self] in self?.telemetry.setShareSelections($0) };share.history={ [weak self] core,done in self?.telemetry.coreHistory(core,completion:done) };share.samples={ [weak self] after,limit,done in self?.telemetry.readings(after:after,limit:limit,completion:done) };share.minutes={ [weak self] after,limit,done in self?.telemetry.minuteRows(after:after,limit:limit,completion:done) };share.disks={ [weak self] done in self?.telemetry.disks(completion:done) };share.onStatus={ [weak self] in self?.shareStatus=$0;self?.sharingStatusItem?.title=$0 };share.start()
   telemetry.setSharing(true)
@@ -167,7 +170,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   updates.onMessage={[weak self] text in TransientMessage.show(text,anchor:self?.updateButton)}
   updates.confirm={[weak self] check,answer in self?.confirmUpdate(check,answer)}
   updates.start()
-  telemetry.setWindow(seconds:state.seconds)
+  telemetry.setWindow(seconds:state.seconds);telemetry.setRate(hz:sampleHz)
   telemetry.onSnapshot={ [weak self] value in self?.update(value) }
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.sleep()}
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.wake()}
@@ -192,17 +195,23 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    p.onPin={ [weak self] value in self?.state.pinned=value }
    p.canvas.onCoreClose={ [weak self] in guard let self else{return};self.telemetry.setSelection(core:nil);self.remoteViews[self.selectedHost]?.selectedCore=nil;self.subscribePeer() }
    p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.main===p else{return};UpdateMonitor.setMainWindowOpen(false);self.main?.window.delegate=nil;self.main?.window.contentView=nil;self.main=nil;self.updateButton=nil;self.updateVisibility()} }
+   // Top bar, right part: "average [1 5 10 30 s]" and "sampling [4 2 1 Hz]" (since 0.9).
    let control=NSSegmentedControl(labels:["1 s","5 s","10 s","30 s"],trackingMode:.selectOne,target:self,action:#selector(changeWindow(_:)))
-   control.frame=NSRect(x:820,y:17,width:196,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
-   let avg=NSTextField(labelWithString:L.language=="en" ? "average":"průměr");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:742,y:22,width:72,height:16);avg.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(avg)
+   control.frame=NSRect(x:708,y:17,width:164,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
+   let avg=NSTextField(labelWithString:L.language=="en" ? "average":"průměr");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:650,y:22,width:54,height:16);avg.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(avg)
    p.canvas.addSubview(control);segmented=control
+   let rate=NSSegmentedControl(labels:["4 Hz","2 Hz","1 Hz"],trackingMode:.selectOne,target:self,action:#selector(changeRate(_:)))
+   rate.frame=NSRect(x:930,y:17,width:136,height:28);rate.selectedSegment=SampleRate.allowed.firstIndex(of:sampleHz) ?? 0
+   rate.toolTip=L.language=="en" ? "How often this Mac measures CPU, GPU, temperatures and memory. Lower = less CPU for Thermo. Process breakdown stays at 4 Hz.":"Jak často tento Mac měří CPU, GPU, teploty a paměť. Nižší = Thermo bere méně CPU. Rozpad procesů zůstává 4 Hz."
+   let rateLabel=NSTextField(labelWithString:L.language=="en" ? "sampling":"měření");rateLabel.font = .systemFont(ofSize:11);rateLabel.textColor = .secondaryLabelColor;rateLabel.alignment = .right;rateLabel.frame=NSRect(x:872,y:22,width:54,height:16);rateLabel.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(rateLabel)
+   p.canvas.addSubview(rate);rateControl=rate
    let hold=NSButton(checkboxWithTitle:L.text("Podržet řazení"),target:self,action:#selector(freezeOrder));hold.frame=NSRect(x:880,y:680,width:150,height:24);p.canvas.addSubview(hold);freeze=hold
    let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:1036,y:679,width:132,height:25);Glass.style(clear);p.canvas.addSubview(clear)
-   let picker=NSPopUpButton(frame:NSRect(x:20,y:16,width:260,height:30),pullsDown:false);picker.target=self;picker.action=#selector(changeHost(_:));p.canvas.addSubview(picker);hostPicker=picker;refreshHosts()
-   let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:292,y:16,width:170,height:30);Glass.style(add);p.canvas.addSubview(add)
-   let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:472,y:16,width:120,height:30);Glass.style(accounts);p.canvas.addSubview(accounts)
-   let language=NSPopUpButton(frame:NSRect(x:1028,y:16,width:76,height:30));language.addItems(withTitles:["CZ","EN"]);language.selectItem(at:L.language=="en" ? 1:0);language.target=self;language.action=#selector(changeLanguage(_:));p.canvas.addSubview(language);languagePicker=language
-   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:602,y:16,width:136,height:30);Glass.style(remove);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
+   let picker=NSPopUpButton(frame:NSRect(x:20,y:16,width:200,height:30),pullsDown:false);picker.target=self;picker.action=#selector(changeHost(_:));p.canvas.addSubview(picker);hostPicker=picker;refreshHosts()
+   let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:228,y:16,width:150,height:30);Glass.style(add);p.canvas.addSubview(add)
+   let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:386,y:16,width:110,height:30);Glass.style(accounts);p.canvas.addSubview(accounts)
+   let language=NSPopUpButton(frame:NSRect(x:1072,y:16,width:70,height:30));language.addItems(withTitles:["CZ","EN"]);language.selectItem(at:L.language=="en" ? 1:0);language.target=self;language.action=#selector(changeLanguage(_:));p.canvas.addSubview(language);languagePicker=language
+   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:504,y:16,width:140,height:30);Glass.style(remove);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
    // Update control, top-right corner (same code path as the app menu item).
    let upd=UpdateButton(frame:NSRect(x:1148,y:16,width:30,height:30));upd.onClick={[weak self] in self?.updates.userAction()}
    p.canvas.addSubview(upd);updateButton=upd;refreshUpdateItem()
@@ -245,6 +254,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   }
   core?.canvas.coreID=id;if selectedHost==config.hostID{telemetry.setSelection(core:id)}else{remoteViews[selectedHost]?.selectedCore=id;subscribePeer()};core?.show(activate:true)
  }
+ @objc func changeRate(_ sender:NSSegmentedControl){
+  guard selectedHost==config.hostID,SampleRate.allowed.indices.contains(sender.selectedSegment) else{updateControls();return}
+  sampleHz=SampleRate.allowed[sender.selectedSegment];defaults.set(sampleHz,forKey:"sampleHz");telemetry.setRate(hz:sampleHz);updateControls()
+ }
  @objc func changeWindow(_ sender:NSSegmentedControl){state.seconds=[1,5,10,30][sender.selectedSegment];defaults.set(state.seconds,forKey:"windowSeconds");telemetry.setWindow(seconds:state.seconds);updateControls()}
  @objc func freezeOrder(){state.freeze.toggle();updateControls()}
  @objc func clearProcess(){state.process=nil;processChanged();updateControls()}
@@ -259,8 +272,16 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   }
  }
  func saveWidgets(){defaults.set(widgets.keys.map(\.rawValue),forKey:"visibleWidgets")}
- func updateControls(){segmented?.isEnabled=selectedHost==config.hostID;segmented?.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1;freeze?.state=state.freeze ? .on : .off;updateHostControls();panels.forEach{$0.canvas.needsDisplay=true}}
- func updateVisibility(){telemetry.setVisible(selectedHost==config.hostID && panels.contains{$0.window.isVisible && $0.window.occlusionState.contains(.visible)})}
+ func updateControls(){segmented?.isEnabled=selectedHost==config.hostID
+  // A remote host keeps its own rate: shown, not settable from here.
+  rateControl?.isEnabled=selectedHost==config.hostID;rateControl?.selectedSegment=SampleRate.allowed.firstIndex(of:selectedHost==config.hostID ? sampleHz:latest.sampleHz) ?? 0;segmented?.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1;freeze?.state=state.freeze ? .on : .off;updateHostControls();panels.forEach{$0.canvas.needsDisplay=true}}
+ func updateVisibility(){
+  let visible=panels.contains{$0.window.isVisible && $0.window.occlusionState.contains(.visible)}
+  telemetry.setVisible(selectedHost==config.hostID && visible)
+  // Hidden or covered panels drop their two frame rasters (~19 MB each at 2x for the main window).
+  for p in panels{if p.window.isVisible && p.window.occlusionState.contains(.visible){p.canvas.needsDisplay=true}else{p.canvas.releaseRasters()}}
+  if !visible{purgeLabelCache()}
+ }
  func buildMenu(){
   let root=NSMenu(),appItem=NSMenuItem(),appMenu=NSMenu()
   appMenu.addItem(withTitle:L.text("Otevřít Thermo"),action:#selector(openMain),keyEquivalent:"o").target=self
@@ -304,7 +325,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   }
   status[0].button?.toolTip="Teplota \(value.hottest.map(temp) ?? "—") · \(thermal(value.thermal))"
   status[1].button?.toolTip="CPU nyní \(pct(value.cpu)) · GPU \(pct(value.hardware.gpu_percent))"
-  status[2].button?.toolTip=state.process.map{"PID \($0.pid) · rolling \(state.seconds) s"} ?? "Každý sloupec = jedno CPU jádro · nyní 250 ms"
+  status[2].button?.toolTip=state.process.map{"PID \($0.pid) · rolling \(state.seconds) s"} ?? "Každý sloupec = jedno CPU jádro · nyní \(1000/max(1,value.sampleHz)) ms"
   if selectedHost==config.hostID{latest=value;for panel in panels{panel.canvas.update(value)}}
   resolveProcessRoute()
   if value.sequence%8==0 {telemetry.setDrawCPU(Double(thermo_thread_cpu_ns()-begin)/1e6+panels.filter{$0.window.occlusionState.contains(.visible)}.reduce(0){$0+$1.canvas.lastCPUms})}

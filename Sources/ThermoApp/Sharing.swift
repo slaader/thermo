@@ -389,7 +389,7 @@ final class RemotePeer {
   guard let self,generation==g else{return}
   do{if let data{for packet in try codec.append(data,maxLength:FrameCodec.maxFrame){let m=try JSONDecoder().decode(ServerMessage.self,from:packet);guard m.major==1 else{throw ThermoCore.WireError.version}
    switch m.type{
-   case "ready","pong":guard let sent=pingSent,m.nonce==sent.0,let remote=m.serverContinuous,remote.isFinite,remote>=0 else{throw ThermoCore.WireError.invalid};let now=ContinuousTime.now,rtt=now-sent.1;if rtt<=bestRTT*1.5 || now-lastClockUpdate>=600{clock=ClockReference(sent:sent.1,received:now,remote:remote);bestRTT=now-lastClockUpdate>=600 ? rtt:min(bestRTT,rtt);lastClockUpdate=now};pingSent=nil;ready=true;retry=1;lastPing=now;status(cadence==250 ? "Živě · 4 Hz · průměr 5 s":"Snímek pro widget · průměr 5 s")
+   case "ready","pong":guard let sent=pingSent,m.nonce==sent.0,let remote=m.serverContinuous,remote.isFinite,remote>=0 else{throw ThermoCore.WireError.invalid};let now=ContinuousTime.now,rtt=now-sent.1;if rtt<=bestRTT*1.5 || now-lastClockUpdate>=600{clock=ClockReference(sent:sent.1,received:now,remote:remote);bestRTT=now-lastClockUpdate>=600 ? rtt:min(bestRTT,rtt);lastClockUpdate=now};pingSent=nil;ready=true;retry=1;lastPing=now;status(cadence==250 ? "Živě · průměr 5 s":"Snímek pro widget · průměr 5 s")
    case "snapshot":guard ready,let s=m.snapshot,let clock else{throw ThermoCore.WireError.invalid};try s.validate(expectedHost:invite.hostID);try guardSequence.accept(session:s.session,sequence:s.sequence);latest=s;lastArrival=ContinuousTime.now;deliver(s,clock:clock)
    case "denied":
     // Token no longer accepted (password changed or account removed on that Mac). Do not retry.

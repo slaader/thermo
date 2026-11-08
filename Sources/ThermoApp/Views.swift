@@ -2,6 +2,7 @@ import AppKit
 import CoreText
 import Foundation
 import CThermo
+import ThermoCore
 
 let processPalette:[NSColor] = [
  NSColor(deviceRed:1,green:0.78,blue:0.20,alpha:1),NSColor(deviceRed:0.52,green:0.49,blue:1,alpha:1),
@@ -40,6 +41,8 @@ private final class TextLayout {
 /// "Thermo 0.7.2 (build 101)", bottom-right corner of the main window.
 let appVersionLabel:String={let v=AppVersion.current;return "Thermo \(v.version ?? "?")"+(v.build.map{" (build \($0))"} ?? "")}()
 private let labelCache=NSCache<NSString,TextLayout>()
+/// Drops cached text layouts (used when the main window closes; the menu bar needs only a few).
+func purgeLabelCache(){labelCache.removeAllObjects()}
 func label(_ value:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat=12,_ color:NSColor = .white,_ weight:NSFont.Weight = .regular,width:CGFloat=900,alignRight:Bool=false) {
  guard let graphics=NSGraphicsContext.current else{return}
  let value=L.text(value)
@@ -58,7 +61,11 @@ func label(_ value:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat=12,_ color:NSCo
  CTLineDraw(layout.line,context);context.restoreGState()
 }
 func box(_ rect:NSRect,_ color:NSColor,_ radius:CGFloat=12) {
- color.setFill();if radius<=2{rect.fill()}else{NSBezierPath(roundedRect:rect,xRadius:radius,yRadius:radius).fill()}
+ guard rect.width>0,rect.height>0,let context=NSGraphicsContext.current?.cgContext else{return}
+ context.setFillColor(color.cgColor)
+ // Same as the former NSRect.fill(): copy compositing for square boxes, source-over for rounded ones.
+ if radius<=2{context.saveGState();context.setBlendMode(.copy);context.fill(rect);context.restoreGState()}
+ else{let r=min(radius,rect.width/2,rect.height/2);context.addPath(CGPath(roundedRect:rect,cornerWidth:r,cornerHeight:r,transform:nil));context.fillPath()}
 }
 func pct(_ x:Double)->String {x.isFinite && x>=0 ? String(format:"%.1f %%",x) : "—"}
 func temp(_ x:Double)->String {x.isFinite ? String(format:"%.0f °C",x) : "—"}
@@ -116,6 +123,7 @@ final class MonitorCanvas:NSView {
  private var bubbleRect:NSRect?,bubbleLive:NSRect?
  private var bubbleRowHits:[(NSRect,OwnerKey)]=[]
  private var visibleRows=8
+ private var selectedColorCache:NSColor?
  var onCoreClose:(()->Void)?
  var lastCPUms=0.0
  init(kind:Kind,state:ViewState,size:NSSize) {
@@ -176,7 +184,7 @@ final class MonitorCanvas:NSView {
  }
  private func coreBar(_ info:CPUCoreInfo,_ r:NSRect) {
   let metric=snapshot.traceAvailable ? snapshot.rolling.cores.first{$0.id==info.id} : nil
-  let value=metric?.busy ?? (snapshot.cores.indices.contains(info.id) ? snapshot.cores[info.id] : -1)
+  let value=state.process != nil && !snapshot.traceAvailable ? -1:metric?.busy ?? (snapshot.cores.indices.contains(info.id) ? snapshot.cores[info.id] : -1)
   let selected = coreID==info.id
   box(r,selected ? accent.withAlphaComponent(0.20) : theme.track,5)
   let graph=NSRect(x:r.minX+3,y:r.minY+4,width:r.width-6,height:r.height-20)
@@ -211,7 +219,13 @@ final class MonitorCanvas:NSView {
   label("\(info.id+1)",r.minX+3,r.maxY-15,9,theme.muted,width:r.width-4)
   coreHits.append((r,info.id))
  }
- private var selectedColor:NSColor {snapshot.rolling.processes.first{$0.key==state.process}.map{processPalette[$0.color]} ?? accent}
+ /// Color of the selected process, resolved once per render (was a scan of all processes per core).
+ private var selectedColor:NSColor {selectedColorCache ?? accent}
+ private func resolveSelectedColor(){
+  guard let key=state.process else{selectedColorCache=nil;return}
+  if let focus=snapshot.focus,focus.key==key{selectedColorCache=processPalette[focus.color];return}
+  selectedColorCache=snapshot.rolling.selectedColor.map{processPalette[$0]} ?? snapshot.rolling.processes.first{$0.key==key}.map{processPalette[$0.color]} ?? accent
+ }
  private func groups(_ r:NSRect,compact:Bool=false) {
   let groups=snapshot.topology.groups
   guard !groups.isEmpty else{label("Načítání topologie…",r.minX+16,r.minY+16,12,theme.muted);return}
@@ -318,10 +332,13 @@ final class MonitorCanvas:NSView {
   label("Historie CPU čítačů · 10 s / sloupec · kliknutím vybereš rozpad",r.minX+16,r.maxY-22,10,theme.muted,width:r.width-32)
 
  }
+ // One raster; it is dropped while the panel is hidden or covered (releaseRasters).
  private var raster:CGContext?
  private var rasterSize=NSSize.zero
  private var rasterScale:CGFloat=0
  override var wantsUpdateLayer:Bool {true}
+ /// Frees the raster while the window is closed or hidden.
+ func releaseRasters(){raster=nil;layer?.contents=nil}
  func renderedImage()->CGImage? {
   let scale=window?.backingScaleFactor ?? 2
   if raster==nil || rasterSize != bounds.size || rasterScale != scale {
@@ -339,6 +356,7 @@ final class MonitorCanvas:NSView {
  override func viewDidChangeEffectiveAppearance(){super.viewDidChangeEffectiveAppearance();needsDisplay=true}
  override func updateLayer(){
   let cpu=thermo_thread_cpu_ns();defer{lastCPUms=Double(thermo_thread_cpu_ns()-cpu)/1e6}
+  guard window?.isVisible==true,window?.occlusionState.contains(.visible)==true else{releaseRasters();return}
   guard let image=renderedImage() else{return}
   CATransaction.begin();CATransaction.setDisableActions(true)
   layer?.contentsScale=rasterScale;layer?.contents=image
@@ -346,6 +364,7 @@ final class MonitorCanvas:NSView {
  }
  private func render() {
   rowHits=[];coreHits=[];headerHits=[];historyHits=[];cardRects=[]
+  resolveSelectedColor()
   let t=theme
   if glass{NSGraphicsContext.current?.cgContext.clear(bounds)}else{t.background.setFill();bounds.fill()}
   defer{onCards?(cardRects)}
@@ -433,13 +452,24 @@ extension MonitorCanvas {
   if !groups.isEmpty{parts.append("\(snapshot.topology.cores.count) CPU ("+groups.map{"\($0.cores.count) \($0.name)"}.joined(separator:" + ")+")")}
   if let g=snapshot.topology.gpuCores{parts.append("\(g) GPU")}
   if snapshot.hardware.memory_total>0{parts.append(tr("\(gib(snapshot.hardware.memory_total)) sjednocené paměti","\(gib(snapshot.hardware.memory_total)) unified memory"))}
-  parts.append(tr("měření 4 Hz","sampling 4 Hz"))
-  label(parts.joined(separator:" · "),20,58,11,t.muted,width:820)
+  parts.append(tr("měření \(snapshot.sampleHz) Hz","sampling \(snapshot.sampleHz) Hz"))
+  if let f=focus{
+   // Focus banner: the CPU/GPU/Memory/Cores cards show only the selected process.
+   let text=tr("Zobrazen jen proces ","Showing only process ")+f.name+" · PID \(f.key.pid) · "+tr("klik na řádek znovu nebo „Všechny procesy“ = celý Mac","click the row again or “All processes” = whole Mac")
+   box(NSRect(x:20,y:57,width:10,height:10),processPalette[f.color],5)
+   label(text,36,55,12,t.ink,.semibold,width:800)
+  }else{label(parts.joined(separator:" · "),20,58,11,t.muted,width:820)}
   if let age=snapshot.remoteAge{label("\(snapshot.sourceStatus) · \(tr("stáří","age")) \(String(format:"%.1f",age)) s",850,58,11,age>2 ? .systemOrange:t.muted,width:330,alignRight:true)}
   refreshBigNumbers()
+  if let f=focus{
+   cpuFocusCard(NSRect(x:20,y:84,width:368,height:284),f)
+   gpuFocusCard(NSRect(x:416,y:84,width:368,height:284),f)
+   memoryFocusCard(NSRect(x:812,y:84,width:368,height:396),f)
+  }else{
   cpuCard(NSRect(x:20,y:84,width:368,height:284))
   gpuCard(NSRect(x:416,y:84,width:368,height:284))
   memoryCard(NSRect(x:812,y:84,width:368,height:396))
+  }
   coresCard(NSRect(x:20,y:380,width:368,height:276))
   gpuConsumersCard(NSRect(x:416,y:380,width:368,height:276))
   disksCard(NSRect(x:812,y:492,width:368,height:164))
@@ -513,7 +543,7 @@ extension MonitorCanvas {
   card(r);let t=theme
   header("CPU",r,temp:snapshot.hardware.cpu_temp,watts:snapshot.power?.values?.cpu)
   bigValue(bigCPU,r.minX+18,r.minY+40,ge:snapshot.traceAvailable && snapshot.rolling.attributionCoverage<0.9999)
-  label(tr("průměr \(window_s) s","average \(window_s) s"),r.minX+18,r.minY+100,11,t.muted,width:200)
+  label(snapshot.traceAvailable ? tr("průměr \(window_s) s","average \(window_s) s") : tr("teď · čítače CPU","now · CPU counters"),r.minX+18,r.minY+100,11,t.muted,width:200)
   let peak=(snapshot.traceAvailable ? snapshot.rolling.cores.map(\.busy).max() : snapshot.cores.max()) ?? -1
   label(tr("Nejvyšší jádro ","Busiest core ")+pct(peak),r.minX+18,r.minY+122,12,t.ink,.medium,width:220)
   let g=snapshot.topology.groups
@@ -579,10 +609,110 @@ extension MonitorCanvas {
   legend([(tr("obsazeno","used"),memTint,false),(tr("GPU drží","GPU holds"),gpuTint,false),(tr("GPU aktivně","GPU active"),gpuTint.withAlphaComponent(0.7),true)],r.minX+44,r.maxY-22)
   if m==nil && snapshot.remoteAge != nil{label(tr("Podrobnosti paměti pošle až Thermo 0.8 na hostiteli.","Memory details need Thermo 0.8 on the host."),r.minX+166,r.minY+200,10,t.muted,width:190)}
  }
+ // MARK: Process focus (since 0.9): a selected process replaces the whole-Mac numbers in CPU, GPU and Memory.
+ private var focus:ProcessFocus?{guard let key=state.process,let f=snapshot.focus,f.key==key else{return nil};return f}
+ /// 1-2-5 ceiling for auto-scaled process charts.
+ private func niceCeil(_ x:Double,minimum:Double)->Double{
+  let v=max(minimum,x.isFinite ? x:minimum);let e=pow(10,floor(log10(v))),m=v/e
+  return (m<=1 ? 1:m<=2 ? 2:m<=5 ? 5:10)*e
+ }
+ private func focusTitle(_ title:String,_ f:ProcessFocus,_ r:NSRect){
+  let color=processPalette[f.color]
+  box(NSRect(x:r.minX+18,y:r.minY+19,width:9,height:9),color,4.5)
+  label(title+" · "+f.name,r.minX+33,r.minY+16,12,theme.ink,.semibold,width:r.width-150)
+ }
+ /// Short multi-line note: greedy word wrap into at most `lines` labels.
+ private func wrapped(_ text:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat,_ color:NSColor,width:CGFloat,lines:Int){
+  var rows:[String]=[],current=""
+  for word in L.text(text).split(separator:" "){
+   let next=current.isEmpty ? String(word):current+" "+word
+   if textWidth(next,size)>width && !current.isEmpty{rows.append(current);current=String(word)}else{current=next}
+  }
+  if !current.isEmpty{rows.append(current)}
+  for (i,row) in rows.prefix(lines).enumerated(){label(row,x,y+CGFloat(i)*(size+4),size,color,width:width)}
+ }
+ private func cpuFocusCard(_ r:NSRect,_ f:ProcessFocus){
+  card(r);let t=theme
+  focusTitle("CPU",f,r)
+  let cores=Double(max(1,snapshot.topology.cores.count > 0 ? snapshot.topology.cores.count:snapshot.cores.count))
+  let average=f.rollingCores ?? f.liveCores
+  let ge=snapshot.traceAvailable && snapshot.rolling.attributionCoverage<0.9999
+  bigValue((average ?? -1)*100,r.minX+18,r.minY+40,ge:ge)
+  label(f.rollingCores != nil ? tr("průměr \(window_s) s · 100 % = 1 jádro","average \(window_s) s · 100 % = 1 core") : tr("posledních 1 s · 100 % = 1 jádro","last 1 s · 100 % = 1 core"),r.minX+18,r.minY+100,11,t.muted,width:220)
+  label(tr("Z celého CPU ","Of the whole CPU ")+(average.map{pct($0/cores*100)} ?? "—"),r.minX+18,r.minY+122,12,t.ink,.medium,width:220)
+  let busiest=snapshot.traceAvailable && snapshot.selectedProcess==f.key ? snapshot.rolling.cores.max{$0.selectedPercent<$1.selectedPercent}:nil
+  label(busiest.map{tr("Nejvíc na jádře \($0.id+1): ","Most on core \($0.id+1): ")+pct($0.selectedPercent)} ?? tr("Rozpad po jádrech není dostupný","Per-core breakdown not available"),r.minX+18,r.minY+142,11,t.muted,width:240)
+  let now=f.liveCores.map{$0/cores*100} ?? -1
+  ring(NSPoint(x:r.maxX-70,y:r.minY+96),38,now,processPalette[f.color],caption:tr("TEĎ · CELÉ CPU","NOW · WHOLE CPU"))
+  let pts=f.trend.map{($0.t,$0.cpu.map{$0*100})},peaks=f.trend.map{($0.t,$0.cpuPeak.map{$0*100})}
+  let top=niceCeil(peaks.compactMap{$0.1}.max() ?? 0,minimum:10)
+  trendChart(NSRect(x:r.minX+14,y:r.minY+166,width:r.width-30,height:88),pts,peak:peaks,color:processPalette[f.color],maximum:top,ticks:[0,top/2,top],tickText:{String(format:"%.0f",$0)})
+  legend([(tr("proces, % jádra (bod 10 s)","process, % of a core (10 s point)"),processPalette[f.color],false),(tr("špička","peak"),processPalette[f.color].withAlphaComponent(0.6),true)],r.minX+44,r.maxY-24)
+ }
+ private func gpuFocusCard(_ r:NSRect,_ f:ProcessFocus){
+  card(r);let t=theme
+  focusTitle("GPU",f,r)
+  guard let gpu=f.gpuPercent else{
+   label(tr("Zdroj GPU času po procesech není dostupný.","Per-process GPU time is not available."),r.minX+18,r.minY+60,12,t.muted,width:r.width-36)
+   return
+  }
+  bigValue(gpu,r.minX+18,r.minY+40)
+  label(tr("čas ve frontách GPU · průměr \(window_s) s","GPU queue time · \(window_s) s average"),r.minX+18,r.minY+100,11,t.muted,width:220)
+  let share=snapshot.gpuAttributedPercent.flatMap{$0>0.05 ? gpu/$0*100:nil}
+  label(tr("Podíl na GPU času ","Share of GPU time ")+(share.map{String(format:"%.0f %%",min(100,$0))} ?? "—"),r.minX+18,r.minY+122,12,t.ink,.medium,width:220)
+  label(tr("GPU celkem teď ","Whole GPU now ")+pct(snapshot.hardware.gpu_percent)+tr(" · odhad, 100 % = 1 GPU-s za s"," · estimate, 100 % = 1 GPU-s per s"),r.minX+18,r.minY+142,11,t.muted,width:250)
+  ring(NSPoint(x:r.maxX-70,y:r.minY+96),38,f.gpuNow ?? -1,processPalette[f.color],caption:tr("TEĎ · 1 s","NOW · 1 s"))
+  let pts=f.trend.map{($0.t,$0.gpu)}
+  let top=niceCeil(pts.compactMap{$0.1}.max() ?? 0,minimum:10)
+  trendChart(NSRect(x:r.minX+14,y:r.minY+166,width:r.width-30,height:88),pts,peak:nil,color:processPalette[f.color],maximum:top,ticks:[0,top/2,top],tickText:{String(format:"%.0f",$0)})
+  legend([(tr("proces, čas ve frontách GPU (bod 10 s)","process, GPU queue time (10 s point)"),processPalette[f.color],false)],r.minX+44,r.maxY-24)
+ }
+ private func memText(_ b:UInt64)->(String,String){
+  let g=Double(b)/1073741824
+  if g>=1{return (g>=99.5 ? String(format:"%.0f",g):String(format:"%.1f",g),"GB")}
+  return (String(format:"%.0f",Double(b)/1048576),"MB")
+ }
+ private func memoryFocusCard(_ r:NSRect,_ f:ProcessFocus){
+  card(r);let t=theme
+  focusTitle(tr("PAMĚŤ","MEMORY"),f,r)
+  let total=snapshot.memoryBreakdown?.total ?? snapshot.hardware.memory_total,used=snapshot.memoryBreakdown?.used ?? snapshot.hardware.memory_used
+  let c=NSPoint(x:r.minX+78,y:r.minY+108),radius:CGFloat=50,color=processPalette[f.color]
+  let track=NSBezierPath();track.appendArc(withCenter:c,radius:radius,startAngle:0,endAngle:360);track.lineWidth=10;t.track.setStroke();track.stroke()
+  let share=f.memory.map{total>0 ? Double($0)/Double(total)*100:-1} ?? -1
+  if share>0{let arc=NSBezierPath();arc.appendArc(withCenter:c,radius:radius,startAngle:-90,endAngle:-90+360*CGFloat(max(0.6,min(100,share)))/100,clockwise:false);arc.lineWidth=10;arc.lineCapStyle = .round;color.setStroke();arc.stroke()}
+  let (value,unit)=f.memory.map(memText) ?? ("—","")
+  let w=textWidth(value,24,.semibold)
+  label(value,c.x-w/2-8,c.y-15,24,t.ink,.semibold,width:w+4);label(unit,c.x+w/2-6,c.y-3,10,t.muted,width:24)
+  label(share>=0 ? String(format:tr("%.1f %% z %@","%.1f %% of %@"),share,gib(total)) : "—",r.minX+30,r.minY+172,11,t.muted,width:120)
+  let note:String?
+  switch f.memoryState{
+  case .ok:note=nil
+  case .denied:note=tr("macOS nepovolil čtení paměti procesu (např. systém nebo jiný uživatel).","macOS denied access to this process's memory (for example, a system process or another user).")
+  case .olderHost:note=tr("Paměť procesu pošle až Thermo 0.9 na hostiteli.","Process memory needs Thermo 0.9 on the host.")
+  case .gone:note=tr("Proces už neběží.","The process is no longer running.")
+  case .unverified:note=tr("Identitu procesu se nepodařilo ověřit; paměť nelze bezpečně přiřadit.","The process identity could not be verified; memory cannot be attributed safely.")
+  }
+  let rows:[(String,String)]=[(tr("paměť procesu","process memory"),f.memory.map{gib($0)} ?? "—"),(tr("z celkové paměti","of all memory"),share>=0 ? String(format:"%.1f %%",share):"—"),("",""),(tr("Mac obsazeno","Mac used"),gib(used)),(tr("Mac k dispozici","Mac available"),gib(total>used ? total-used:0))]
+  var y=r.minY+50
+  for (name,value) in rows{if name.isEmpty{y+=8;continue};label(name,r.minX+166,y,12,t.muted,width:130);label(value,r.maxX-96,y,12,t.ink,.semibold,width:80,alignRight:true);y+=20}
+  if let note{wrapped(note,r.minX+166,r.minY+150,10,t.muted,width:190,lines:3)}
+  else{label(tr("= sloupec Paměť v Monitoru aktivity","= Memory column in Activity Monitor"),r.minX+166,r.minY+150,10,t.muted,width:190)}
+  // Bar: process share of physical memory.
+  let bar=NSRect(x:r.minX+18,y:r.minY+226,width:r.width-36,height:12);box(bar,t.track,4)
+  if share>0{box(NSRect(x:bar.minX,y:bar.minY,width:max(2,bar.width*CGFloat(min(100,share))/100),height:bar.height),color,3)}
+  label("0",bar.minX,bar.maxY+4,9,t.muted,width:20);label(gib(total),bar.maxX-60,bar.maxY+4,9,t.muted,width:60,alignRight:true)
+  let peakBytes=Double(f.trend.compactMap(\.memory).max() ?? f.memory ?? 0)
+  let useGB=peakBytes>=1073741824,divisor=useGB ? 1073741824.0:1048576.0
+  let top=niceCeil(peakBytes/divisor,minimum:useGB ? 1:10)
+  trendChart(NSRect(x:r.minX+14,y:r.minY+284,width:r.width-30,height:84),f.trend.map{($0.t,$0.memory.map{Double($0)/divisor})},peak:nil,color:color,maximum:top,ticks:[0,top/2,top],tickText:{String(format:top<10 ? "%.1f":"%.0f",$0)})
+  legend([(tr("paměť procesu","process memory")+(useGB ? " (GB)":" (MB)"),color,false)],r.minX+44,r.maxY-22)
+ }
  private func coresCard(_ r:NSRect){
   card(r);let t=theme
-  label(tr("JÁDRA","CORES"),r.minX+18,r.minY+16,12,t.muted,.semibold,width:100)
-  label(tr("okno \(window_s) s · klik = detail jádra","window \(window_s) s · click = core detail"),r.minX+120,r.minY+17,10,t.muted,width:r.width-138,alignRight:true)
+  let f=focus,showFocus=f != nil && snapshot.selectedProcess==state.process && snapshot.traceAvailable
+  if let f{label(tr("JÁDRA · ","CORES · ")+f.name,r.minX+18,r.minY+16,12,processPalette[f.color],.semibold,width:200)}
+  else{label(tr("JÁDRA","CORES"),r.minX+18,r.minY+16,12,t.muted,.semibold,width:100)}
+  label(tr("okno \(window_s) s · klik = detail jádra","window \(window_s) s · click = core detail"),r.minX+(f==nil ? 120:224),r.minY+17,10,t.muted,width:r.width-(f==nil ? 138:242),alignRight:true)
   let groups=snapshot.topology.groups
   guard !groups.isEmpty else{label(tr("Načítání topologie…","Loading topology…"),r.minX+18,r.minY+50,12,t.muted);return}
   var y=r.minY+44
@@ -592,14 +722,15 @@ extension MonitorCanvas {
    let sub=NSRect(x:r.minX+16,y:y,width:inner,height:h);box(sub,t.dark ? NSColor(white:1,alpha:glass ? 0.045:0.04) : NSColor(white:0,alpha:0.035),10)
    let ids=Set(group.cores.map(\.id)),values=snapshot.rolling.cores.filter{ids.contains($0.id)}
    let loads=snapshot.traceAvailable ? values.map(\.busy) : group.cores.compactMap{snapshot.cores.indices.contains($0.id) && snapshot.cores[$0.id]>=0 ? snapshot.cores[$0.id] : nil}
-   let avg=loads.isEmpty ? -1 : loads.reduce(0,+)/Double(loads.count)
+   let avg=f != nil ? (showFocus && !values.isEmpty ? values.reduce(0){$0+$1.selectedPercent}/Double(values.count):-1) : loads.isEmpty ? -1 : loads.reduce(0,+)/Double(loads.count)
    label("\(group.name) · \(group.cores.count) "+tr("jader","cores"),sub.minX+10,sub.minY+8,12,t.ink,.semibold,width:200)
-   label((snapshot.traceAvailable && values.contains{$0.unknown>0.01} ? "≥" : "")+pct(avg),sub.maxX-90,sub.minY+8,12,cpuTint,.semibold,width:80,alignRight:true)
+   label((snapshot.traceAvailable && values.contains{$0.unknown>0.01} ? "≥" : "")+pct(avg),sub.maxX-90,sub.minY+8,12,showFocus ? selectedColor:cpuTint,.semibold,width:80,alignRight:true)
    let w=(sub.width-20-CGFloat(cols-1)*gap)/CGFloat(cols)
    for (i,info) in group.cores.enumerated(){coreBar(info,NSRect(x:sub.minX+10+CGFloat(i%cols)*(w+gap),y:sub.minY+30+CGFloat(i/cols)*48,width:w,height:44))}
    y+=h+8
   }
-  label(tr("Barvy = čas procesů · šedá = volno · ? = nepřiřazeno","Colors = process time · gray = idle · ? = unknown"),r.minX+18,r.maxY-22,10,t.muted,width:r.width-36)
+  if f != nil && !snapshot.traceAvailable{label(tr("Rozpad po jádrech teď není dostupný.","Per-core breakdown is not available now."),r.minX+18,r.maxY-22,10,t.muted,width:r.width-36)}
+  else{label(f != nil ? tr("Barva = vybraný proces · světlá = ostatní · ? = nepřiřazeno · % = průměr procesu na jádro","Color = selected process · light = others · ? = unknown · % = process average per core") : tr("Barvy = čas procesů · šedá = volno · ? = nepřiřazeno","Colors = process time · gray = idle · ? = unknown"),r.minX+18,r.maxY-22,10,t.muted,width:r.width-36)}
  }
  private func gpuConsumersCard(_ r:NSRect){
   card(r);let t=theme
@@ -629,28 +760,46 @@ extension MonitorCanvas {
   if let w=snapshot.gpuWindows.first(where:{$0.seconds==window_s}),snapshot.gpuWindowSeconds != window_s{return w.consumers.map(GPUConsumer.init)}
   return snapshot.gpuConsumers
  }
+ /// One column for 1–2 disks; two columns from 3 disks, rows shrink to fit (up to 6, then "+N more").
  private func disksCard(_ r:NSRect){
   card(r);let t=theme
   label(tr("DISKY","DISKS"),r.minX+18,r.minY+16,12,t.muted,.semibold,width:100)
   label(tr("obnova 15 s","refresh 15 s"),r.maxX-120,r.minY+17,10,t.muted,width:104,alignRight:true)
   guard !snapshot.disks.isEmpty else{label(snapshot.remoteAge != nil ? tr("Disky pošle až Thermo 0.8 na hostiteli.","Disks need Thermo 0.8 on the host.") : tr("Načítám disky…","Loading disks…"),r.minX+18,r.minY+50,12,t.muted,width:r.width-36);return}
-  let rowH:CGFloat=56,fit=max(1,Int((r.height-44)/rowH)),shown=snapshot.disks.prefix(fit)
-  if snapshot.disks.count>fit{label(tr("+\(snapshot.disks.count-fit) další","+\(snapshot.disks.count-fit) more"),r.maxX-210,r.minY+17,10,t.muted,width:80,alignRight:true)}
-  var y=r.minY+44
-  for d in shown{
-   label(d.name,r.minX+18,y,13,t.ink,.semibold,width:170);label(bytesTB(d.total),r.minX+18+min(170,textWidth(d.name,13,.semibold))+8,y+1,11,t.muted,width:80)
-   if let temp=d.temperature ?? (snapshot.disks.count==1 && snapshot.hardware.ssd_temp.isFinite ? snapshot.hardware.ssd_temp:nil){_=pill(String(format:"SSD %.0f °C",temp),right:r.maxX-16,y-2,tempTint(temp))}
-   let bar=NSRect(x:r.minX+18,y:y+21,width:r.width-36,height:9);box(bar,t.track,4)
-   if d.total>0{
-    var x=bar.minX
-    let parts:[(UInt64,NSColor)] = d.dataUsed != nil ? [(d.dataUsed!,NSColor.systemBlue),(d.systemUsed ?? 0,NSColor.systemBlue.withAlphaComponent(0.5))] : [(d.used,NSColor.systemBlue)]
-    for (part,color) in parts where part>0{let w=bar.width*CGFloat(Double(part)/Double(d.total));box(NSRect(x:x,y:bar.minY,width:w,height:bar.height),color,2);x+=w}
-   }
-   let usedPct=d.total>0 ? Double(d.used)/Double(d.total)*100 : 0
+  let layout=DiskLayout(count:snapshot.disks.count,height:r.height-44-6)
+  if layout.hidden>0{label(tr("+\(layout.hidden) další","+\(layout.hidden) more"),r.maxX-210,r.minY+17,10,t.muted,width:80,alignRight:true)}
+  let gap:CGFloat=14,colW=(r.width-36-gap*CGFloat(layout.columns-1))/CGFloat(layout.columns)
+  for (i,d) in snapshot.disks.prefix(layout.shown).enumerated(){
+   let col=i/layout.rows,row=i%layout.rows
+   let cell=NSRect(x:r.minX+18+CGFloat(col)*(colW+gap),y:r.minY+44+CGFloat(row)*layout.rowHeight,width:colW,height:layout.rowHeight)
+   diskCell(d,cell,compact:layout.columns>1,tight:layout.tight)
+  }
+ }
+ private func diskCell(_ d:DiskSpace,_ c:NSRect,compact:Bool,tight:Bool){
+  let t=theme,y=c.minY
+  let temp=d.temperature ?? (snapshot.disks.count==1 && snapshot.hardware.ssd_temp.isFinite ? snapshot.hardware.ssd_temp:nil)
+  let usedPct=d.total>0 ? Double(d.used)/Double(d.total)*100 : 0
+  if compact{
+   let size=bytesTB(d.total),sw=textWidth(size,10)+4
+   label(d.name,c.minX,y,tight ? 11:12,t.ink,.semibold,width:c.width-sw-6);label(size,c.maxX-sw,y+(tight ? 1:2),10,t.muted,width:sw,alignRight:true)
+  }else{
+   label(d.name,c.minX,y,13,t.ink,.semibold,width:170);label(bytesTB(d.total),c.minX+min(170,textWidth(d.name,13,.semibold))+8,y+1,11,t.muted,width:80)
+   if let temp{_=pill(String(format:"SSD %.0f °C",temp),right:c.maxX+2,y-2,tempTint(temp))}
+  }
+  let bar=NSRect(x:c.minX,y:y+(tight ? 15:compact ? 18:21),width:c.width,height:tight ? 6:compact ? 7:9);box(bar,t.track,compact ? 3:4)
+  if d.total>0{
+   var x=bar.minX
+   let parts:[(UInt64,NSColor)] = d.dataUsed != nil ? [(d.dataUsed!,NSColor.systemBlue),(d.systemUsed ?? 0,NSColor.systemBlue.withAlphaComponent(0.5))] : [(d.used,NSColor.systemBlue)]
+   for (part,color) in parts where part>0{let w=bar.width*CGFloat(Double(part)/Double(d.total));box(NSRect(x:x,y:bar.minY,width:w,height:bar.height),color,2);x+=w}
+  }
+  if compact{
+   var line=String(format:tr("%.0f %% · volno %@","%.0f %% · free %@"),usedPct,bytesTB(d.free))
+   if let temp{line+=String(format:" · %.0f °C",temp)}
+   label(line,c.minX,bar.maxY+(tight ? 1:3),10,temp.map{$0>60 ? tempTint($0):t.muted} ?? t.muted,width:c.width)
+  }else{
    var line=String(format:tr("obsazeno %.0f %% · %@ z %@","used %.0f %% · %@ of %@"),usedPct,bytesTB(d.used),bytesTB(d.total))
    if let data=d.dataUsed{line+=" · Data \(bytesTB(data)) · "+tr("systém ","system ")+bytesTB(d.systemUsed ?? 0)}
-   label(line,r.minX+18,y+35,10,t.muted,width:r.width-36)
-   y+=rowH
+   label(line,c.minX,y+35,10,t.muted,width:c.width)
   }
  }
  private func processTable(_ r:NSRect){
@@ -684,7 +833,9 @@ extension MonitorCanvas {
  }
  private func footer(_ y:CGFloat){
   let t=theme,h=snapshot.hardware
-  var parts=[tr("velká čísla = průměr \(window_s) s","big numbers = \(window_s) s average"),tr("kroužek „teď“ = poslední 1 s","“now” ring = last 1 s"),tr("grafy 10 min · bod 10 s","charts 10 min · 10 s points"),tr("disky 15 s","disks 15 s")]
+  let cpuHz=focus != nil ? (snapshot.traceAvailable ? 4:1):snapshot.sampleHz
+  let cpuText=snapshot.traceAvailable ? tr("CPU/GPU = průměr \(window_s) s","CPU/GPU = \(window_s) s average") : tr("CPU = teď · GPU = průměr \(window_s) s","CPU = now · GPU = \(window_s) s average")
+  var parts=[cpuText+tr(" · paměť = teď"," · memory = now"),tr("CPU teď = \(cpuHz==4 ? "250 ms":cpuHz==2 ? "0,5 s":"1 s")","CPU now = \(cpuHz==4 ? "250 ms":cpuHz==2 ? "0.5 s":"1 s")"),tr("grafy 10 min · bod 10 s","charts 10 min · 10 s points"),tr("disky 15 s","disks 15 s")]
   let fans=[h.fan0,h.fan1].filter{$0.isFinite && $0>0}
   if !fans.isEmpty{parts.append(tr("ventilátory ","fans ")+fans.map{String(format:"%.0f",$0)}.joined(separator:" / ")+tr(" ot/min"," rpm"))}
   label(parts.joined(separator:" · "),20,y,10,t.muted,width:1000)
