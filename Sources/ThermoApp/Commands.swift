@@ -141,7 +141,8 @@ enum ThermoCommands {
   Global options: --json (machine output), --help. Commands that change things accept --yes.
   Exit codes: 0 ok, 1 failure, 2 usage/invalid data, 3 action required, 4 check failed, 5 busy,
               10 update available, 11 root step required, 12 verification failed, 13 rolled back,
-              14 feed unavailable, 15 updates not configured, 16 rollback/recovery incomplete.
+              14 feed unavailable, 15 updates not configured, 16 rollback/recovery incomplete,
+              17 collectors degraded.
   Without a command the app starts (legacy flags such as --background still work).
   Run 'thermo help <command>' for details. Documentation: Docs/CLI.md.
   """

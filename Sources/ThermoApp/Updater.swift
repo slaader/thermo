@@ -390,6 +390,35 @@ enum Updater {
  static func rootRuleInstalled()->Bool{
   rootInstallerTrusted() && BoundedProcess.run("/usr/bin/sudo",["-k","-n",rootInstaller,"preflight"],timeout:15,environment:["PATH":"/usr/bin:/bin:/usr/sbin:/sbin"]).ok
  }
+ /// nil when both root collectors (trace and power LaunchDaemons for this user) are running.
+ /// Simulation: the simulated root installer's persistent daemon state.
+ static func collectorProblem(_ s:Settings)->String?{
+  if s.simulate{
+   guard installedHelpers(s) != nil else{return "collector helpers are not installed"}
+   let state=((try? String(contentsOfFile:s.helperRoot+"/daemons",encoding:.utf8)) ?? "running").trimmingCharacters(in:.whitespacesAndNewlines)
+   return state=="stopped" ? "collectors are stopped":nil
+  }
+  for mode in ["trace","power"]{
+   let r=BoundedProcess.run("/bin/launchctl",["print","system/cz.sgdovin.Thermo.\(mode).\(getuid())"],timeout:15)
+   guard r.ok else{return "\(mode) collector is not loaded"}
+   guard r.output.contains("state = running") else{return "\(mode) collector is not running"}
+  }
+  return nil
+ }
+ /// Before a transaction: stopped collectors are reconciled through the root installer
+ /// (restore-helpers of the active pair restarts them) when the sudoers rule allows it; otherwise the
+ /// Mac is degraded and the update refuses with exit 17, changing nothing.
+ static func ensureCollectors(_ s:Settings,say:(String)->Void)throws{
+  guard let problem=collectorProblem(s) else{return}
+  say("Collectors not healthy (\(problem)); restarting them through \(rootInstaller)")
+  log(s,"collectors: \(problem); reconciling")
+  if let pair=installedHelpers(s),root(s,["preflight"],timeout:30).result.ok{
+   let r=root(s,["restore-helpers","--trace-sha",pair.trace,"--agent-sha",pair.agent,"--uid",String(getuid())])
+   log(s,"reconcile: exit \(r.result.status) \(r.result.output.trimmingCharacters(in:.whitespacesAndNewlines))")
+   if r.result.ok,collectorProblem(s)==nil{say("Collectors restarted");return}
+  }
+  throw CLIError.failed("the root collectors are not healthy (\(problem)) and could not be restarted (that needs the sudoers rule for \(rootInstaller); Tools/install-local.sh offers it, or run: sudo \(rootInstaller) restore-helpers …). Nothing was changed.",ExitCode.degraded)
+ }
  static func rootInstallerTrusted()->Bool{
   var st=stat()
   return lstat(rootInstaller,&st)==0 && st.st_mode & S_IFMT==S_IFREG && st.st_uid==0 && st.st_mode & 0o022==0
@@ -453,6 +482,8 @@ enum Updater {
    guard v.ok,let d=v.output.data(using:.utf8),let j=try? JSONSerialization.jsonObject(with:d) as? [String:Any],(j["build"] as? Int)==want.build else{return "binary does not report build \(want.build)"}
    if o.healthDelay>0 && testing{log("test: holding the health check for \(o.healthDelay) s");Thread.sleep(forTimeInterval:o.healthDelay)}
    if o.failHealth && testing{return "failure injected (--test-fail-health)"}
+   // The root collectors must run, whether or not this transaction changed the helpers.
+   if let p=Updater.collectorProblem(s){return "collectors: \(p)"}
    if s.simulate{return nil}
    let deadline=Date().addingTimeInterval(s.timeout)
    var pid:Int32?
@@ -552,6 +583,7 @@ enum Updater {
   case "installed","restored","nothing_to_do","recovered":return ExitCode.ok
   case "rolled_back":return ExitCode.rolledBack
   case "rollback_incomplete","recovery_failed":return ExitCode.rollbackIncomplete
+  case "degraded":return ExitCode.degraded
   case "busy":return ExitCode.busy
   case "root_step_required":return ExitCode.rootStepRequired
   default:return ExitCode.failure
@@ -577,7 +609,7 @@ enum Updater {
     // Test hook: die like a killed process, leaving the journal and lock state as they are.
     log(s,"run \(o.runID): simulated crash after \(c.point)");exit(70)
    }
-   catch let e as CLIError{r=RunResult(result:e.code==ExitCode.rootStepRequired ? "root_step_required":"failed",message:e.description,code:e.code)}
+   catch let e as CLIError{r=RunResult(result:e.code==ExitCode.rootStepRequired ? "root_step_required":e.code==ExitCode.degraded ? "degraded":"failed",message:e.description,code:e.code)}
    catch let e as UpdateError{r=RunResult(result:"verification_failed",message:e.description,code:ExitCode.verificationFailed)}
    catch{r=RunResult(result:"failed",message:"\(error)",code:ExitCode.failure)}
   }else{
@@ -616,6 +648,7 @@ enum Updater {
    return RunResult(result:"nothing_to_do",message:"\(c.decision.name): "+explain(c)+" (installed build \(c.installed.build), feed build \(c.manifest.build))",code:exitCode(c.decision)==ExitCode.verificationFailed ? ExitCode.verificationFailed:ExitCode.ok)
   }
   if let want=o.expectBuild,want != c.manifest.build{throw CLIError.failed("the feed now offers build \(c.manifest.build), not the confirmed build \(want); run 'thermo update' again",ExitCode.failure)}
+  try ensureCollectors(s,say:say)
   let staged=try stage(s,c,say:say)
   o.envelopePath=staged.envelope.path
   // 2. Root step needed? Decide, and verify root authorisation in THIS process, before any change.
@@ -653,6 +686,7 @@ enum Updater {
   guard prev.build==target else{throw CLIError.failed("the previous copy is build \(prev.build), not \(target)",ExitCode.failure)}
   let cs=BoundedProcess.run("/usr/bin/codesign",["--verify","--deep","--strict",s.previous.path],timeout:120)
   guard cs.ok else{throw UpdateError.bundleMismatch("previous copy: codesign --verify failed")}
+  try ensureCollectors(s,say:say)
   let installedNow=installedHelpers(s),after=appHelpers(s.previous)
   let before=installedNow != nil && installedNow==after ? (appHelpers(s.app) ?? installedNow):(installedNow ?? appHelpers(s.app))
   if let after,before != after{
@@ -821,19 +855,23 @@ enum Updater {
   }
   let last=lastCheck(s),journal=lastResult(s),policy=loadPolicy(s),pending=pendingJournal(s)
   let quarantine=policy.quarantine.map{"\($0.build) (\($0.reason))"}.joined(separator:", ")
+  let collectors=collectorProblem(s)
+  let code=pending?.result=="rollback_incomplete" ? ExitCode.rollbackIncomplete:collectors != nil ? ExitCode.degraded:ExitCode.ok
   if a.json{
    Out.json(["feed":s.envelopeURL?.absoluteString ?? NSNull(),"trusted_keys":s.keys.count,"last_check":last ?? NSNull(),"last_result":journal ?? NSNull(),"recovery":recovery ?? NSNull(),
              "pending":pending != nil,"quarantine":policy.quarantine.map{["build":$0.build,"reason":$0.reason,"at":$0.at]},"highest_seen_build":policy.highestSeenBuild,"log":s.log.path,
-             "root_installer":s.simulate ? "simulated":(rootInstallerTrusted() ? rootInstaller:"not installed")])
-   return pending?.result=="rollback_incomplete" ? ExitCode.rollbackIncomplete:ExitCode.ok
+             "root_installer":s.simulate ? "simulated":(rootInstallerTrusted() ? rootInstaller:"not installed"),
+             "collectors":collectors.map{"degraded: "+$0} ?? "running"])
+   return code
   }
   Out.table([["Feed",s.envelopeURL?.absoluteString ?? "not configured"],["Trusted keys","\(s.keys.count)"],
              ["Root installer",s.simulate ? "simulated (\(s.helperRoot))":(rootInstallerTrusted() ? rootInstaller:"not installed (run Tools/install-local.sh)")],
              ["Last check",last.map{"\($0["status"] ?? "?") at \($0["checkedAt"] ?? "?"), offered \($0["available"] ?? "?")"} ?? "never"],
              ["Last transaction",journal.map{"\($0["mode"] ?? "?") \($0["from"].flatMap{($0 as? [String:Any])?["build"]} ?? "?")→\($0["to"].flatMap{($0 as? [String:Any])?["build"]} ?? "?") \($0["result"] ?? "running") (phase \($0["phase"] ?? "?")): \($0["message"] ?? "")"} ?? "none"],
              ["Pending recovery",pending.map{"yes — \($0.result ?? "interrupted"): \($0.message)"} ?? "no"],
+             ["Collectors",collectors.map{"DEGRADED — \($0) (thermo update apply/rollback restart them with the sudoers rule)"} ?? "running"],
              ["Quarantined",quarantine.isEmpty ? "none":quarantine],["Log",s.log.path]])
-  return pending?.result=="rollback_incomplete" ? ExitCode.rollbackIncomplete:ExitCode.ok
+  return code
  }
  /// Hidden: the client's own validation of a release, for publish-release.sh (exit 0, or 12 with the
  /// reason): the envelope verifies with the given keys, the manifest passes every client check

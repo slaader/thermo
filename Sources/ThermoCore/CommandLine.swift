@@ -16,6 +16,7 @@ public enum ExitCode {
  public static let rolledBack:Int32=13      // install failed its health check and was rolled back
  public static let feedUnavailable:Int32=14 // the update feed could not be fetched
  public static let notConfigured:Int32=15   // no feed URL or no trusted key configured
+ public static let degraded:Int32=17         // the root collectors are not running and could not be restarted
  public static let rollbackIncomplete:Int32=16 // a rollback/recovery ran but the app or the root helpers could not be verified
 }
 
