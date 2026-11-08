@@ -5,7 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
-## [Unreleased]
+## [0.7.2] - 2026-11-08 (build 101)
 
 ### Changed
 - RAM, swap and GPU memory (GPU memory / GPU allocated) are shown in binary GB (2^30 bytes) under a
