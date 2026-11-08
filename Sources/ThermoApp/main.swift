@@ -143,7 +143,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   NSApp.setActivationPolicy(.accessory)
   do{try PrivateFiles.prepare()}catch{NSApp.terminate(nil);return}
   instanceFD=open(PrivateFiles.root.appendingPathComponent("instance.lock").path,O_CREAT|O_RDWR,0o600)
-  guard instanceFD>=0,flock(instanceFD,LOCK_EX|LOCK_NB)==0 else{NSApp.terminate(nil);return}
+  // Brief retry: `thermo update` probes this lock for a moment to see whether a GUI runs.
+  var locked=false
+  if instanceFD>=0{for attempt in 0..<10{if flock(instanceFD,LOCK_EX|LOCK_NB)==0{locked=true;break};if attempt<9{usleep(50_000)}}}
+  guard locked else{NSApp.terminate(nil);return}
   config=PrivateFiles.load();do{try PrivateFiles.save(config)}catch{NSApp.terminate(nil);return}
   AppIconRegistration.refresh()
   measurementActivity=ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Thermo měří využití CPU čtyřikrát za sekundu")
