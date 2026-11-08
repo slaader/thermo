@@ -127,9 +127,11 @@ func lockState()->Int32{
  return fd
 }
 func readFloor()->Int{(try? String(contentsOfFile:state+"/floor",encoding:.utf8)).flatMap{Int($0.trimmingCharacters(in:.whitespacesAndNewlines))} ?? 0}
+/// Durable: file fsync'd (writeRootFile), renamed, directory fsync'd.
 func writeFloor(_ b:Int){
  let tmp=state+"/floor.tmp";unlink(tmp);writeRootFile(tmp,Data("\(b)\n".utf8),mode:0o600)
  guard rename(tmp,state+"/floor")==0 else{fail(4,"rename floor")}
+ let fd=open(state,O_RDONLY);if fd>=0{fsync(fd);close(fd)}
 }
 func pairArgs()->HelperPair{
  let p=HelperPair(trace:opts["--trace-sha"] ?? "",agent:opts["--agent-sha"] ?? "")
@@ -145,8 +147,16 @@ func targetUID()->uid_t{
 let simFail=simulate ? (ProcessInfo.processInfo.environment["THERMO_SIM_ROOT_FAIL"] ?? ""):""
 
 /// Collector running for the user: both LaunchDaemons running (simulation: the files exist).
+/// Simulation: persistent daemon state (<sim root>/daemons: running|stopped), so a crash between
+/// stopping the collectors and replacing the binaries leaves them stopped, as launchd would.
+func simDaemonsRunning()->Bool{((try? String(contentsOfFile:root+"/daemons",encoding:.utf8)) ?? "running").trimmingCharacters(in:.whitespacesAndNewlines) != "stopped"}
+func simSetDaemons(_ running:Bool){
+ let tmp=root+"/daemons.tmp";unlink(tmp)
+ FileManager.default.createFile(atPath:tmp,contents:Data((running ? "running\n":"stopped\n").utf8),attributes:[.posixPermissions:0o600])
+ _=rename(tmp,root+"/daemons")
+}
 func collectorRunning(_ uid:uid_t)->Bool{
- if simulate{return simFail != "verify" && activePair() != nil}
+ if simulate{return simFail != "verify" && activePair() != nil && simDaemonsRunning()}
  for mode in ["trace","power"]{
   let r=BoundedProcess.run("/bin/launchctl",["print","system/cz.sgdovin.Thermo.\(mode).\(uid)"],timeout:15,environment:["PATH":"/usr/bin:/bin:/usr/sbin:/sbin"])
   guard r.ok,r.output.contains("state = running") else{return false}
@@ -157,12 +167,16 @@ func collectorRunning(_ uid:uid_t)->Bool{
 func installStaged(_ dir:String,_ pair:HelperPair,_ uid:uid_t,restoring:Bool=false)->Bool{
  if simulate{
   if simFail==(restoring ? "restore":"install"){return false}
+  // Like install-collector.sh: boot out both collectors, replace the binaries, bootstrap again.
+  simSetDaemons(false)
+  crashPoint("bootout") // collectors down, binaries unchanged
   for (i,(name,dst)) in [("thermo-trace",activeTrace),("thermo-agent",activeAgent)].enumerated(){
    let tmp=dst+".new";unlink(tmp)
    guard (try? FileManager.default.copyItem(atPath:dir+"/"+name,toPath:tmp)) != nil,rename(tmp,dst)==0 else{return false}
    if i==0{crashPoint("install-trace")} // a mixed pair is active now
   }
   if simFail=="verify-after-install" && !restoring{return false} // installed, but the collector does not come up
+  simSetDaemons(true)
   return activePair()==pair
  }
  guard trusted(collectorScript) else{fail(3,"\(collectorScript) is missing or not root-owned; rerun Tools/install-local.sh")}
@@ -257,11 +271,11 @@ func openJournal()->Journal{
 /// Makes `want` (staged in `dir`, verified copies) the active pair as one journaled operation.
 /// `journal` comes from openJournal(), called once per command before staging (it removes stale
 /// staging directories, so it must not run after this operation staged its files).
-func transact(_ op:String,_ journal:Journal,_ dir:String,_ want:HelperPair,_ uid:uid_t,restoring:Bool)->Bool{
+func transact(_ op:String,_ journal:Journal,_ dir:String,_ want:HelperPair,_ uid:uid_t,restoring:Bool,build:Int?=nil)->Bool{
  var j=journal
  let from=activePair()
  let fromVerified=from != nil && collectorRunning(uid) && (!recoveredCrash || j.verified.contains(pairID(from!)) || crashedFromStillActive==pairID(from!))
- j.pending=["op":op,"want":pairID(want),"from":from.map(pairID) ?? "","fromVerified":fromVerified,"phase":"snapshot","startedAt":UpdateTransaction.now()]
+ j.pending=["op":op,"want":pairID(want),"from":from.map(pairID) ?? "","fromVerified":fromVerified,"phase":"snapshot","startedAt":UpdateTransaction.now(),"build":build ?? 0]
  saveJournal(j);crashPoint("journal")
  if fromVerified,let from{snapshot(from)}
  j.pending?["phase"]="install";saveJournal(j)
@@ -278,6 +292,16 @@ func transact(_ op:String,_ journal:Journal,_ dir:String,_ want:HelperPair,_ uid
  crashPoint("committed")
  if ok{prune(j)}
  return ok
+}
+/// The requested pair is already active but its collectors are not healthy (e.g. install-collector.sh
+/// was killed after booting them out and before replacing the binaries): reinstall the active pair,
+/// which lives in the root-owned directory and is therefore trusted, as one journaled operation.
+func reconcileActive(_ op:String,_ journal:Journal,_ want:HelperPair,_ uid:uid_t)->Bool{
+ let dir=stage();defer{removeTree(dir)}
+ for name in ["thermo-trace","thermo-agent"]{writeRootFile(dir+"/"+name,readCandidate(root+"/"+name,max:32<<20),mode:0o700)}
+ guard hashFile(dir+"/thermo-trace")==want.trace,hashFile(dir+"/thermo-agent")==want.agent else{return false}
+ FileHandle.standardError.write(Data("thermo-update-root: requested helpers are active but the collectors are not running; reinstalling them\n".utf8))
+ return transact(op,journal,dir,want,uid,restoring:true)
 }
 /// Removes stored pairs that are neither active, nor among the three newest verified pairs.
 func prune(_ j:Journal){
@@ -311,9 +335,10 @@ case "install-helpers":
  let floor=readFloor()
  guard m.build>=floor else{fail(3,"manifest build \(m.build) is older than helper build \(floor) already installed")}
  if activePair()==want{
-  guard collectorRunning(uid) else{fail(4,"helpers already active but the collector is not running")}
   if m.build>floor{writeFloor(m.build)}
-  say("unchanged: helpers of build \(m.build) already active");exit(0)
+  if collectorRunning(uid){say("unchanged: helpers of build \(m.build) already active");exit(0)}
+  guard reconcileActive("install-helpers",journal,want,uid) else{fail(4,"helpers already active but the collectors could not be restarted")}
+  say("restarted: helpers of build \(m.build) reinstalled");exit(0)
  }
  // 2. Root-owned staging copies, verified against the signed hashes.
  let dir=stage();defer{removeTree(dir)}
@@ -323,19 +348,22 @@ case "install-helpers":
   writeRootFile(dir+"/"+name,bytes,mode:0o700)
   guard hashFile(dir+"/"+name)==sha else{fail(3,"\(name): staged copy differs")}
  }
+ // The accepted build becomes the floor durably BEFORE anything is replaced, so no interruption
+ // can lose it (an install that then fails leaves a floor that only refuses older signed builds).
+ if m.build>floor{writeFloor(m.build)}
  // 3. One journaled operation: the verified active pair is stored first, so a crash or failure
  //    anywhere leaves it restorable (install-collector.sh also restores it itself on failure).
- guard transact("install-helpers",journal,dir,want,uid,restoring:false) else{fail(4,"collector installation or verification failed; the previous helpers stay restorable")}
- writeFloor(max(floor,m.build))
+ guard transact("install-helpers",journal,dir,want,uid,restoring:false,build:m.build) else{fail(4,"collector installation or verification failed; the previous helpers stay restorable")}
  say("installed helpers of build \(m.build)")
 case "restore-helpers":
  let want=pairArgs(),uid=targetUID()
  let lock=lockState();defer{close(lock)}
- if activePair()==want{
-  guard collectorRunning(uid) else{fail(4,"requested helpers are active but the collector is not running")}
-  say("unchanged: requested helpers already active");exit(0)
- }
  let j=openJournal()
+ if activePair()==want{
+  if collectorRunning(uid){say("unchanged: requested helpers already active");exit(0)}
+  guard reconcileActive("restore-helpers",j,want,uid) else{fail(4,"requested helpers are active but the collectors could not be restarted")}
+  say("restarted: requested helpers reinstalled");exit(0)
+ }
  guard j.verified.contains(pairID(want)),storedPair(pairID(want))==want else{fail(5,"no root-owned verified copy of the requested helper pair (kept: the active and the newest verified pairs); reinstall that app with Tools/install-local.sh")}
  let dir=stage();defer{removeTree(dir)}
  for name in ["thermo-trace","thermo-agent"]{writeRootFile(dir+"/"+name,readCandidate(pairsDir+"/"+pairID(want)+"/"+name,max:32<<20),mode:0o700)}
