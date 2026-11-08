@@ -170,6 +170,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.wake()}
   NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main){[weak self] _ in self?.panels.forEach{$0.clamp()}}
   telemetry.start()
+  // No window exists yet: a stale "open" from a crash or kill must not survive a background start.
+  UpdateMonitor.setMainWindowOpen(false)
   let reopenRun=UpdateMonitor.reopenRequest()
   if reopenRun != nil || !CommandLine.arguments.contains("--background"){showMain()}
   if let reopenRun{updates.reportReopenedRun(reopenRun)}

@@ -709,6 +709,9 @@ enum Updater {
   }else{
    r=RunResult(result:"busy",message:"another update, rollback or recovery is in progress",code:ExitCode.busy)
   }
+  // A run that never began a transaction never stopped Thermo, so no restarted app will consume a
+  // reopen mark set for it (CLI --open / window open); clear it so a later launch does not reopen.
+  if !s.simulate && r.result != "installed" && UpdateTransaction.load(s.journalURL)?.id != o.runID{UpdateMonitor.clearReopen(ifRun:o.runID)}
   var o2=r.extra;o2["runId"]=o.runID;o2["result"]=r.result;o2["message"]=r.message;o2["exitCode"]=Int(r.code);o2["simulate"]=s.simulate;o2["at"]=UpdateTransaction.now()
   writeJSON(o2,s.runsDir.appendingPathComponent(o.runID+".json"))
   log(s,"run \(o.runID): \(r.result) — \(r.message)")
@@ -945,7 +948,7 @@ enum Updater {
    let r=coordinate(s,o,say:say)
    return report(a,["runId":o.runID,"result":r.result,"message":r.message,"exitCode":Int(r.code)].merging(r.extra){$1})
   }
-  try launchDetached(s,o)
+  do{try launchDetached(s,o)}catch{if !s.simulate{UpdateMonitor.clearReopen(ifRun:o.runID)};throw error}
   say("Coordinator started (run \(o.runID)); log: \(s.log.path)")
   if a.flags.contains("--no-wait"){if a.json{Out.json(["runId":o.runID,"result":"started"])};return ExitCode.ok}
   guard let r=waitForRun(s,o.runID,deadline:1800) else{
@@ -1170,6 +1173,7 @@ final class UpdateMonitor {
   let d=reopenStore
   d.set(run,forKey:reopenRunKey);d.set(build,forKey:reopenBuildKey);d.set(Date().timeIntervalSince1970,forKey:reopenKey);d.synchronize()
  }
+ static func clearReopen(ifRun run:String){if reopenStore.string(forKey:reopenRunKey)==run{clearReopen()}}
  static func clearReopen(){[reopenKey,reopenRunKey,reopenBuildKey].forEach{reopenStore.removeObject(forKey:$0)}}
  enum ReopenOutcome{case installed,notInstalled(String),unknown}
  /// The marked run's own result when it wrote one. Otherwise (the coordinator was interrupted and a
