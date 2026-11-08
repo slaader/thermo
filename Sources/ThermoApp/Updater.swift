@@ -320,13 +320,16 @@ enum Updater {
                   URL(fileURLWithPath:CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("thermo-update-root").path]
   return candidates.first{FileManager.default.isExecutableFile(atPath:$0)} ?? candidates[0]
  }
- /// Simulation stand-in for /Library/PrivilegedHelperTools/cz.sgdovin.Thermo: marker, keys and,
- /// on first use, the helpers of the simulated installed app.
- static func prepareSimulationRoot(_ s:Settings)throws{
+ /// Simulation stand-in for /Library/PrivilegedHelperTools/cz.sgdovin.Thermo: marker and, for
+ /// update/rollback runs (seed), keys and on first use the helpers of the simulated installed app —
+ /// what a real Mac has after install-local. Local installs and recovery never seed: there the root
+ /// state is exactly what the transactions made it (it is compared with the state before).
+ static func prepareSimulationRoot(_ s:Settings,seed:Bool=true)throws{
   let r=URL(fileURLWithPath:s.helperRoot),fm=FileManager.default
   try fm.createDirectory(at:r,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
   let marker=r.appendingPathComponent(simulationMarker)
   if !fm.fileExists(atPath:marker.path){fm.createFile(atPath:marker.path,contents:Data(),attributes:[.posixPermissions:0o600])}
+  guard seed else{return}
   let keys=r.appendingPathComponent("update-keys.txt")
   if !fm.fileExists(atPath:keys.path){fm.createFile(atPath:keys.path,contents:Data((s.keys.joined(separator:"\n")+"\n").utf8),attributes:[.posixPermissions:0o644])}
   for name in ["thermo-trace","thermo-agent"]{
@@ -709,7 +712,7 @@ enum Updater {
  }
  private static func coordinateLocked(_ s:Settings,_ o:inout RunOptions,say:@escaping(String)->Void)throws->RunResult{
   try prepareState(s)
-  if s.simulate{try prepareSimulationRoot(s)}
+  if s.simulate{try prepareSimulationRoot(s,seed:o.mode=="install" || o.mode=="rollback")}
   cleanupStaleJobs(s,except:o.label)
   // Policy of the last transaction again (idempotent): covers a crash between its journal and policy.json.
   if let last=UpdateTransaction.load(s.journalURL){finalize(s,last)}
