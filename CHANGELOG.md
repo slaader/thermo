@@ -5,6 +5,43 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.9.0] - 2026-11-08 (build 104)
+
+### Added
+- **Process focus:** clicking a process in the table switches the CPU, GPU, Memory and Cores cards to
+  that process; a banner above the cards names it. CPU: average over the selected window in % of one
+  core (as in Activity Monitor), share of the whole CPU, busiest core, a "now" ring and a 10-minute
+  trend. GPU: queue time over the window and over the last second, share of the attributed GPU time and
+  a trend. Memory: physical footprint (Activity Monitor's Memory column), share of physical memory and a
+  trend. Cores: the process's average per core group. Clicking the row again or "All processes"
+  returns to the whole Mac. The trend starts at the selection (CPU is seeded from the 60 s sparkline).
+  Memory is readable for processes of the signed-in user; system/root processes show why it is missing.
+- **Sampling rate** next to "average": 4, 2 or 1 Hz (default 4, stored as `sampleHz` in the app
+  defaults). It sets how often this Mac reads CPU counters, sensors, GPU and memory, refreshes the
+  window and the menu bar, and feeds the pull API. The scheduler breakdown (thermo-trace) keeps its
+  250 ms frames, so process and per-core attribution and the 1/5/10/30 s windows stay exact. A remote
+  host shows its own rate (the control is read-only there).
+- Disks card: from 3 disks two columns with compact rows (name, size, bar, used % · free · SSD
+  temperature); up to 6 disks fit, more are counted as "+N more".
+
+### Changed
+- 1-second readings (pull API `samples`) are weighted by the time each sample covers, so averages are
+  the same at 4, 2 and 1 Hz. New optional field `covered` (seconds sampled in that second, normally 1);
+  minute rows weight seconds by it (by `n`/4 for older peers). At 2 Hz and 1 Hz `n` is 2 or 1 and the
+  per-second maxima are the maxima of 2 or 1 samples (at 1 Hz the max equals the average of that second).
+  Minute averages are unchanged. Home Hub needs no change: it reads `t`, the averages and maxima and
+  ignores `n`.
+- New optional wire fields: `sampleHz` in the shared snapshot (the source's rate; older sources mean 4)
+  and `memoryBytes` in a shared process row (only for processes the client selected).
+- Lower CPU and memory use. SMC sensors (~300 keys on a Studio) are read in a rotating sweep: each read
+  refreshes 1/8 of the keys plus the four hottest keys of each temperature group and all fan/SSD keys,
+  so every key is at most 2 s old; the four previously hottest keys are fresh, while a newly hottest key
+  can lag until its next slice (~1.3 ms instead of ~8 ms CPU per read). Wake and rate changes force a
+  full sweep. Hidden or covered panels drop their frame raster. Rounded boxes are plain CoreGraphics paths and the selected-process color is resolved once per frame.
+  With all windows hidden and nothing selected, the per-core/process render is skipped. The fallback
+  process-scan buffer exists only while the breakdown is unavailable, and freed malloc pages are
+  returned to the system every 30 s.
+
 ## [0.8.1] - 2026-11-08 (build 103)
 
 ### Added
