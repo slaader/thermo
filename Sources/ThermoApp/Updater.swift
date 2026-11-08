@@ -1140,11 +1140,28 @@ final class UpdateMonitor {
  /// Asks the user whether to install the offered version now (Yes / Cancel); the closure reports the answer.
  var confirm:((Updater.Check,@escaping (Bool)->Void)->Void)?
  /// Set just before the coordinator starts from the GUI, so the relaunched app (a --background
- /// LaunchAgent) reopens the main window instead of seeming to vanish. Honoured for 30 min.
- static let reopenKey="reopenMainAfterUpdate"
- static func takeReopenRequest()->Bool{
-  let d=UserDefaults.standard;let at=d.double(forKey:reopenKey);d.removeObject(forKey:reopenKey)
-  return at>0 && Date().timeIntervalSince1970-at<1800
+ /// LaunchAgent) reopens the main window instead of seeming to vanish. Honoured for 30 min. The mark
+ /// names the run and is cleared only once that run has a result, so it survives a failed health
+ /// check: the candidate app and, after a rollback, the restored app both reopen the window.
+ static let reopenKey="reopenMainAfterUpdate",reopenRunKey="reopenMainRunID"
+ static func reopenRequest()->String?{
+  let d=UserDefaults.standard,at=d.double(forKey:reopenKey)
+  guard at>0,Date().timeIntervalSince1970-at<1800,let run=d.string(forKey:reopenRunKey),!run.isEmpty else{clearReopen();return nil}
+  return run
+ }
+ static func clearReopen(){UserDefaults.standard.removeObject(forKey:reopenKey);UserDefaults.standard.removeObject(forKey:reopenRunKey)}
+ /// Waits (off the main thread) for the run's result, then reports it once and clears the mark.
+ func reportReopenedRun(_ run:String){
+  queue.async{[weak self] in
+   let r=Updater.waitForRun(Updater.Settings(args:CLIArgs()),run,deadline:600)
+   DispatchQueue.main.async{guard let self else{return}
+    Self.clearReopen()
+    guard let r else{return}
+    let v=AppVersion.current,now="\(v.version ?? "?") (build \(v.build.map(String.init) ?? "?"))"
+    if (r["result"] as? String)=="installed"{self.onMessage?((self.en ? "Thermo updated to ":"Thermo aktualizováno na ")+now)}
+    else{self.onMessage?((self.en ? "The update did not finish (\(r["result"] as? String ?? "?")); Thermo runs ":"Aktualizace se nedokončila (\(r["result"] as? String ?? "?")); Thermo běží ve verzi ")+now)}
+   }
+  }
  }
  private var timer:Timer?
  private let queue=DispatchQueue(label:"cz.thermo.updates",qos:.utility)
@@ -1220,13 +1237,13 @@ final class UpdateMonitor {
  /// LaunchAgent (ending this process); anything else is shown in the icon and a brief message.
  private func install(_ c:Updater.Check){
   set(.updating(c.offered))
-  UserDefaults.standard.set(Date().timeIntervalSince1970,forKey:Self.reopenKey)
   queue.async{[weak self] in
    let s=Updater.Settings(args:CLIArgs())
    var failure:String?
    do{
     try Updater.probeLock(s)
     var o=Updater.RunOptions();o.mode="install";o.expectBuild=c.manifest.build
+    UserDefaults.standard.set(o.runID,forKey:Self.reopenRunKey);UserDefaults.standard.set(Date().timeIntervalSince1970,forKey:Self.reopenKey)
     try Updater.launchDetached(s,o)
     let r=Updater.waitForRun(s,o.runID,deadline:1800)
     let result=r?["result"] as? String ?? "timeout"
@@ -1234,7 +1251,7 @@ final class UpdateMonitor {
    }catch{failure=Self.reason(error)}
    DispatchQueue.main.async{guard let self else{return}
     self.available=nil
-    if let failure{UserDefaults.standard.removeObject(forKey:Self.reopenKey);self.set(.error(failure));self.onMessage?((self.en ? "Update not installed: ":"Aktualizace nebyla nainstalována: ")+failure)}
+    if let failure{Self.clearReopen();self.set(.error(failure));self.onMessage?((self.en ? "Update not installed: ":"Aktualizace nebyla nainstalována: ")+failure)}
     else{self.set(.idle)}
    }
   }

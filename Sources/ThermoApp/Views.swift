@@ -113,6 +113,9 @@ final class MonitorCanvas:NSView {
  private var bigCPU = -1.0,bigGPU = -1.0,bigAt:UInt64=0,bigSeconds=0
  private var tableRect=NSRect(x:20,y:510,width:940,height:312)
  private var bubbleClose:NSRect?
+ private var bubbleRect:NSRect?,bubbleLive:NSRect?
+ private var bubbleRowHits:[(NSRect,OwnerKey)]=[]
+ private var visibleRows=8
  var onCoreClose:(()->Void)?
  var lastCPUms=0.0
  init(kind:Kind,state:ViewState,size:NSSize) {
@@ -245,7 +248,7 @@ final class MonitorCanvas:NSView {
    headerHits.append((NSRect(x:x,y:r.minY+34,width:w,height:25),sort))
   }
   if !compact {label("Známý čas · 60 s",sparkX,r.minY+39,11,theme.muted,.semibold,width:150)}
-  let top=r.minY+66,rowHeight:CGFloat=24,count=max(0,Int((r.height-88)/rowHeight))
+  let top=r.minY+66,rowHeight:CGFloat=24,count=max(0,Int((r.height-88)/rowHeight));visibleRows=max(1,count)
   let start=min(scrollOffset,max(0,rows.count-count))
   for (i,row) in rows.dropFirst(start).prefix(count).enumerated() {
    let y=top+CGFloat(i)*rowHeight,hit=NSRect(x:r.minX+8,y:y-1,width:r.width-16,height:23)
@@ -376,8 +379,15 @@ final class MonitorCanvas:NSView {
  }
  override func mouseDown(with event:NSEvent) {
   let p=convert(event.locationInWindow,from:nil);lastInteraction=thermo_now_ns()
-  if kind == .dashboard,let close=bubbleClose,close.contains(p){coreID=nil;bubbleClose=nil;onCoreClose?();needsDisplay=true}
-  else if let hit=coreHits.first(where:{$0.0.contains(p)}) {if kind == .dashboard && coreID==hit.1{coreID=nil;onCoreClose?();needsDisplay=true}else{onCore?(hit.1)}}
+  if kind == .dashboard,coreID != nil,let bubble=bubbleRect,bubble.contains(p){
+   // The bubble covers the dashboard: only its own controls react.
+   if let close=bubbleClose,close.contains(p){closeBubble()}
+   else if let live=bubbleLive,live.contains(p){showLive()}
+   else if let hit=historyHits.first(where:{$0.0.contains(p)}){selectedHistory=hit.1;needsDisplay=true}
+   else if let hit=bubbleRowHits.first(where:{$0.0.contains(p)}){state.select(hit.1);needsDisplay=true}
+   return
+  }
+  if let hit=coreHits.first(where:{$0.0.contains(p)}) {if kind == .dashboard && coreID==hit.1{closeBubble()}else{if kind == .dashboard{selectedHistory=nil};onCore?(hit.1)}}
   else if let hit=historyHits.first(where:{$0.0.contains(p)}){selectedHistory=hit.1;needsDisplay=true}
   else if let hit=headerHits.first(where:{$0.0.contains(p)}) {
    if state.sort==hit.1{state.ascending.toggle()}else{state.sort=hit.1;state.ascending=hit.1 == .name || hit.1 == .pid}
@@ -390,7 +400,7 @@ final class MonitorCanvas:NSView {
   guard kind == .processes || (kind == .dashboard && tableRect.contains(p)) else{super.scrollWheel(with:event);return}
   scrollRemainder += Double(event.scrollingDeltaY)/(event.hasPreciseScrollingDeltas ? 12 : 1)
   let delta=Int(scrollRemainder);scrollRemainder -= Double(delta)
-  scrollOffset=max(0,min(max(0,rows.count-8),scrollOffset-delta));lastInteraction=thermo_now_ns();needsDisplay=true
+  scrollOffset=max(0,min(max(0,rows.count-visibleRows),scrollOffset-delta));lastInteraction=thermo_now_ns();needsDisplay=true
  }
 }
 
@@ -436,7 +446,7 @@ extension MonitorCanvas {
   tableRect=NSRect(x:20,y:668,width:1160,height:276)
   processTable(tableRect)
   footer(954)
-  if let coreID{coreBubble(coreID)}else{bubbleClose=nil}
+  if let coreID{coreBubble(coreID)}else{bubbleClose=nil;bubbleRect=nil;bubbleLive=nil;bubbleRowHits=[]}
  }
 
  /// Big numbers are averages over the selected window and refresh at most every 5 s.
@@ -595,12 +605,13 @@ extension MonitorCanvas {
   card(r);let t=theme
   label(tr("GPU · KDO HO POUŽÍVÁ","GPU · WHO USES IT"),r.minX+18,r.minY+16,12,t.muted,.semibold,width:200)
   label(tr("\(window_s) s · po procesech","\(window_s) s · per process"),r.maxX-150,r.minY+17,10,t.muted,width:134,alignRight:true)
-  let list=gpuConsumersForWindow
+  let list=gpuConsumersForWindow,attributed=snapshot.gpuAttributedPercent
+  // Driver queue time per process: shares of the attributed total, not occupancy (queues may overlap
+  // and sum above 100 %), so the bar never implies idle capacity (Docs/DATA-0.8.md).
   let bar=NSRect(x:r.minX+18,y:r.minY+46,width:r.width-36,height:12);box(bar,t.track,5)
-  var x=bar.minX
-  for c in list where c.percent>0{let w=bar.width*CGFloat(min(100,c.percent)/100);guard x+w<=bar.maxX+0.5 else{break};box(NSRect(x:x,y:bar.minY,width:max(1,w),height:bar.height),processPalette[c.color].withAlphaComponent(state.process==nil || state.process==c.key ? 1:0.3),2);x+=w}
-  let attributed=snapshot.gpuAttributedPercent
-  label(attributed.map{String(format:tr("%.0f %% GPU času obsazeno · zbytek volný","%.0f %% of GPU time used · rest idle"),min(100,$0))} ?? tr("Zdroj GPU času po procesech není dostupný","Per-process GPU time is not available"),r.minX+18,r.minY+64,11,t.muted,width:r.width-36)
+  let sum=max(0.0001,list.reduce(0){$0+max(0,$1.percent)});var x=bar.minX
+  if attributed != nil{for c in list where c.percent>0{let w=bar.width*CGFloat(c.percent/sum);box(NSRect(x:x,y:bar.minY,width:max(1,w),height:bar.height),processPalette[c.color].withAlphaComponent(state.process==nil || state.process==c.key ? 1:0.3),2);x+=w}}
+  label(attributed.map{String(format:tr("Součet GPU času procesů %.0f %% · odhad ovladače, může přesáhnout 100 %%","Sum of process GPU time %.0f %% · driver estimate, may exceed 100 %%"),$0)} ?? tr("Zdroj GPU času po procesech není dostupný","Per-process GPU time is not available"),r.minX+18,r.minY+64,11,t.muted,width:r.width-36)
   for (i,c) in list.prefix(6).enumerated(){
    let y=r.minY+92+CGFloat(i)*24,dim=state.process != nil && state.process != c.key,color=processPalette[c.color].withAlphaComponent(dim ? 0.35:1)
    if state.process==c.key{box(NSRect(x:r.minX+10,y:y-2,width:r.width-20,height:22),t.selection,5)}
@@ -612,7 +623,7 @@ extension MonitorCanvas {
   }
   if list.isEmpty && attributed != nil{label(tr("GPU teď nikdo nepoužívá.","Nobody is using the GPU right now."),r.minX+18,r.minY+96,12,t.muted,width:r.width-36)}
   label(tr("Jednotlivá GPU jádra macOS nezveřejňuje.","macOS does not expose individual GPU cores."),r.minX+18,r.maxY-40,10,t.muted,width:r.width-36)
-  label(tr("Místo nich podíl GPU času po procesech (odhad ovladače).","Shown instead: GPU time per process (driver estimate)."),r.minX+18,r.maxY-24,10,t.muted,width:r.width-36)
+  label(tr("Místo nich čas ve frontách GPU po procesech; 100 % = jedna GPU-sekunda za sekundu.","Shown instead: GPU queue time per process; 100 % = one GPU-second per second."),r.minX+18,r.maxY-24,10,t.muted,width:r.width-36)
  }
  private var gpuConsumersForWindow:[GPUConsumer]{
   if let w=snapshot.gpuWindows.first(where:{$0.seconds==window_s}),snapshot.gpuWindowSeconds != window_s{return w.consumers.map(GPUConsumer.init)}
@@ -623,11 +634,13 @@ extension MonitorCanvas {
   label(tr("DISKY","DISKS"),r.minX+18,r.minY+16,12,t.muted,.semibold,width:100)
   label(tr("obnova 15 s","refresh 15 s"),r.maxX-120,r.minY+17,10,t.muted,width:104,alignRight:true)
   guard !snapshot.disks.isEmpty else{label(snapshot.remoteAge != nil ? tr("Disky pošle až Thermo 0.8 na hostiteli.","Disks need Thermo 0.8 on the host.") : tr("Načítám disky…","Loading disks…"),r.minX+18,r.minY+50,12,t.muted,width:r.width-36);return}
+  let rowH:CGFloat=56,fit=max(1,Int((r.height-44)/rowH)),shown=snapshot.disks.prefix(fit)
+  if snapshot.disks.count>fit{label(tr("+\(snapshot.disks.count-fit) další","+\(snapshot.disks.count-fit) more"),r.maxX-210,r.minY+17,10,t.muted,width:80,alignRight:true)}
   var y=r.minY+44
-  for d in snapshot.disks.prefix(3){
+  for d in shown{
    label(d.name,r.minX+18,y,13,t.ink,.semibold,width:170);label(bytesTB(d.total),r.minX+18+min(170,textWidth(d.name,13,.semibold))+8,y+1,11,t.muted,width:80)
    if let temp=d.temperature ?? (snapshot.disks.count==1 && snapshot.hardware.ssd_temp.isFinite ? snapshot.hardware.ssd_temp:nil){_=pill(String(format:"SSD %.0f °C",temp),right:r.maxX-16,y-2,tempTint(temp))}
-   let bar=NSRect(x:r.minX+18,y:y+24,width:r.width-36,height:10);box(bar,t.track,4)
+   let bar=NSRect(x:r.minX+18,y:y+21,width:r.width-36,height:9);box(bar,t.track,4)
    if d.total>0{
     var x=bar.minX
     let parts:[(UInt64,NSColor)] = d.dataUsed != nil ? [(d.dataUsed!,NSColor.systemBlue),(d.systemUsed ?? 0,NSColor.systemBlue.withAlphaComponent(0.5))] : [(d.used,NSColor.systemBlue)]
@@ -636,8 +649,8 @@ extension MonitorCanvas {
    let usedPct=d.total>0 ? Double(d.used)/Double(d.total)*100 : 0
    var line=String(format:tr("obsazeno %.0f %% · %@ z %@","used %.0f %% · %@ of %@"),usedPct,bytesTB(d.used),bytesTB(d.total))
    if let data=d.dataUsed{line+=" · Data \(bytesTB(data)) · "+tr("systém ","system ")+bytesTB(d.systemUsed ?? 0)}
-   label(line,r.minX+18,y+40,10,t.muted,width:r.width-36)
-   y+=66
+   label(line,r.minX+18,y+35,10,t.muted,width:r.width-36)
+   y+=rowH
   }
  }
  private func processTable(_ r:NSRect){
@@ -652,7 +665,7 @@ extension MonitorCanvas {
    label(title+suffix,x,r.minY+46,11,t.muted,.semibold,width:w)
    if let sort{headerHits.append((NSRect(x:x,y:r.minY+41,width:w,height:24),sort))}
   }
-  let top=r.minY+72,rowHeight:CGFloat=24,count=max(0,Int((r.height-100)/rowHeight))
+  let top=r.minY+72,rowHeight:CGFloat=24,count=max(0,Int((r.height-100)/rowHeight));visibleRows=max(1,count)
   let start=min(scrollOffset,max(0,rows.count-count)),ge=snapshot.traceAvailable && snapshot.rolling.attributionCoverage<0.9999 ? "≥" : ""
   for (i,row) in rows.dropFirst(start).prefix(count).enumerated(){
    let y=top+CGFloat(i)*rowHeight,hit=NSRect(x:r.minX+8,y:y-1,width:r.width-16,height:23)
@@ -667,7 +680,7 @@ extension MonitorCanvas {
    rowHits.append((hit,row.key))
   }
   if rows.isEmpty{label(snapshot.traceAvailable ? tr("Sbírám první interval…","Collecting the first interval…") : snapshot.traceStatus,x0,top+12,12,t.muted,width:r.width-36)}
-  label(tr("¹ jádra: 1,00 = 100 % jednoho jádra · ≥ = známé minimum · ² podíl GPU času, 100 % = celé GPU · klik na řádek zvýrazní proces v jádrech i v GPU","¹ cores: 1.00 = 100 % of one core · ≥ = known minimum · ² share of GPU time, 100 % = whole GPU · click a row to highlight it in cores and GPU"),x0,r.maxY-22,10,t.muted,width:r.width-36)
+  label(tr("¹ jádra: 1,00 = 100 % jednoho jádra · ≥ = známé minimum · ² čas ve frontách GPU (odhad), 100 % = jedna GPU-sekunda za sekundu · klik na řádek zvýrazní proces","¹ cores: 1.00 = 100 % of one core · ≥ = known minimum · ² GPU queue time (estimate), 100 % = one GPU-second per second · click a row to highlight the process"),x0,r.maxY-22,10,t.muted,width:r.width-36)
  }
  private func footer(_ y:CGFloat){
   let t=theme,h=snapshot.hardware
@@ -679,6 +692,7 @@ extension MonitorCanvas {
   label(trace,20,y+20,10,t.muted,width:800)
   label(appVersionLabel,900,y+20,10,t.muted,width:280,alignRight:true)
  }
+ func closeBubble(){coreID=nil;selectedHistory=nil;bubbleClose=nil;bubbleRect=nil;bubbleLive=nil;bubbleRowHits=[];onCoreClose?();needsDisplay=true}
  /// Core detail as a bubble inside the window (no separate panel).
  private func coreBubble(_ id:Int){
   let r=NSRect(x:30,y:500,width:470,height:400)
@@ -686,9 +700,11 @@ extension MonitorCanvas {
   let shadow=NSShadow();shadow.shadowBlurRadius=24;shadow.shadowOffset=NSSize(width:0,height:-6);shadow.shadowColor=NSColor.black.withAlphaComponent(0.45);shadow.set()
   box(r,theme.dark ? NSColor(white:0.13,alpha:0.98) : NSColor(white:0.99,alpha:0.98),16)
   NSGraphicsContext.restoreGraphicsState()
-  let saved=glass;let rects=cardRects
+  historyHits=[];let first=rowHits.count
   detailBody(r)
-  cardRects=rects;_=saved
+  bubbleRowHits=Array(rowHits[first...]);rowHits.removeSubrange(first...)
+  bubbleRect=r
   let close=NSRect(x:r.maxX-34,y:r.minY+10,width:24,height:24);label("✕",close.minX+6,close.minY+3,13,theme.muted,.semibold,width:20);bubbleClose=close
+  if selectedHistory != nil{let live=NSRect(x:r.maxX-118,y:r.minY+12,width:76,height:22);box(live,cpuTint.withAlphaComponent(0.2),11);label(tr("● Živě","● Live"),live.minX+12,live.minY+3,12,cpuTint,.semibold,width:60);bubbleLive=live}else{bubbleLive=nil}
  }
 }

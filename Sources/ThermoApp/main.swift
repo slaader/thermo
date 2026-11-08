@@ -170,10 +170,9 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.wake()}
   NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main){[weak self] _ in self?.panels.forEach{$0.clamp()}}
   telemetry.start()
-  let reopened=UpdateMonitor.takeReopenRequest()
-  if reopened || !CommandLine.arguments.contains("--background"){showMain()}
-  if reopened{let v=AppVersion.current;let text=(L.language=="en" ? "Thermo updated to ":"Thermo aktualizováno na ")+"\(v.version ?? "?") (build \(v.build.map(String.init) ?? "?"))"
-   DispatchQueue.main.asyncAfter(deadline:.now()+0.5){[weak self] in TransientMessage.show(text,anchor:self?.updateButton)}}
+  let reopenRun=UpdateMonitor.reopenRequest()
+  if reopenRun != nil || !CommandLine.arguments.contains("--background"){showMain()}
+  if let reopenRun{updates.reportReopenedRun(reopenRun)}
   updateVisibility()
  }
  var panels:[PanelController] {Array(widgets.values)+(main.map{[$0]} ?? [])+(core.map{[$0]} ?? [])+(gpuDetail.map{[$0]} ?? [])+(powerDetail.map{[$0]} ?? [])}
@@ -190,7 +189,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.main===p else{return};self.main?.window.delegate=nil;self.main?.window.contentView=nil;self.main=nil;self.updateButton=nil;self.updateVisibility()} }
    let control=NSSegmentedControl(labels:["1 s","5 s","10 s","30 s"],trackingMode:.selectOne,target:self,action:#selector(changeWindow(_:)))
    control.frame=NSRect(x:820,y:17,width:196,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
-   let avg=NSTextField(labelWithString:L.language=="en" ? "average window":"okno průměru");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:690,y:22,width:122,height:16);p.canvas.addSubview(avg)
+   let avg=NSTextField(labelWithString:L.language=="en" ? "average window":"okno průměru");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:742,y:22,width:72,height:16);avg.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(avg)
    p.canvas.addSubview(control);segmented=control
    let hold=NSButton(checkboxWithTitle:L.text("Podržet řazení"),target:self,action:#selector(freezeOrder));hold.frame=NSRect(x:880,y:680,width:150,height:24);p.canvas.addSubview(hold);freeze=hold
    let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:1036,y:679,width:132,height:25);Glass.style(clear);p.canvas.addSubview(clear)
@@ -198,7 +197,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:292,y:16,width:170,height:30);Glass.style(add);p.canvas.addSubview(add)
    let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:472,y:16,width:120,height:30);Glass.style(accounts);p.canvas.addSubview(accounts)
    let language=NSPopUpButton(frame:NSRect(x:1028,y:16,width:76,height:30));language.addItems(withTitles:["CZ","EN"]);language.selectItem(at:L.language=="en" ? 1:0);language.target=self;language.action=#selector(changeLanguage(_:));p.canvas.addSubview(language);languagePicker=language
-   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:602,y:16,width:150,height:30);Glass.style(remove);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
+   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:602,y:16,width:136,height:30);Glass.style(remove);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
    // Update control, top-right corner (same code path as the app menu item).
    let upd=UpdateButton(frame:NSRect(x:1148,y:16,width:30,height:30));upd.onClick={[weak self] in self?.updates.userAction()}
    p.canvas.addSubview(upd);updateButton=upd;refreshUpdateItem()
