@@ -29,8 +29,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   any change, so a cached sudo ticket never counts; otherwise exit 11 and nothing is changed.
 - `Tools/install-local.sh` asks every question and checks every prerequisite first, then runs the
   local install as one journaled transaction on the update engine (atomic app exchange, one root
-  step that also raises the downgrade floor, unconditional helper restore, recovery on the next
-  run, status and app start, final-state verification). Collector health is checked before and
+  step that also raises the downgrade floor, a durable backup of the previous root installer, trust
+  keys, collector script and sudoers rule that every undo restores together with the helpers,
+  recovery on the next run, status and app start, final-state verification including the root
+  files). Collector health is checked before and
   after every update (stopped collectors are restarted, or the update refuses with exit 17).
 - Reproducible root helpers, a build receipt with the source revision, and `Tools/publish-release.sh`,
   which writes the static Caddy feed layout, refuses stale or unsigned-key builds, and validates the

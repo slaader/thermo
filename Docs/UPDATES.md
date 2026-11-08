@@ -363,35 +363,55 @@ It is a thin wrapper:
      `sudo -n /bin/zsh -f -c "<install-bootstrap.sh>"`. It installs the helpers through the staged
      `thermo-update-root bootstrap-helpers` (journaled store; the floor rises to the bundle's build
      first), then the root installer, keys and collector script, then the optional sudoers rule
-     (validated before and in place). If the bootstrap itself fails it restores the previous helpers
-     (always, also after a failed `bootstrap-helpers`), root files and sudoers state. That is only
-     the second line of defence.
+     (validated before and in place).
+     - Before the first root file changes, the complete previous root state goes into one
+       root-owned backup directory, `update/rootfiles.prev`, tagged with the transaction id. It holds
+       `thermo-update-root`, `update-keys.txt`, `install-collector.sh`, the sudoers rule, and "absent"
+       markers for missing ones. It is written in a temporary directory, synced, and renamed into
+       place.
+     - The files are then replaced one by one (copy and rename each).
+     - If the bootstrap fails cooperatively, it restores the previous helpers (always, also after a
+       failed `bootstrap-helpers`) and that root state itself. That is only the second line of
+       defence.
+     - Before running the root step, the user side durably writes a `root-step-attempt` marker in
+       the transaction directory; `root-step-skipped` records that sudo refused it before anything
+       ran.
    - **App**: exchanged with `RENAME_SWAP`; a first install moves in with `RENAME_EXCL`. So
      `/Applications/Thermo.app` is never missing, except during the journaled two-rename fallback
      on volumes without swap support, which recovery repairs. Old and new bundles are identified
      by **inode**, so reinstalling the same build number is recoverable too.
-   - **Undo** (any failed step, failed health check, crash or kill, also of the bootstrap shell):
-     swap the app back and **always** restore the previous helper pair. In this context the restore
-     uses `install-bootstrap.sh --restore`, a staged root-owned copy of the bundle's
-     `thermo-update-root` run with the terminal's sudo, so it also works where no root installer
-     exists yet. It falls back to the sudoers-rule path. A first install that fails leaves no app.
+   - **Undo** (any failed step, failed health check, crash or kill, also of the bootstrap shell
+     in the middle of the root-file replacement): swap the app back and restore the **whole**
+     previous root state, so root files, keys and helpers always match the app that ends up
+     installed.
+     - Once the root step may have run, the only accepted undo is `install-bootstrap.sh --restore
+       --txn <id>`, run with the terminal's sudo. It puts back the complete backed-up set (root
+       installer, trust keys, collector script, sudoers rule) and then the previous helper pair
+       (from the store, through a staged root-owned copy of the bundle's `thermo-update-root`, so it
+       works where no root installer exists yet). It is idempotent.
+     - The undo counts as done only when helpers, collectors **and root files** match the state
+       recorded before the transaction (`rootFilesBefore` in the journal).
+     - Without the terminal's sudo (e.g. recovery at app start) the helpers can be restored by rule,
+       but not the root files. The transaction then stays pending (exit 16) until `install-local`
+       runs again and recovers first.
+     - A first install that fails leaves no app, and its root installer and keys are removed again.
    - **Health**: the new build, the collectors running, the agent running (unless
      `THERMO_INSTALL_DEFER_START=1`).
    - **Final-state check** before reporting `installed` or a restore: the app at the destination
-     (inode and version), the helper pair, and the collectors. A mismatch is reported as
+     (inode and version), the helper pair, the collectors and, for local installs, the root files.
+     After an install, the root installer, collector script and trusted keys must be the installed
+     app's. After an undo, they must be exactly the previous ones. A mismatch is reported as
      `rollback_incomplete` (exit 16).
    - **Recovery** of an interrupted local install runs on the next `install-local`, on
      `thermo update status` and at app start (with the sudoers rule), exactly like an update.
      Local installs do not touch the update policy (quarantine, stale-feed floor).
-   - Root installer files, keys and the sudoers rule installed by a successful root step stay in
-     place if a later step (e.g. the health check) fails. They are compatible with either app.
 3. On success, the optional `thermo` link on PATH.
 
 `THERMO_INSTALL_SIMULATE=<dir>` (marked with `.thermo-simulation-root`) runs the same transaction
 without sudo, launchd, LaunchServices or process kills. It uses the update simulation layout:
 `<dir>/Thermo.app`, `<dir>/root`, `<dir>/sudoers.d`, `<dir>/.thermo-updates`. Test options go in
 `THERMO_INSTALL_TEST_ARGS`:
-- `--test-bootstrap-fail validate|after-helpers|kill-after-helpers|root-files|sudoers`
+- `--test-bootstrap-fail validate|after-helpers|kill-after-helpers|root-files|kill-after-root-file-1|-2|-3|sudoers|kill-after-sudoers`
 - `--test-root-crash <point>`
 - `--test-inject crash-after:<step>|fail:<step>`
 - `--test-no-sudo`, `--test-fail-health`, `--test-no-atomic-swap`
@@ -402,12 +422,18 @@ The simulation tests inject each of these:
 - no sudo, and a failed health check;
 - failed renames, atomic and two-step (the gap between the two renames);
 - a coordinator kill after every transaction step;
-- every step of a first install.
+- every step of a first install;
+- a SIGKILL after each root-file rename and after the sudoers write. These use an app whose trust
+  keys (K2), `thermo-update-root` and collector script really differ and whose helpers are the
+  same. A failed health check and coordinator kills after a completed root step are covered too.
+  After recovery the root installer, keys, collector script and sudoers rule are the previous ones,
+  a K2-signed helper update is refused, and a K1-signed one (the installed app's key) verifies.
+  After a successful install the reverse holds.
 
 After recovery (by `thermo update status` or by the next install) they check that the app,
 helpers and collectors are the previous ones, or the new ones only if the commit had already
-passed its health check. They also check that a failed root step leaves the root files and sudoers
-unchanged, that the floor never drops, and that a retry works.
+passed its health check. Whenever the old build ends up installed, the root files and sudoers must
+be the previous ones; the floor must never drop, and a retry must work.
 `THERMO_HELPER_PREINSTALLED=1` (`--no-root-step`) skips the root step (bootstrap-remote.sh installs
 the collector itself).
 

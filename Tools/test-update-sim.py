@@ -80,7 +80,7 @@ run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit',
 NEW_REV = run(['git', 'rev-parse', 'HEAD'], cwd=REPO).stdout.strip()
 
 
-def forge(dst, version, build, revision, keys, helper_tag=None, receipt=True):
+def forge(dst, version, build, revision, keys, helper_tag=None, receipt=True, root_tag=None):
     """A copy of Build/Thermo.app relabelled as another release (re-signed ad hoc, fresh receipt)."""
     dst = Path(dst)
     shutil.rmtree(dst.parent, ignore_errors=True)
@@ -91,6 +91,10 @@ def forge(dst, version, build, revision, keys, helper_tag=None, receipt=True):
     info.update(CFBundleShortVersionString=version, CFBundleVersion=str(build), ThermoSourceRevision=revision, ThermoSourceDirty=False, ThermoUpdatePublicKeys=keys)
     with open(dst / 'Contents/Info.plist', 'wb') as f:
         plistlib.dump(info, f)
+    if root_tag:  # different root tools: thermo-update-root bytes and install-collector.sh
+        run(['codesign', '--force', '--identifier', f'cz.sgdovin.Thermo.update-root.{root_tag}', '--sign', '-', dst / 'Contents/Helpers/thermo-update-root'])
+        with open(dst / 'Contents/Resources/install-collector.sh', 'a') as f:
+            f.write(f'\n# variant {root_tag}\n')
     if helper_tag:  # different, validly signed helper bytes → the update needs the root step
         for h in ('thermo-trace', 'thermo-agent'):
             run(['codesign', '--force', '--identifier', f'cz.sgdovin.Thermo.{h}.{helper_tag}', '--sign', '-', dst / 'Contents/Helpers' / h])
@@ -808,16 +812,61 @@ def _():
             for k in ('app', 'build', 'helpers', 'daemons'):
                 check(after[k] == b0[k], f'{label}: {k} changed ({recovered_by})\n before {b0}\n after  {after}\n{r.stdout[-600:]}{r.stderr[-600:]}')
         check(after['daemons'] == 'running', f'{label}: collectors stopped')
-        if r.returncode != 0 and label.split()[0] in ('bootstrap', 'root', 'sudo'):
-            # the root step itself failed: its own rollback keeps root files and sudoers as they were
+        if after['build'] == 99:
+            # whatever failed: root installer, keys, collector script and sudoers are the previous ones
             for k in ('update-root', 'keys', 'collector', 'sudoers'):
-                check(after[k] == b0[k], f'{label}: {k} changed by a failed root step')
+                check(after[k] == b0[k], f'{label}: {k} not restored ({recovered_by})')
         check(not journal_pending(d), f'{label}: journal still pending after recovery')
         check(floor_after >= 99, f'{label}: floor lowered')
         check(r.returncode != 0 or 'Result: installed' in r.stdout, f'{label}: success claimed without "installed"')
         # a clean retry works
         r2 = install_local(d, NEW, sudoers='1')
         check(r2.returncode == 0 and snapshot_state(d)['helpers'] == NEW_HELPERS and snapshot_state(d)['build'] == 100, f'{label}: retry {r2.stdout[-400:]}{r2.stderr[-400:]}')
+
+
+NEW2 = forge(WORK / 'apps/new2/Thermo.app', '0.7.1', 100, NEW_REV, [OTHER_PUB], root_tag='k2')  # other keys + root tools, same helpers
+_m = base64.b64decode(json.loads((FEED / 'stable.json').read_text())['manifest'])
+(WORK / 'm-feed.json').write_bytes(_m)
+ENV_K2 = WORK / 'env-k2.json'
+ENV_K2.write_text(run(['swift', ROOT / 'Tools/release-key.swift', 'seal', WORK / 'm-feed.json', '--key-file', OTHER]).stdout)
+
+
+def next_update_verifies(d, key_env, label):
+    """A signed helper update (build 100, new helpers) through the root installer: exit 0 = verified."""
+    r = root_call(d, 'install-helpers', '--envelope', key_env, '--trace', NEW / 'Contents/Helpers/thermo-trace', '--agent', NEW / 'Contents/Helpers/thermo-agent',
+                  '--trace-sha', NEW_HELPERS[0], '--agent-sha', NEW_HELPERS[1], '--uid', str(os.getuid()))
+    return r
+
+
+@case('local install (simulated): SIGKILL after each root-file rename / the sudoers write restores the whole previous root state; the next update verifies with the installed app\'s keys')
+def _():
+    cases = [(f'--test-bootstrap-fail {k}', 1) for k in ('kill-after-root-file-1', 'kill-after-root-file-2', 'kill-after-root-file-3', 'kill-after-sudoers')]
+    cases += [('--test-fail-health', 13), ('--test-inject crash-after:helpers', 70), ('--test-inject crash-after:start-agent', 70)]
+    for args, code in cases:
+        d = sim_dir('k2-' + args.split()[-1].replace(':', '-'))
+        check(install_local(d, OLD).returncode == 0, f'{args}: base')
+        before = snapshot_state(d)
+        r = install_local(d, NEW2, test_args=args, sudoers='1')
+        check(r.returncode == code, f'{args}: exit {r.returncode} (expected {code}): {r.stdout[-500:]}{r.stderr[-400:]}')
+        if journal_pending(d) or r.returncode == 70:
+            s1 = local_status(d)
+            check(s1.returncode == 0, f'{args}: recovery {s1.returncode} {s1.stdout[-300:]}')
+        after = snapshot_state(d)
+        for k in ('app', 'build', 'helpers', 'daemons', 'update-root', 'keys', 'collector', 'sudoers'):
+            check(after[k] == before[k], f'{args}: {k} not restored\n before {before}\n after  {after}')
+        check(not journal_pending(d), f'{args}: pending')
+        # The installed app (99) trusts K1: a K2-signed update is refused, a K1-signed one verifies.
+        r = next_update_verifies(d, ENV_K2, args)
+        check(r.returncode == 3 and 'signature' in r.stderr, f'{args}: K2 accepted after rollback: {r.returncode} {r.stderr}')
+        r = next_update_verifies(d, FEED / 'stable.json', args)
+        check(r.returncode == 0 and helpers(d) == NEW_HELPERS, f'{args}: K1-signed update rejected after rollback: {r.returncode} {r.stderr}')
+    # Success: root now trusts exactly what the installed app (K2) trusts.
+    d = sim_dir('k2-success')
+    check(install_local(d, OLD).returncode == 0, 'base')
+    r = install_local(d, NEW2, sudoers='1')
+    check(r.returncode == 0, r.stdout + r.stderr)
+    check(next_update_verifies(d, FEED / 'stable.json', 'ok').returncode == 3, 'K1 still trusted after installing a K2 app')
+    check(next_update_verifies(d, ENV_K2, 'ok').returncode == 0, 'K2-signed update rejected after installing a K2 app')
 
 
 @case('local install (simulated): killed mid-install, the NEXT install-local recovers first and then installs')
@@ -843,6 +892,8 @@ def _():
         check(b in (None, 99), f'{c}: {b}')
         if b == 99:
             check(helpers(d) == OLD_HELPERS and daemons(d) == 'running', f'{c}: installed without its helpers')
+        else:
+            check(not (d / 'root/thermo-update-root').exists() and not (d / 'root/update-keys.txt').exists(), f'{c}: aborted first install left root tools/keys')
         r = install_local(d, OLD)
         check(r.returncode == 0 and build_of(d / 'Thermo.app') == 99, f'{c}: retry {r.stderr[-300:]}')
 
