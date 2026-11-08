@@ -45,7 +45,7 @@ def check(cond, what):
 
 def case(name):
     def wrap(f):
-        if ONLY and ONLY not in name and not name.startswith('publish: release'):  # the release is the client tests' fixture
+        if ONLY and ONLY not in name and not name.startswith('publish: release'):  # fixtures  # the release is the client tests' fixture
             return f
         start = time.time()
         try:
@@ -106,6 +106,7 @@ def forge(dst, version, build, revision, keys, helper_tag=None, receipt=True):
 OLD = forge(WORK / 'apps/old/Thermo.app', '0.7.0', 99, OLD_REV, [PUB])
 NEW = forge(WORK / 'apps/new/Thermo.app', '0.7.1', 100, NEW_REV, [PUB], helper_tag='v100')
 FEED = WORK / 'feed'
+FEED_SAME = WORK / 'feed-same-helpers'  # same release without a helper change (detached coordinator tests)
 
 
 def publish(app, *extra, out=FEED):
@@ -160,6 +161,62 @@ def _():
     check(m['helpers']['traceSha256'] == sha(NEW / 'Contents/Helpers/thermo-trace'), 'helper hash')
 
 
+@case('publish: release without helper change (fixture for detached tests)')
+def _():
+    same = forge(WORK / 'apps/same/Thermo.app', '0.7.1', 100, NEW_REV, [PUB])
+    r = publish(same, out=FEED_SAME)
+    check(r.returncode == 0, r.stderr + r.stdout)
+
+
+def clone_variant(files, label):
+    """Commit changed files in the clone, return the new revision (reset afterwards with reset_clone)."""
+    for name, text in files.items():
+        (REPO / name).write_text(text)
+    run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', label], cwd=REPO)
+    return run(['git', 'rev-parse', 'HEAD'], cwd=REPO).stdout.strip()
+
+
+def reset_clone():
+    run(['git', 'reset', '-q', '--hard', NEW_REV], cwd=REPO)
+
+
+def no_artefacts(out):
+    return not (out / 'stable.json').exists() and not (out / 'releases' / '100').exists()
+
+
+@case('publish: the client validator rejects bad URLs, keys and sizes before any artefact is written')
+def _():
+    out = WORK / 'feed-badurl'
+    r = publish(NEW, '--key-file', KEY, '--base-url', 'http://mini-server.example/thermo', out=out)
+    check(r.returncode != 0 and 'https' in r.stderr and no_artefacts(out), 'http base url: ' + r.stderr)
+    r = publish(NEW, '--key-file', KEY, '--base-url', 'https://bad host/thermo', out=out)
+    check(r.returncode != 0 and 'client rejects' in r.stderr and 'invalid url' in r.stderr and no_artefacts(out), 'bad url: ' + r.stderr)
+    try:
+        rev = clone_variant({'Config/UpdatePublicKeys.txt': '# test\n' + PUB + '\nnot-a-key\n'}, 'bad key')
+        app = forge(WORK / 'apps/badkey/Thermo.app', '0.7.1', 100, rev, [PUB, 'not-a-key'])
+        out = WORK / 'feed-badkey'
+        r = publish(app, out=out)
+        check(r.returncode != 0 and 'client rejects' in r.stderr and 'invalid keys' in r.stderr and no_artefacts(out), 'bad key: ' + r.stderr)
+    finally:
+        reset_clone()
+    try:
+        cl = (REPO / 'CHANGELOG.md').read_text()
+        rev = clone_variant({'CHANGELOG.md': cl.replace('- Simulated release.', '- ' + 'x' * 17000)}, 'huge notes')
+        app = forge(WORK / 'apps/bignotes/Thermo.app', '0.7.1', 100, rev, [PUB])
+        out = WORK / 'feed-bignotes'
+        r = publish(app, out=out)
+        check(r.returncode != 0 and 'notes too long' in r.stderr and no_artefacts(out), 'notes: ' + r.stderr)
+    finally:
+        reset_clone()
+    # The validator itself (shared client code) on the good release:
+    keys = WORK / 'keys.txt'
+    keys.write_text(PUB + '\n')
+    r = run([THERMO, 'update', '_validate-feed', '--envelope', FEED / 'stable.json', '--keys', keys, '--archive', FEED / 'releases/100/Thermo-0.7.1-100.zip', '--expect-build', '100'])
+    check(r.returncode == 0, r.stdout + r.stderr)
+    r = run([THERMO, 'update', '_validate-feed', '--envelope', FEED / 'stable.json', '--keys', keys, '--archive', FEED_SAME / 'releases/100/Thermo-0.7.1-100.zip'])
+    check(r.returncode == 12, 'wrong archive accepted: ' + r.stderr)
+
+
 @case('publish: same build again is rejected (strictly increasing, immutable)')
 def _():
     r = publish(NEW)
@@ -202,14 +259,20 @@ def state(p):
         return None
 
 
-def consistent(p, label):
+def consistent(p, label, same=False):
     b = build_of(p / 'Thermo.app')
     check(b in (99, 100), f'{label}: Thermo.app build {b}')
-    want = NEW_HELPERS if b == 100 else OLD_HELPERS
+    want = NEW_HELPERS if b == 100 and not same else OLD_HELPERS
     check(helpers(p) in (None, want) if b == 99 else helpers(p) == want, f'{label}: helpers {helpers(p)} do not match build {b}')
     s = state(p)
     check(s is None or s['phase'] == 'done', f'{label}: journal still pending: {s and s["phase"]} {s and s.get("message")}')
     return b
+
+
+def prep_root(p, sim):
+    """Create the simulated root (<prefix>/root) without changing anything else (refused for lack of sudo)."""
+    r = thermo('update', 'apply', '--yes', '--test-no-sudo', *sim)
+    check(r.returncode == 11 and (p / 'root/.thermo-simulation-root').exists(), f'prep: {r.returncode} {r.stderr}')
 
 
 @case('check: newer build available (exit 10)')
@@ -281,28 +344,172 @@ def _():
     check(consistent(p, 'install-fail') == 99 and helpers(p) == OLD_HELPERS, 'state')
 
 
-@case('no sudo: exit 11 before any change, manual command names only the root-owned installer')
+@case('no sudo: exit 11 before any change; guidance runs the whole transaction in an authorised terminal')
 def _():
     p, sim = fresh()
-    r = thermo('update', 'apply', '--yes', '--no-detach', '--test-no-sudo', *sim)
-    check(r.returncode == 11, r.stdout + r.stderr)
-    check('sudo /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root install-helpers' in r.stdout, r.stdout)
-    check('install-collector.sh' not in r.stdout and 'zsh' not in r.stdout, 'manual command runs a script')
-    check(build_of(p / 'Thermo.app') == 99 and state(p) is None, 'mutated')
+    for extra in (['--no-detach'], []):  # coordinator guard, and the CLI's own preflight before launching
+        r = thermo('update', 'apply', '--yes', *extra, '--test-no-sudo', *sim)
+        check(r.returncode == 11, f'{extra}: {r.returncode} {r.stdout}{r.stderr}')
+        out = r.stdout + r.stderr
+        check('sudo /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root preflight && thermo update apply --no-detach' in out, out)
+        check('install-helpers' not in out and 'install-collector.sh' not in out, 'manual command installs helpers: ' + out)
+        check(build_of(p / 'Thermo.app') == 99 and state(p) is None and helpers(p) in (None, OLD_HELPERS), 'mutated')
+    check(not list((p / '.thermo-updates/runs').glob('*.plist')) if (p / '.thermo-updates/runs').exists() else True, 'a coordinator job was started')
 
 
-@case('manual root step (printed command), then apply; a failed health check still restores the old helpers')
+@case('helper change runs the coordinator inline in the terminal (authorisation covers rollback)')
 def _():
-    import shlex
     p, sim = fresh()
-    r = thermo('update', 'apply', '--yes', '--no-detach', '--test-no-sudo', *sim)
-    line = next(l.strip() for l in r.stdout.splitlines() if l.strip().startswith('sudo /Library/'))
-    args = shlex.split(line)[2:]  # drop "sudo <root installer>"; run the simulated one instead
-    m = run([APP / 'Contents/Helpers/thermo-update-root', *args, '--sim-root', p / 'root'])
-    check(m.returncode == 0 and helpers(p) == NEW_HELPERS, f'manual step: {m.returncode} {m.stdout}{m.stderr}')
+    r = thermo('update', 'apply', '--yes', '--test-fail-health', *sim)
+    check(r.returncode == 13 and 'running the update in this terminal' in r.stdout, r.stdout + r.stderr)
+    check(consistent(p, 'inline') == 99 and helpers(p) == OLD_HELPERS, 'rollback')
+
+
+@case('helpers installed out of band + no sudo: refused before any change (no exit 16 half state); with sudo the rollback restores them')
+def _():
+    p, sim = fresh()
+    prep_root(p, sim)
+    m = run([APP / 'Contents/Helpers/thermo-update-root', 'install-helpers', '--envelope', FEED / 'stable.json',
+             '--trace', NEW / 'Contents/Helpers/thermo-trace', '--agent', NEW / 'Contents/Helpers/thermo-agent',
+             '--trace-sha', NEW_HELPERS[0], '--agent-sha', NEW_HELPERS[1], '--uid', str(os.getuid()), '--sim-root', p / 'root'])
+    check(m.returncode == 0 and helpers(p) == NEW_HELPERS, f'out-of-band install: {m.returncode} {m.stdout}{m.stderr}')
+    r = thermo('update', 'apply', '--yes', '--no-detach', '--test-no-sudo', '--test-fail-health', *sim)
+    check(r.returncode == 11, f'reviewer repro must now be refused: {r.returncode} {r.stdout}{r.stderr}')
+    check(build_of(p / 'Thermo.app') == 99 and state(p) is None and helpers(p) == NEW_HELPERS, 'changed something')
+    r = run([THERMO, 'update', '_run', '--mode', 'install', '--run-id', 'direct-1', '--expect-build', '100', '--test-no-sudo', *map(str, sim)])
+    check(r.returncode == 11, f'coordinator guard: {r.returncode} {r.stdout}{r.stderr}')
     r = thermo('update', 'apply', '--yes', '--no-detach', '--test-fail-health', *sim)
     check(r.returncode == 13, r.stdout + r.stderr)
-    check(consistent(p, 'manual') == 99 and helpers(p) == OLD_HELPERS, f'helpers after rollback: {helpers(p)}')
+    check(consistent(p, 'out-of-band') == 99 and helpers(p) == OLD_HELPERS, f'helpers after rollback: {helpers(p)}')
+
+
+ROOT_CRASH_POINTS = ['journal', 'snapshot-copy', 'snapshot-rename', 'install-trace', 'installed', 'committed', 'prune']
+
+
+def root_call(p, *args, crash=None, fail=None):
+    env = dict(os.environ, PATH='/usr/bin:/bin:/usr/sbin:/sbin')
+    if crash:
+        env['THERMO_SIM_ROOT_CRASH'] = crash
+    if fail:
+        env['THERMO_SIM_ROOT_FAIL'] = fail
+    return run([APP / 'Contents/Helpers/thermo-update-root', *args, '--sim-root', p / 'root'], env=env)
+
+
+def install_b(p, **kw):
+    return root_call(p, 'install-helpers', '--envelope', FEED / 'stable.json', '--trace', NEW / 'Contents/Helpers/thermo-trace',
+                     '--agent', NEW / 'Contents/Helpers/thermo-agent', '--trace-sha', NEW_HELPERS[0], '--agent-sha', NEW_HELPERS[1], '--uid', str(os.getuid()), **kw)
+
+
+def restore(p, pair, **kw):
+    return root_call(p, 'restore-helpers', '--trace-sha', pair[0], '--agent-sha', pair[1], '--uid', str(os.getuid()), **kw)
+
+
+def add_fake_pairs(p, n):
+    """Extra verified pairs in the simulated store, so that pruning has something to remove."""
+    j = json.loads((p / 'root/update/journal.json').read_text()) if (p / 'root/update/journal.json').exists() else {'verified': []}
+    for i in range(n):
+        d = WORK / f'fake-{_n[0]}-{i}'
+        d.mkdir()
+        (d / 'thermo-trace').write_bytes(os.urandom(64))
+        (d / 'thermo-agent').write_bytes(os.urandom(64))
+        pid = sha(d / 'thermo-trace') + '-' + sha(d / 'thermo-agent')
+        (p / 'root/update/pairs').mkdir(parents=True, exist_ok=True)
+        shutil.copytree(d, p / 'root/update/pairs' / pid)
+        j['verified'].append(pid)
+    (p / 'root/update/journal.json').write_text(json.dumps(j))
+
+
+@case('root installer: killed at every point inside helper installation and snapshot rotation, the old pair stays restorable')
+def _():
+    for point in ROOT_CRASH_POINTS:
+        for op in ('install', 'restore'):
+            p, sim = fresh()
+            prep_root(p, sim)
+            label = f'{op} crash at {point}'
+            if op == 'restore':  # B active and verified, A stored: interrupt the way back
+                check(install_b(p).returncode == 0, label + ': setup install')
+                add_fake_pairs(p, 2)
+                r = restore(p, OLD_HELPERS, crash=point)
+                first, back = OLD_HELPERS, NEW_HELPERS
+            else:
+                add_fake_pairs(p, 2)
+                r = install_b(p, crash=point)
+                first, back = NEW_HELPERS, OLD_HELPERS
+            if r.returncode != 70:
+                check(r.returncode == 0, f'{label}: {r.returncode} {r.stderr}')
+                continue
+            # Recovery path 1: return to the pair that was active before the interrupted operation.
+            r = restore(p, back)
+            check(r.returncode == 0 and helpers(p) == back, f'{label}: restoring the previous pair failed: {r.returncode} {r.stderr}')
+            # Recovery path 2: the interrupted operation can be repeated, and undone again.
+            r = install_b(p) if op == 'install' else restore(p, OLD_HELPERS)
+            check(r.returncode == 0 and helpers(p) == first, f'{label}: retry failed: {r.returncode} {r.stderr}')
+            r = restore(p, back)
+            check(r.returncode == 0 and helpers(p) == back, f'{label}: second way back failed: {r.returncode} {r.stderr}')
+            st = json.loads(root_call(p, 'status').stdout)
+            check(st['pending'] is None, f'{label}: root journal still pending')
+
+
+@case('root installer: failed verification after install keeps the old pair (nothing deleted)')
+def _():
+    p, sim = fresh()
+    prep_root(p, sim)
+    r = install_b(p, fail='verify-after-install')
+    check(r.returncode == 4, r.stderr)
+    r = restore(p, OLD_HELPERS)
+    check(r.returncode == 0 and helpers(p) == OLD_HELPERS, f'{r.returncode} {r.stderr}')
+
+
+@case('coordinator: root installer killed mid-operation ⇒ rollback restores the old pair (exit 1, never 16)')
+def _():
+    for point in ROOT_CRASH_POINTS + ['verify']:
+        p, sim = fresh()
+        extra = ['--test-root-fail-verify'] if point == 'verify' else ['--test-root-crash', point]
+        r = thermo('update', 'apply', '--yes', '--no-detach', *extra, *sim)
+        check(r.returncode in (0, 1), f'{point}: exit {r.returncode} {r.stdout}{r.stderr}')
+        b = consistent(p, point)
+        check(b == (100 if r.returncode == 0 else 99), f'{point}: build {b} for exit {r.returncode}')
+
+
+@case('quarantine is applied by recovery too (interrupted and retried rollbacks)')
+def _():
+    p, sim = fresh()
+    r = thermo('update', 'apply', '--yes', '--no-detach', '--test-fail-health', '--test-inject', 'crash-after:undo-start-agent', *sim)
+    check(r.returncode == 70, r.stdout + r.stderr)
+    check(thermo('update', 'status', *sim[:3]).returncode == 0, 'status')
+    r = thermo('update', 'check', *sim, '--json')
+    check(json.loads(r.stdout)['status'] == 'quarantined', 'interrupted rollback: ' + r.stdout)
+    p, sim = fresh()
+    r = thermo('update', 'apply', '--yes', '--no-detach', '--test-fail-health', '--test-root-fail-restore', *sim)
+    check(r.returncode == 16, r.stdout + r.stderr)
+    check(json.loads(thermo('update', 'check', *sim, '--json').stdout)['status'] == 'quarantined', 'pending rollback not quarantined')
+    check(thermo('update', 'status', *sim[:3]).returncode == 0, 'retry')
+    check(json.loads(thermo('update', 'check', *sim, '--json').stdout)['status'] == 'quarantined', 'retried rollback lost the quarantine')
+    # a crash between the journal and policy.json: a later coordinator start re-applies it
+    (p / '.thermo-updates/policy.json').unlink()
+    thermo('update', 'status', *sim[:3])
+    check(json.loads(thermo('update', 'check', *sim, '--json').stdout)['status'] == 'available', 'status alone does not run the coordinator')
+    r = thermo('update', 'apply', '--yes', '--no-detach', '--test-fail-health', *sim)
+    check(r.returncode == 0 and 'quarantined' in r.stdout, 'coordinator start must re-apply the last policy: ' + r.stdout + r.stderr)
+
+
+@case('journal writes failing (disk full) never wedge recovery: later update and rollback work')
+def _():
+    for inject in ('fail:journal-write', 'fail:journal-write@committing', 'fail:journal-write@done', 'fail:journal-write@undo_started'):
+        p, sim = fresh()
+        extra = ['--test-fail-health'] if 'undo' in inject else []
+        r = thermo('update', 'apply', '--yes', '--no-detach', '--test-inject', inject, *extra, *sim)
+        check((p / 'Thermo.app').is_dir(), f'{inject}: no app')
+        s1 = thermo('update', 'status', *sim[:3], '--json')
+        check(s1.returncode == 0, f'{inject}: status {s1.returncode} {s1.stdout}')
+        b = consistent(p, inject)
+        check(b == 99 or build_of(p / '.thermo-backup/Thermo-previous.app') == 99, f'{inject}: previous copy lost')
+        # not wedged: a normal update (or rollback) works afterwards
+        if b == 99:
+            r = thermo('update', 'apply', '--yes', '--no-detach', '--allow-quarantined', *sim)
+            check(r.returncode == 0 and build_of(p / 'Thermo.app') == 100, f'{inject}: later update: {r.stdout}{r.stderr}')
+        r = thermo('update', 'rollback', '--yes', '--no-detach', *sim[:3])
+        check(r.returncode == 0 and consistent(p, inject + ' rollback') == 99, f'{inject}: later rollback: {r.stdout}{r.stderr}')
 
 
 @case('crash after every step, then recovery (status) leaves a consistent install')
@@ -407,13 +614,13 @@ def _():
 
 @case('busy (detached launchd coordinator): competitor exits 5, first finishes, job removes itself')
 def _():
-    p, sim = fresh()
+    p, sim = fresh(FEED_SAME)
     first = subprocess.Popen([THERMO, 'update', 'apply', '--yes', '--test-health-delay', '8', *map(str, sim)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     wait_for(p / '.thermo-updates/update.log', 'holding the health check')
     r2 = thermo('update', 'apply', '--yes', '--no-wait', *sim)
     check(r2.returncode == 5, f'competitor: {r2.returncode} {r2.stdout}{r2.stderr}')
     out = first.communicate(timeout=300)[0]
-    check(first.returncode == 0 and consistent(p, 'detached') == 100, f'first: {first.returncode} {out}')
+    check(first.returncode == 0 and consistent(p, 'detached', same=True) == 100, f'first: {first.returncode} {out}')
     time.sleep(2)
     jobs = [l for l in run(['launchctl', 'list']).stdout.splitlines() if 'cz.sgdovin.Thermo.updater-sim.' in l]
     check(not jobs, f'coordinator jobs left: {jobs}')
@@ -421,10 +628,10 @@ def _():
 
 @case('detached coordinator crash: launchd restarts it and it recovers')
 def _():
-    p, sim = fresh()
+    p, sim = fresh(FEED_SAME)
     r = thermo('update', 'apply', '--yes', '--test-inject', 'crash-after:swap', *sim, timeout=300)
     check(r.returncode == 0 and 'recovered' in r.stdout, r.stdout + r.stderr)
-    consistent(p, 'launchd restart')
+    consistent(p, 'launchd restart', same=True)
     time.sleep(2)
     check(not [l for l in run(['launchctl', 'list']).stdout.splitlines() if 'cz.sgdovin.Thermo.updater-sim.' in l], 'job left behind')
 
