@@ -269,6 +269,55 @@ final class UpdateTransactionTests:XCTestCase {
   var r=try setup(.rollback,helpers:false).journal;r.result="restored";r.phase = .done
   q.apply(r);XCTAssertTrue(q.isQuarantined(100),"manual rollback quarantines the build rolled back from")
  }
+ /// Local installs: a first install (no app at dest) and a reinstall of the SAME build number,
+ /// each with a crash after every step and a failure at every step, then recovery. The swap
+ /// detection uses inodes, so equal builds are told apart; a fresh install either ends installed or
+ /// with dest absent, never with a half state, and helpers always match the outcome.
+ func testFreshAndSameBuildLocalInstalls()throws{
+  for kind in ["fresh","same-build"]{
+   for force in [true,false]{
+    for fault in UpdateFaults.crashPoints.map({UpdateFaults(crashAfter:$0)})+UpdateFaults.failPoints.map({UpdateFaults(failAt:$0)})+[UpdateFaults()]{
+     for healthFails in [false,true]{
+      try tearDownWithError();try setUpWithError()
+      let label="\(kind) force=\(force) \(fault) health=\(!healthFails)"
+      let dest=dir.appendingPathComponent("Applications/Thermo.app"),work=dir.appendingPathComponent("updates/txn/t1"),prev=dir.appendingPathComponent("backup/Thermo-previous.app")
+      let candidate=work.appendingPathComponent("candidate.app")
+      try FileManager.default.createDirectory(at:work,withIntermediateDirectories:true)
+      try FileManager.default.createDirectory(at:dest.deletingLastPathComponent(),withIntermediateDirectories:true)
+      if kind=="same-build"{try makeApp(dest,build:99)}
+      try makeApp(candidate,build:99)
+      try Data("new bytes".utf8).write(to:candidate.appendingPathComponent("Contents/MacOS/Thermo"))
+      var j=UpdateJournal(id:"t1",mode:.install,from:InstalledVersion(version:kind=="fresh" ? "none":"0.0.0",build:kind=="fresh" ? 0:99),to:InstalledVersion(version:"0.0.0",build:99),
+                          dest:dest,candidate:candidate,workDir:work,previous:prev,failedCopy:dir.appendingPathComponent("updates/failed/x.app"),
+                          helpersBefore:oldPair,helpersAfter:force ? oldPair:newPair,simulate:true)
+      j.forceHelperStep=force ? true:nil;j.origin="local"
+      XCTAssertEqual(j.isFresh,kind=="fresh",label)
+      let fx=FakeEffects(helpers:oldPair);if healthFails{fx.unhealthy=[99]}
+      let t=UpdateTransaction(journalURL:dir.appendingPathComponent("updates/state.json"),effects:fx,journal:j);t.faults=fault
+      if kind=="same-build"{t.observer={_ in XCTAssertTrue(FileManager.default.fileExists(atPath:dest.path),"dest missing: \(label)")}}
+      var r:UpdateJournal?
+      do{r=try t.run()}catch is SimulatedCrash{}
+      fx.unhealthy=healthFails && kind=="same-build" ? [] : fx.unhealthy // the old copy (same build) is healthy
+      if let onDisk=UpdateTransaction.load(dir.appendingPathComponent("updates/state.json")),onDisk.pending{
+       r=try UpdateTransaction(journalURL:dir.appendingPathComponent("updates/state.json"),effects:fx,journal:onDisk).recover()
+      }
+      let final=try XCTUnwrap(UpdateTransaction.load(dir.appendingPathComponent("updates/state.json")),label)
+      XCTAssertFalse(final.pending,"\(label): \(final.result ?? "") \(final.message)")
+      let newInstalled=UpdateTransaction.inode(dest.path)==j.candidateInode
+      if final.result=="installed"{
+       XCTAssertTrue(newInstalled,label);XCTAssertEqual(fx.helpers,j.helpersAfter,label)
+      }else{
+       XCTAssertFalse(newInstalled,"\(label): \(final.result ?? "")")
+       if kind=="fresh"{XCTAssertFalse(FileManager.default.fileExists(atPath:dest.path),"\(label): fresh install left an app")}
+       else{XCTAssertEqual(UpdateTransaction.inode(dest.path),j.destInode,"\(label): old app not back");XCTAssertTrue(fx.agentRunning,label)}
+       XCTAssertEqual(fx.helpers,oldPair,label)
+      }
+      _=r
+     }
+    }
+   }
+  }
+ }
  func testFaultParsing(){
   XCTAssertEqual(UpdateFaults.parse("crash-after:swap"),UpdateFaults(crashAfter:"swap"))
   XCTAssertEqual(UpdateFaults.parse("fail:undo-helpers,crash-after:health"),UpdateFaults(crashAfter:"health",failAt:"undo-helpers"))

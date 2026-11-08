@@ -56,6 +56,19 @@ public struct UpdateJournal:Codable,Equatable,Sendable {
  public var message=""
  public var attempts=0
  public var simulate=false
+ /// No app at `dest` before the transaction (first local install): the "exchange" is a plain
+ /// rename into place (RENAME_EXCL) and undoing it leaves `dest` absent again.
+ public var fresh:Bool?
+ /// Inodes of `dest` and `candidate` at prepare time. Renames keep them, so they identify the old
+ /// and the new bundle even when both carry the same build number (reinstalling a build).
+ public var destInode:UInt64?
+ public var candidateInode:UInt64?
+ /// Run the helper step even if the pairs are equal (a local install always runs its root step).
+ public var forceHelperStep:Bool?
+ /// "local" for Tools/install-local.sh transactions (no update policy is applied to them).
+ public var origin:String?
+ /// Local install: the source bundle (its staged root tools restore helpers without the root installer).
+ public var localSource:String?
  public var startedAt:String
  public var updatedAt:String
  public init(id:String,mode:Mode,from:InstalledVersion,to:InstalledVersion,dest:URL,candidate:URL,workDir:URL,previous:URL?,failedCopy:URL?,helpersBefore:HelperPair?,helpersAfter:HelperPair?,simulate:Bool){
@@ -63,10 +76,13 @@ public struct UpdateJournal:Codable,Equatable,Sendable {
   swapTemp=workDir.appendingPathComponent("swap.app").path;discard=workDir.appendingPathComponent("discard.app").path
   self.previous=previous?.path;self.failedCopy=failedCopy?.path
   self.helpersBefore=helpersBefore;self.helpersAfter=helpersAfter;self.simulate=simulate
+  destInode=UpdateTransaction.inode(dest.path);candidateInode=UpdateTransaction.inode(candidate.path)
+  fresh=destInode==nil ? true:nil
   startedAt=UpdateTransaction.now();updatedAt=startedAt
  }
  public var pending:Bool{phase != .done}
- public var changesHelpers:Bool{helpersAfter != nil && helpersAfter != helpersBefore}
+ public var changesHelpers:Bool{(helpersAfter != nil && helpersAfter != helpersBefore) || forceHelperStep==true}
+ public var isFresh:Bool{fresh==true}
 }
 
 public protocol UpdateEffects:AnyObject {
@@ -143,7 +159,7 @@ public final class UpdateTransaction {
  public func run()throws->UpdateJournal{
   journal.phase = .prepared
   try sameFileSystem()
-  guard FileManager.default.fileExists(atPath:journal.dest),FileManager.default.fileExists(atPath:journal.candidate) else{throw POSIXError(.ENOENT)}
+  guard journal.isFresh ? !exists(journal.dest):exists(journal.dest),exists(journal.candidate) else{throw POSIXError(.ENOENT)}
   try persist(strict:true)
   try after("journal")
   do{
@@ -179,8 +195,8 @@ public final class UpdateTransaction {
    if journal.phase == .committing{return try commit()}
    // The journal may lag behind the bundles (failed journal writes): a commit rotation that already
    // moved the old app into the previous copy is finished rather than undone.
-   if journal.mode == .install,!journal.phase.isUndo,let prev=journal.previous,build(journal.dest)==journal.to.build,
-      !exists(journal.candidate),build(prev)==journal.from.build{
+   if journal.mode == .install,!journal.isFresh,!journal.phase.isUndo,let prev=journal.previous,isNew(journal.dest),
+      !exists(journal.candidate),isOld(prev){
     effects.log("recovery: the commit had already rotated the previous copy; finishing it")
     return try commit()
    }
@@ -197,7 +213,7 @@ public final class UpdateTransaction {
   try setDurably(.committing)
   if journal.mode == .install,let prev=journal.previous{
    do{
-    if exists(journal.candidate),build(journal.candidate)==journal.from.build{
+    if exists(journal.candidate),isOld(journal.candidate){
      if exists(journal.discard){try removeTree(journal.discard)}
      if exists(prev){try fail("commit-1");try move(prev,journal.discard);try after("commit-1")}
      try fail("commit-2");try move(journal.candidate,prev);try after("commit-2")
@@ -222,14 +238,14 @@ public final class UpdateTransaction {
   try? effects.stopAgent();try after("undo-stop-agent")
   try repairExchange(prefix:"undo-swap")
   // App: swap back while dest holds the new build and the candidate the old one.
-  if build(journal.dest)==journal.to.build,build(journal.candidate)==journal.from.build{
+  if isNew(journal.dest),journal.isFresh ? !exists(journal.candidate):isOld(journal.candidate){
    set(.undoSwapping)
    do{try exchange(prefix:"undo-swap")}
    catch let c as SimulatedCrash{throw c}
    catch{try? effects.startAgent();return incomplete("could not put build \(journal.from.build) back into \(journal.dest): \(describe(error)); build \(journal.to.build) stays installed. Retry with 'thermo update status'")}
   }
-  guard build(journal.dest)==journal.from.build else{
-   try? effects.startAgent()
+  guard journal.isFresh ? !exists(journal.dest):isOld(journal.dest) else{
+   if !journal.isFresh{try? effects.startAgent()}
    return incomplete("\(journal.dest) holds build \(build(journal.dest).map(String.init) ?? "none"), expected \(journal.from.build); not touching it")
   }
   set(.undoSwapped)
@@ -246,10 +262,15 @@ public final class UpdateTransaction {
    }
    set(.undoHelpersDone)
   }
-  if journal.mode == .install,let failed=journal.failedCopy,exists(journal.candidate),build(journal.candidate)==journal.to.build{
+  if journal.mode == .install,let failed=journal.failedCopy,exists(journal.candidate),isNew(journal.candidate){
    do{try fail("undo-move-failed");try move(journal.candidate,failed);try after("undo-move-failed")}
    catch let c as SimulatedCrash{throw c}
    catch{effects.log("keeping the failed copy at \(journal.candidate): \(describe(error))")}
+  }
+  if journal.isFresh{
+   // There was no app before: nothing to start or health-check; dest is absent again.
+   set(.undoStarted);try after("undo-start-agent")
+   return finish(journal.healthFailed ? "rolled_back":"aborted","install of build \(journal.to.build) not completed (\(reason)); no app was installed before, none is installed now")
   }
   do{try effects.startAgent()}catch{effects.log("starting the agent failed: \(describe(error))")}
   set(.undoStarted);try after("undo-start-agent")
@@ -266,6 +287,18 @@ public final class UpdateTransaction {
  /// Exchange dest and candidate atomically, or with the journaled two-rename fallback.
  private func exchange(prefix:String)throws{
   try fail(prefix)
+  if journal.isFresh{
+   // Fresh install: move the candidate into the empty destination (never over an existing one),
+   // or back out of it when undoing. Each direction is a single atomic rename.
+   if !exists(journal.dest),exists(journal.candidate){
+    if renamex_np(journal.candidate,journal.dest,UInt32(RENAME_EXCL)) != 0{
+     let e=errno
+     guard e==ENOTSUP || e==EINVAL else{throw POSIXError(POSIXErrorCode(rawValue:e) ?? .EIO)}
+     try move(journal.candidate,journal.dest)
+    }
+   }else if exists(journal.dest),!exists(journal.candidate){try move(journal.dest,journal.candidate)}
+   try after(prefix);return
+  }
   if atomicSwap{
    if renamex_np(journal.candidate,journal.dest,UInt32(RENAME_SWAP))==0{try after(prefix);return}
    let e=errno
@@ -280,6 +313,7 @@ public final class UpdateTransaction {
  }
  /// Bring an interrupted two-step exchange back to a state where dest and candidate both exist.
  private func repairExchange(prefix:String)throws{
+  if journal.isFresh{return}
   if !exists(journal.dest){
    if exists(journal.swapTemp){try move(journal.swapTemp,journal.dest)}
    else if exists(journal.candidate){try move(journal.candidate,journal.dest)}
@@ -301,6 +335,10 @@ public final class UpdateTransaction {
  }
  private func exists(_ p:String)->Bool{var st=stat();return lstat(p,&st)==0}
  private func build(_ p:String)->Int?{Self.bundleBuild(p)}
+ public static func inode(_ p:String)->UInt64?{var st=stat();return lstat(p,&st)==0 ? UInt64(st.st_ino):nil}
+ /// The bundle this transaction installs / the one it replaces (by inode, else by build).
+ private func isNew(_ p:String)->Bool{if let i=journal.candidateInode{return Self.inode(p)==i};return build(p)==journal.to.build}
+ private func isOld(_ p:String)->Bool{if let i=journal.destInode{return Self.inode(p)==i};return build(p)==journal.from.build}
  private func move(_ a:String,_ b:String)throws{
   guard Darwin.rename(a,b)==0 else{throw POSIXError(POSIXErrorCode(rawValue:errno) ?? .EIO)}
  }
@@ -379,6 +417,7 @@ extension UpdatePolicy {
  /// - a finished manual rollback quarantines the build rolled back from;
  /// - a finished install releases the build from quarantine and raises the stale-feed floor.
  public mutating func apply(_ j:UpdateJournal){
+  if j.origin=="local"{return} // local installs are not feed releases
   switch j.mode{
   case .install:
    if j.healthFailed{quarantine(j.to.build,reason:"failed its health check",at:j.startedAt)}
