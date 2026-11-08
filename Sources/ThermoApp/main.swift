@@ -189,7 +189,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.main===p else{return};self.main?.window.delegate=nil;self.main?.window.contentView=nil;self.main=nil;self.updateButton=nil;self.updateVisibility()} }
    let control=NSSegmentedControl(labels:["1 s","5 s","10 s","30 s"],trackingMode:.selectOne,target:self,action:#selector(changeWindow(_:)))
    control.frame=NSRect(x:820,y:17,width:196,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
-   let avg=NSTextField(labelWithString:L.language=="en" ? "average window":"okno průměru");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:742,y:22,width:72,height:16);avg.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(avg)
+   let avg=NSTextField(labelWithString:L.language=="en" ? "average":"průměr");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:742,y:22,width:72,height:16);avg.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(avg)
    p.canvas.addSubview(control);segmented=control
    let hold=NSButton(checkboxWithTitle:L.text("Podržet řazení"),target:self,action:#selector(freezeOrder));hold.frame=NSRect(x:880,y:680,width:150,height:24);p.canvas.addSubview(hold);freeze=hold
    let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:1036,y:679,width:132,height:25);Glass.style(clear);p.canvas.addSubview(clear)

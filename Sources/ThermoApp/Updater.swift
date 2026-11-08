@@ -1144,19 +1144,33 @@ final class UpdateMonitor {
  /// names the run and is cleared only once that run has a result, so it survives a failed health
  /// check: the candidate app and, after a rollback, the restored app both reopen the window.
  static let reopenKey="reopenMainAfterUpdate",reopenRunKey="reopenMainRunID"
- static func reopenRequest()->String?{
+ /// (run id or nil for a mark without one, mark time) when a fresh mark exists.
+ static func reopenRequest()->(run:String?,at:Double)?{
   let d=UserDefaults.standard,at=d.double(forKey:reopenKey)
-  guard at>0,Date().timeIntervalSince1970-at<1800,let run=d.string(forKey:reopenRunKey),!run.isEmpty else{clearReopen();return nil}
-  return run
+  guard at>0,Date().timeIntervalSince1970-at<1800 else{clearReopen();return nil}
+  return (d.string(forKey:reopenRunKey).flatMap{$0.isEmpty ? nil:$0},at)
+ }
+ /// The result of the marked run, or of any run (e.g. a recovery run) that finished after the mark.
+ static func reopenResult(run:String?,since at:Double)->[String:Any]?{
+  let s=Updater.Settings(args:CLIArgs())
+  if let run,let r=Updater.readJSON(s.runsDir.appendingPathComponent(run+".json")){return r}
+  let files=(try? FileManager.default.contentsOfDirectory(at:s.runsDir,includingPropertiesForKeys:[.contentModificationDateKey])) ?? []
+  let recent=files.filter{$0.pathExtension=="json"}.compactMap{u->(Date,URL)? in guard let m=(try? u.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate,m.timeIntervalSince1970>=at else{return nil};return (m,u)}
+  return recent.max{$0.0<$1.0}.flatMap{Updater.readJSON($0.1)}
  }
  static func clearReopen(){UserDefaults.standard.removeObject(forKey:reopenKey);UserDefaults.standard.removeObject(forKey:reopenRunKey)}
  /// Waits (off the main thread) for the run's result, then reports it once and clears the mark.
- func reportReopenedRun(_ run:String){
-  queue.async{[weak self] in
-   let r=Updater.waitForRun(Updater.Settings(args:CLIArgs()),run,deadline:600)
+ /// Separate from `queue` so feed checks never wait behind it. A mark without a result stays (it
+ /// expires after 30 min), so a later launch can still reopen the window and report.
+ private let reopenQueue=DispatchQueue(label:"cz.thermo.updates.reopen",qos:.utility)
+ func reportReopenedRun(_ request:(run:String?,at:Double)){
+  reopenQueue.async{[weak self] in
+   var r:[String:Any]?
+   let end=Date().addingTimeInterval(600)
+   while r==nil && Date()<end{r=Self.reopenResult(run:request.run,since:request.at);if r==nil{usleep(500_000)}}
    DispatchQueue.main.async{guard let self else{return}
-    Self.clearReopen()
     guard let r else{return}
+    Self.clearReopen()
     let v=AppVersion.current,now="\(v.version ?? "?") (build \(v.build.map(String.init) ?? "?"))"
     if (r["result"] as? String)=="installed"{self.onMessage?((self.en ? "Thermo updated to ":"Thermo aktualizováno na ")+now)}
     else{self.onMessage?((self.en ? "The update did not finish (\(r["result"] as? String ?? "?")); Thermo runs ":"Aktualizace se nedokončila (\(r["result"] as? String ?? "?")); Thermo běží ve verzi ")+now)}

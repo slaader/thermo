@@ -611,7 +611,7 @@ extension MonitorCanvas {
   let bar=NSRect(x:r.minX+18,y:r.minY+46,width:r.width-36,height:12);box(bar,t.track,5)
   let sum=max(0.0001,list.reduce(0){$0+max(0,$1.percent)});var x=bar.minX
   if attributed != nil{for c in list where c.percent>0{let w=bar.width*CGFloat(c.percent/sum);box(NSRect(x:x,y:bar.minY,width:max(1,w),height:bar.height),processPalette[c.color].withAlphaComponent(state.process==nil || state.process==c.key ? 1:0.3),2);x+=w}}
-  label(attributed.map{String(format:tr("Součet GPU času procesů %.0f %% · odhad ovladače, může přesáhnout 100 %%","Sum of process GPU time %.0f %% · driver estimate, may exceed 100 %%"),$0)} ?? tr("Zdroj GPU času po procesech není dostupný","Per-process GPU time is not available"),r.minX+18,r.minY+64,11,t.muted,width:r.width-36)
+  label(attributed.map{String(format:tr("Součet %.0f %% · odhad, může být přes 100 %%","Sum %.0f %% · estimate, can exceed 100 %%"),$0)} ?? tr("Zdroj GPU času po procesech není dostupný","Per-process GPU time is not available"),r.minX+18,r.minY+64,11,t.muted,width:r.width-36)
   for (i,c) in list.prefix(6).enumerated(){
    let y=r.minY+92+CGFloat(i)*24,dim=state.process != nil && state.process != c.key,color=processPalette[c.color].withAlphaComponent(dim ? 0.35:1)
    if state.process==c.key{box(NSRect(x:r.minX+10,y:y-2,width:r.width-20,height:22),t.selection,5)}
@@ -623,7 +623,7 @@ extension MonitorCanvas {
   }
   if list.isEmpty && attributed != nil{label(tr("GPU teď nikdo nepoužívá.","Nobody is using the GPU right now."),r.minX+18,r.minY+96,12,t.muted,width:r.width-36)}
   label(tr("Jednotlivá GPU jádra macOS nezveřejňuje.","macOS does not expose individual GPU cores."),r.minX+18,r.maxY-40,10,t.muted,width:r.width-36)
-  label(tr("Místo nich čas ve frontách GPU po procesech; 100 % = jedna GPU-sekunda za sekundu.","Shown instead: GPU queue time per process; 100 % = one GPU-second per second."),r.minX+18,r.maxY-24,10,t.muted,width:r.width-36)
+  label(tr("Místo nich čas ve frontách GPU, 100 % = 1 GPU-s za s.","Instead: GPU queue time, 100 % = 1 GPU-s per s."),r.minX+18,r.maxY-24,10,t.muted,width:r.width-36)
  }
  private var gpuConsumersForWindow:[GPUConsumer]{
   if let w=snapshot.gpuWindows.first(where:{$0.seconds==window_s}),snapshot.gpuWindowSeconds != window_s{return w.consumers.map(GPUConsumer.init)}
@@ -705,6 +705,6 @@ extension MonitorCanvas {
   bubbleRowHits=Array(rowHits[first...]);rowHits.removeSubrange(first...)
   bubbleRect=r
   let close=NSRect(x:r.maxX-34,y:r.minY+10,width:24,height:24);label("✕",close.minX+6,close.minY+3,13,theme.muted,.semibold,width:20);bubbleClose=close
-  if selectedHistory != nil{let live=NSRect(x:r.maxX-118,y:r.minY+12,width:76,height:22);box(live,cpuTint.withAlphaComponent(0.2),11);label(tr("● Živě","● Live"),live.minX+12,live.minY+3,12,cpuTint,.semibold,width:60);bubbleLive=live}else{bubbleLive=nil}
+  if selectedHistory != nil{let live=NSRect(x:r.maxX-118,y:r.minY+12,width:76,height:22);box(live,cpuTint.withAlphaComponent(0.2),11);label(tr("● Živě","● Live"),live.minX+12,live.minY+3,12,theme.dark ? cpuTint : theme.ink,.semibold,width:60);bubbleLive=live}else{bubbleLive=nil}
  }
 }

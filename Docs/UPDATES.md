@@ -464,10 +464,13 @@ checks the feed right away:
   restarts, and a failed start rolls back automatically. Just before the coordinator starts, the GUI
   stores `reopenMainAfterUpdate` (a timestamp) and `reopenMainRunID` (the run id) in its defaults. An
   app launched while the mark is under 30 minutes old, although started as a `--background`
-  LaunchAgent, reopens the main window, waits for that run's result file and only then clears the mark
+  LaunchAgent, reopens the main window, waits (up to 10 min, on its own queue, never blocking feed
+  checks) for that run's result file, or for any run result written after the mark such as a recovery
+  run, and only then clears the mark
   and says "Thermo aktualizováno na …" (result `installed`) or "Aktualizace se nedokončila (…); Thermo
   běží ve verzi …". So a candidate that fails its health check and is rolled back leaves the mark for
-  the restored app, which reopens the window and reports the failure. A failed start clears the mark. `thermo update` never asks and
+  the restored app, which reopens the window and reports the failure. Without any result the mark stays
+  until it expires. A failed start clears the mark. `thermo update` never asks and
   never reopens the window;
 - otherwise it shows a brief non-modal message, "Thermo je aktuální" or the refusal reason
   (`Updater.explain`, e.g. quarantined or stale feed), and does nothing else. The message is a
