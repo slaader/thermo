@@ -157,10 +157,12 @@ func collectorRunning(_ uid:uid_t)->Bool{
 func installStaged(_ dir:String,_ pair:HelperPair,_ uid:uid_t,restoring:Bool=false)->Bool{
  if simulate{
   if simFail==(restoring ? "restore":"install"){return false}
-  for (name,dst) in [("thermo-trace",activeTrace),("thermo-agent",activeAgent)]{
+  for (i,(name,dst)) in [("thermo-trace",activeTrace),("thermo-agent",activeAgent)].enumerated(){
    let tmp=dst+".new";unlink(tmp)
-   guard link(dir+"/"+name,tmp)==0 || (try? FileManager.default.copyItem(atPath:dir+"/"+name,toPath:tmp)) != nil,rename(tmp,dst)==0 else{return false}
+   guard (try? FileManager.default.copyItem(atPath:dir+"/"+name,toPath:tmp)) != nil,rename(tmp,dst)==0 else{return false}
+   if i==0{crashPoint("install-trace")} // a mixed pair is active now
   }
+  if simFail=="verify-after-install" && !restoring{return false} // installed, but the collector does not come up
   return activePair()==pair
  }
  guard trusted(collectorScript) else{fail(3,"\(collectorScript) is missing or not root-owned; rerun Tools/install-local.sh")}
@@ -169,25 +171,123 @@ func installStaged(_ dir:String,_ pair:HelperPair,_ uid:uid_t,restoring:Bool=fal
  if !r.ok{FileHandle.standardError.write(Data(r.output.suffix(4000).utf8))}
  return r.ok && activePair()==pair && collectorRunning(uid)
 }
-/// Root-owned copy of the active pair (previous.new). It replaces the kept previous pair only after
-/// the new pair is installed and verified, so a failed install or restore never loses a pair.
-func snapshotActive(){
- let next=state+"/previous.new";removeTree(next)
- guard activePair() != nil else{return}
- makeDir(next)
- for name in ["thermo-trace","thermo-agent"]{writeRootFile(next+"/"+name,readCandidate(root+"/"+name,max:32<<20),mode:0o700)}
+// MARK: root journal and store of verified pairs
+//
+// update/pairs/<trace>-<agent>/   root-owned copies of helper pairs that ran verified (content-addressed;
+//                                 written to a .tmp directory, fsync'd, then renamed into place)
+// update/journal.json             {"verified":[ids, newest first], "pending":{op, from, fromVerified, want, phase}}
+//
+// Every operation first records itself as pending (durably), snapshots the active pair into the store
+// if the collector runs with it, installs, and only then commits (want + from become the newest
+// verified pairs) and prunes. A crash at any point leaves the previously verified pair in the store and
+// its id either in "verified" or in the pending record; the next operation folds a crashed pending
+// record back into "verified". Nothing is ever deleted on a failure, and pruning never removes the
+// active, the "from" or the two newest verified pairs.
+let pairsDir=state+"/pairs",journalFile=state+"/journal.json"
+func pairID(_ p:HelperPair)->String{p.trace+"-"+p.agent}
+let simCrash=simulate ? (ProcessInfo.processInfo.environment["THERMO_SIM_ROOT_CRASH"] ?? ""):""
+/// Test hook (simulation only): die like a killed process at a named point.
+func crashPoint(_ name:String){if simCrash==name{FileHandle.standardError.write(Data("thermo-update-root: simulated crash at \(name)\n".utf8));exit(70)}}
+struct Journal{
+ var verified:[String]=[]
+ var pending:[String:Any]?
 }
-func commitSnapshot(){
- var st=stat()
- guard lstat(state+"/previous.new",&st)==0 else{return}
- removeTree(state+"/previous.old")
- if lstat(state+"/previous",&st)==0{guard rename(state+"/previous",state+"/previous.old")==0 else{fail(4,"rotate previous")}}
- guard rename(state+"/previous.new",state+"/previous")==0 else{fail(4,"rotate previous")}
- removeTree(state+"/previous.old")
+func loadJournal()->Journal{
+ guard let d=FileManager.default.contents(atPath:journalFile),let o=try? JSONSerialization.jsonObject(with:d) as? [String:Any] else{return Journal()}
+ return Journal(verified:(o["verified"] as? [String]) ?? [],pending:o["pending"] as? [String:Any])
 }
-func previousPair()->HelperPair?{
- guard let t=hashFile(state+"/previous/thermo-trace"),let a=hashFile(state+"/previous/thermo-agent") else{return nil}
- return HelperPair(trace:t,agent:a)
+func saveJournal(_ j:Journal){
+ var o:[String:Any]=["verified":j.verified];if let p=j.pending{o["pending"]=p}
+ do{try UpdateTransaction.writeDurably(try JSONSerialization.data(withJSONObject:o,options:[.sortedKeys,.prettyPrinted]),to:URL(fileURLWithPath:journalFile))}
+ catch{fail(4,"cannot write \(journalFile): \(error)")}
+}
+func storedPair(_ id:String)->HelperPair?{
+ guard let t=hashFile(pairsDir+"/"+id+"/thermo-trace"),let a=hashFile(pairsDir+"/"+id+"/thermo-agent") else{return nil}
+ let p=HelperPair(trace:t,agent:a);return pairID(p)==id ? p:nil
+}
+func fsyncDir(_ p:String){let fd=open(p,O_RDONLY);if fd>=0{fsync(fd);close(fd)}}
+/// Copies the active pair into the store (no-op if already there).
+func snapshot(_ pair:HelperPair){
+ makeDir(pairsDir)
+ let id=pairID(pair)
+ if storedPair(id)==pair{return}
+ let tmp=pairsDir+"/."+id+".tmp";removeTree(tmp);removeTree(pairsDir+"/"+id);makeDir(tmp)
+ for (i,name) in ["thermo-trace","thermo-agent"].enumerated(){
+  writeRootFile(tmp+"/"+name,readCandidate(root+"/"+name,max:32<<20),mode:0o700)
+  if i==0{crashPoint("snapshot-copy")}
+ }
+ fsyncDir(tmp)
+ guard storedPair(String(id))==nil,(try? FileManager.default.moveItem(atPath:tmp,toPath:pairsDir+"/"+id)) != nil else{fail(4,"cannot store the active helper pair")}
+ fsyncDir(pairsDir)
+ crashPoint("snapshot-rename")
+ guard storedPair(id)==pair else{fail(4,"stored helper pair changed while copying (active helpers replaced meanwhile?)")}
+}
+/// Set when this process found an interrupted operation: the active pair may then be a mixed or
+/// half-installed one, so it counts as verified only if it is already a known verified pair.
+var recoveredCrash=false
+/// The crashed operation's verified "from" pair, if it is still the active one (nothing was replaced yet).
+var crashedFromStillActive:String?
+func dedup(_ ids:[String])->[String]{var seen=Set<String>();return ids.filter{seen.insert($0).inserted}}
+/// Under the lock, before any operation: migrate the old single previous pair, fold a crashed
+/// operation's verified "from" pair back into the verified list, drop leftovers of staging.
+func openJournal()->Journal{
+ makeDir(state);makeDir(pairsDir)
+ var j=loadJournal()
+ if let legacy=Optional(state+"/previous"),let t=hashFile(legacy+"/thermo-trace"),let a=hashFile(legacy+"/thermo-agent"){
+  let p=HelperPair(trace:t,agent:a),id=pairID(p)
+  if storedPair(id)==nil{
+   let tmp=pairsDir+"/."+id+".tmp";removeTree(tmp);makeDir(tmp)
+   for name in ["thermo-trace","thermo-agent"]{writeRootFile(tmp+"/"+name,readCandidate(legacy+"/"+name,max:32<<20),mode:0o700)}
+   fsyncDir(tmp);_=try? FileManager.default.moveItem(atPath:tmp,toPath:pairsDir+"/"+id);fsyncDir(pairsDir)
+  }
+  if storedPair(id)==p{j.verified=dedup(j.verified+[id]);saveJournal(j);removeTree(legacy)}
+ }
+ if let p=j.pending{
+  FileHandle.standardError.write(Data("thermo-update-root: previous \(p["op"] ?? "?") was interrupted in phase \(p["phase"] ?? "?"); its pairs are kept\n".utf8))
+  if (p["fromVerified"] as? Bool)==true,let from=p["from"] as? String{
+   if storedPair(from) != nil{j.verified=dedup(Array(j.verified.prefix(1))+[from]+j.verified)}
+   if activePair().map(pairID)==from{crashedFromStillActive=from}
+  }
+  j.pending=nil;saveJournal(j);recoveredCrash=true
+ }
+ for leftover in (try? FileManager.default.contentsOfDirectory(atPath:pairsDir)) ?? [] where leftover.hasPrefix("."){removeTree(pairsDir+"/"+leftover)}
+ for leftover in (try? FileManager.default.contentsOfDirectory(atPath:state)) ?? [] where leftover.hasPrefix("stage."){removeTree(state+"/"+leftover)}
+ return j
+}
+/// Makes `want` (staged in `dir`, verified copies) the active pair as one journaled operation.
+/// `journal` comes from openJournal(), called once per command before staging (it removes stale
+/// staging directories, so it must not run after this operation staged its files).
+func transact(_ op:String,_ journal:Journal,_ dir:String,_ want:HelperPair,_ uid:uid_t,restoring:Bool)->Bool{
+ var j=journal
+ let from=activePair()
+ let fromVerified=from != nil && collectorRunning(uid) && (!recoveredCrash || j.verified.contains(pairID(from!)) || crashedFromStillActive==pairID(from!))
+ j.pending=["op":op,"want":pairID(want),"from":from.map(pairID) ?? "","fromVerified":fromVerified,"phase":"snapshot","startedAt":UpdateTransaction.now()]
+ saveJournal(j);crashPoint("journal")
+ if fromVerified,let from{snapshot(from)}
+ j.pending?["phase"]="install";saveJournal(j)
+ let ok=installStaged(dir,want,uid,restoring:restoring)
+ crashPoint("installed")
+ var keep=j.verified
+ if fromVerified,let from{keep=dedup([pairID(from)]+keep)}
+ if ok{
+  // The new pair runs: keep a root-owned copy of it as well (a later restore may need it).
+  snapshot(want)
+  keep=dedup([pairID(want)]+keep)
+ }
+ j.verified=keep;j.pending=nil;saveJournal(j)
+ crashPoint("committed")
+ if ok{prune(j)}
+ return ok
+}
+/// Removes stored pairs that are neither active, nor among the three newest verified pairs.
+func prune(_ j:Journal){
+ let keep=Set(j.verified.prefix(3)+(activePair().map{[pairID($0)]} ?? []))
+ var removed=0
+ for id in (try? FileManager.default.contentsOfDirectory(atPath:pairsDir)) ?? [] where !id.hasPrefix(".") && !keep.contains(id){
+  removeTree(pairsDir+"/"+id);removed+=1
+  if removed==1{crashPoint("prune")}
+ }
+ var j=loadJournal();j.verified=j.verified.filter{storedPair($0) != nil};saveJournal(j)
 }
 
 switch command{
@@ -196,11 +296,13 @@ case "preflight":
  if !simulate{guard trusted(collectorScript) else{fail(3,"\(collectorScript) is missing or not root-owned")}}
  say("ok")
 case "status":
- let o:[String:Any]=["active":activePair().map{["trace":$0.trace,"agent":$0.agent]} ?? NSNull(),"previous":previousPair().map{["trace":$0.trace,"agent":$0.agent]} ?? NSNull(),"floor":readFloor(),"keys":trustedKeys().count]
+ let j=loadJournal()
+ let o:[String:Any]=["active":activePair().map{["trace":$0.trace,"agent":$0.agent]} ?? NSNull(),"verified":j.verified,"pending":j.pending ?? NSNull(),"floor":readFloor(),"keys":trustedKeys().count]
  say(String(decoding:try! JSONSerialization.data(withJSONObject:o,options:[.sortedKeys]),as:UTF8.self))
 case "install-helpers":
  let want=pairArgs(),uid=targetUID()
  let lock=lockState();defer{close(lock)}
+ let journal=openJournal()
  // 1. The manifest is verified here with root-owned keys, independently of the caller.
  let envelope=readCandidate(opts["--envelope"] ?? "",max:UpdateEnvelope.maxBytes)
  let m:UpdateManifest
@@ -221,11 +323,9 @@ case "install-helpers":
   writeRootFile(dir+"/"+name,bytes,mode:0o700)
   guard hashFile(dir+"/"+name)==sha else{fail(3,"\(name): staged copy differs")}
  }
- // 3. Snapshot the active pair, install (install-collector.sh restores the old pair itself on
- //    failure), and keep the snapshot as the previous pair only once the new pair runs.
- snapshotActive()
- guard installStaged(dir,want,uid) else{removeTree(state+"/previous.new");fail(4,"collector installation or verification failed; the previous helpers stay active")}
- commitSnapshot()
+ // 3. One journaled operation: the verified active pair is stored first, so a crash or failure
+ //    anywhere leaves it restorable (install-collector.sh also restores it itself on failure).
+ guard transact("install-helpers",journal,dir,want,uid,restoring:false) else{fail(4,"collector installation or verification failed; the previous helpers stay restorable")}
  writeFloor(max(floor,m.build))
  say("installed helpers of build \(m.build)")
 case "restore-helpers":
@@ -235,13 +335,12 @@ case "restore-helpers":
   guard collectorRunning(uid) else{fail(4,"requested helpers are active but the collector is not running")}
   say("unchanged: requested helpers already active");exit(0)
  }
- guard previousPair()==want else{fail(5,"no root-owned copy of the requested helper pair (only the pair replaced by the last update is kept); reinstall that app with Tools/install-local.sh")}
+ let j=openJournal()
+ guard j.verified.contains(pairID(want)),storedPair(pairID(want))==want else{fail(5,"no root-owned verified copy of the requested helper pair (kept: the active and the newest verified pairs); reinstall that app with Tools/install-local.sh")}
  let dir=stage();defer{removeTree(dir)}
- for name in ["thermo-trace","thermo-agent"]{writeRootFile(dir+"/"+name,readCandidate(state+"/previous/"+name,max:32<<20),mode:0o700)}
- guard hashFile(dir+"/thermo-trace")==want.trace,hashFile(dir+"/thermo-agent")==want.agent else{fail(4,"previous copy changed while staging")}
- snapshotActive() // becomes the previous pair, so a later roll forward can restore it
- guard installStaged(dir,want,uid,restoring:true) else{removeTree(state+"/previous.new");fail(4,"collector installation or verification failed while restoring; the kept pair is unchanged, retry is possible")}
- commitSnapshot()
- say("restored previous helpers")
+ for name in ["thermo-trace","thermo-agent"]{writeRootFile(dir+"/"+name,readCandidate(pairsDir+"/"+pairID(want)+"/"+name,max:32<<20),mode:0o700)}
+ guard hashFile(dir+"/thermo-trace")==want.trace,hashFile(dir+"/thermo-agent")==want.agent else{fail(4,"stored copy changed while staging")}
+ guard transact("restore-helpers",j,dir,want,uid,restoring:true) else{fail(4,"collector installation or verification failed while restoring; the stored pairs are unchanged, retry is possible")}
+ say("restored helpers")
 default:fail(2,"unknown command \(command)")
 }
