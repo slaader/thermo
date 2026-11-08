@@ -176,11 +176,12 @@ final class UpdateTransactionTests:XCTestCase {
       var j:UpdateJournal?
       do{j=try t.run()}catch is SimulatedCrash{}
       XCTAssertNotNil(build(s.dest),label)
-      if j?.pending ?? true{
-       let r=UpdateTransaction(journalURL:s.journalURL,effects:fx,journal:try XCTUnwrap(UpdateTransaction.load(s.journalURL),label))
+      // Judge by the journal on disk (what the next invocation sees), not the in-memory result.
+      if let onDisk=UpdateTransaction.load(s.journalURL),onDisk.pending{
+       let r=UpdateTransaction(journalURL:s.journalURL,effects:fx,journal:onDisk)
        j=try r.recover()
       }
-      XCTAssertFalse(j!.pending,"\(label): \(j!.message)")
+      XCTAssertFalse(UpdateTransaction.load(s.journalURL)?.pending ?? true,"\(label): \(j?.message ?? "")")
       let installed=build(s.dest)
       XCTAssertTrue(installed==s.journal.from.build || installed==s.journal.to.build,label)
       XCTAssertEqual(fx.helpers,installed==s.journal.to.build ? s.journal.helpersAfter:s.journal.helpersBefore,label)
@@ -190,10 +191,79 @@ final class UpdateTransactionTests:XCTestCase {
    }
   }
  }
+ /// The journal stops being writable (disk full) from a given phase on, for every phase: the
+ /// run never rotates or cleans up without a durable record, and once the disk works again a
+ /// single recovery reaches a consistent, finished state (never a permanent rollback_incomplete).
+ func testJournalBecomesUnwritableAtEveryPhase()throws{
+  let phases=["agent_stopped","helpers_applying","helpers_applied","swapping","swapped","started","committing","done","undoing","undo_swapping","undo_swapped","undo_helpers","undo_helpers_done","undo_started"]
+  for mode in [UpdateJournal.Mode.install,.rollback]{
+   for phase in phases+["*"]{
+    for healthFails in [false,true]{
+     try tearDownWithError();try setUpWithError()
+     let label="\(mode) journal-write@\(phase) health=\(!healthFails)"
+     let s=try setup(mode,helpers:true),fx=FakeEffects(helpers:s.journal.helpersBefore!)
+     if healthFails{fx.unhealthy=[s.journal.to.build]}
+     let t=UpdateTransaction(journalURL:s.journalURL,effects:fx,journal:s.journal)
+     t.faults=UpdateFaults(failAt:phase=="*" ? "journal-write":"journal-write@"+phase)
+     t.observer={_ in XCTAssertNotNil(self.build(s.dest),label)}
+     let first=try t.run()
+     XCTAssertNotNil(build(s.dest),label)
+     let onDisk=try XCTUnwrap(UpdateTransaction.load(s.journalURL),label)
+     if !onDisk.pending{XCTAssertFalse(first.pending,label)}
+     if first.result=="installed" && !first.pending{XCTAssertEqual(onDisk.phase,.done,"\(label): reported done without a durable record")}
+     var j=first
+     if onDisk.pending{j=try UpdateTransaction(journalURL:s.journalURL,effects:fx,journal:onDisk).recover()}
+     let final=try XCTUnwrap(UpdateTransaction.load(s.journalURL),label)
+     XCTAssertFalse(final.pending,"\(label): \(j.result ?? "") \(j.message)")
+     XCTAssertNotEqual(j.result,"rollback_incomplete","\(label): \(j.message)")
+     let installed=build(s.dest)
+     XCTAssertTrue(installed==s.journal.from.build || installed==s.journal.to.build,label)
+     XCTAssertEqual(fx.helpers,installed==s.journal.to.build ? s.journal.helpersAfter:s.journal.helpersBefore,label)
+     if mode == .install,installed==100{XCTAssertEqual(build(s.previous),99,"\(label): previous copy")}
+     if mode == .install,installed==99{XCTAssertNotNil(build(s.previous),"\(label): previous copy lost")}
+     XCTAssertTrue(fx.agentRunning,label)
+     // idempotent
+     let again=try UpdateTransaction(journalURL:s.journalURL,effects:fx,journal:final).recover()
+     XCTAssertEqual(again.result,final.result,label);XCTAssertEqual(build(s.dest),installed,label)
+    }
+   }
+  }
+ }
+ /// A journal that still says "prepared" while the bundles show a finished commit rotation (written
+ /// by a version without durable commit records) is completed, not wedged.
+ func testRecoversCommitRotationAheadOfJournal()throws{
+  let s=try setup(.install,helpers:false),fx=FakeEffects(helpers:oldPair)
+  // Bundles after a completed install + rotation, journal still "prepared".
+  try FileManager.default.removeItem(at:s.previous)
+  XCTAssertEqual(rename(s.dest.path,s.previous.path),0);XCTAssertEqual(rename(s.candidate.path,s.dest.path),0)
+  var j=s.journal;j.phase = .prepared
+  let e=JSONEncoder();try UpdateTransaction.writeDurably(try e.encode(j),to:s.journalURL)
+  let r=try UpdateTransaction(journalURL:s.journalURL,effects:fx,journal:j).recover()
+  XCTAssertEqual(r.result,"installed");XCTAssertFalse(r.pending)
+  XCTAssertEqual(build(s.dest),100);XCTAssertEqual(build(s.previous),99)
+ }
+ /// Terminal policy is one idempotent function of the journal, so normal completion and recovery agree.
+ func testPolicyFinalisationIsSharedAndIdempotent()throws{
+  var j=try setup(.install,helpers:false).journal
+  var p=UpdatePolicy()
+  j.healthFailed=true;j.result="rollback_incomplete" // still pending: quarantined already
+  p.apply(j);XCTAssertTrue(p.isQuarantined(100))
+  j.result="rolled_back";j.phase = .done
+  let once=p;p.apply(j);XCTAssertEqual(p,once,"idempotent")
+  var ok=j;ok.healthFailed=false;ok.result="installed"
+  p.apply(ok);XCTAssertFalse(p.isQuarantined(100));XCTAssertEqual(p.highestSeenBuild,100)
+  var aborted=j;aborted.healthFailed=false;aborted.result="aborted"
+  var q=UpdatePolicy();q.apply(aborted);XCTAssertTrue(q.quarantine.isEmpty,"an interruption is not a verdict on the build")
+  try tearDownWithError();try setUpWithError()
+  var r=try setup(.rollback,helpers:false).journal;r.result="restored";r.phase = .done
+  q.apply(r);XCTAssertTrue(q.isQuarantined(100),"manual rollback quarantines the build rolled back from")
+ }
  func testFaultParsing(){
   XCTAssertEqual(UpdateFaults.parse("crash-after:swap"),UpdateFaults(crashAfter:"swap"))
   XCTAssertEqual(UpdateFaults.parse("fail:undo-helpers,crash-after:health"),UpdateFaults(crashAfter:"health",failAt:"undo-helpers"))
   XCTAssertNil(UpdateFaults.parse("crash-after:nowhere"));XCTAssertNil(UpdateFaults.parse("explode:swap"))
+  XCTAssertEqual(UpdateFaults.parse("fail:journal-write@committing")?.failAt,"journal-write@committing")
+  XCTAssertNil(UpdateFaults.parse("fail:journal-write@nowhere"))
  }
 }
 
@@ -212,6 +282,23 @@ final class BoundedProcessTests:XCTestCase {
   usleep(200_000)
   let left=BoundedProcess.run("/usr/bin/pgrep",["-f","sleep \(marker)"],timeout:5)
   XCTAssertNotEqual(left.status,0,"stray children survived: \(left.output)")
+ }
+ /// Output far above the cap is read and dropped while the process runs; only the cap is kept.
+ func testOutputIsCappedWhileCollecting(){
+  let start=Date()
+  let r=BoundedProcess.run("/bin/sh",["-c","/usr/bin/head -c 200000000 /dev/zero; echo done >&2"],timeout:60,maxOutput:4096)
+  XCTAssertEqual(r.status,0);XCTAssertFalse(r.timedOut);XCTAssertTrue(r.truncated)
+  XCTAssertEqual(r.output.utf8.count,4096)
+  XCTAssertLessThan(Date().timeIntervalSince(start),30)
+  let small=BoundedProcess.run("/bin/echo",["hi"],timeout:5,maxOutput:4096)
+  XCTAssertEqual(small.output,"hi\n");XCTAssertFalse(small.truncated)
+ }
+ /// A process that writes without end is still stopped at the deadline, output capped.
+ func testEndlessOutputKilledAtDeadline(){
+  let start=Date()
+  let r=BoundedProcess.run("/usr/bin/yes",[],timeout:1,maxOutput:1000,grace:0.3)
+  XCTAssertTrue(r.timedOut);XCTAssertEqual(r.output.utf8.count,1000);XCTAssertTrue(r.truncated)
+  XCTAssertLessThan(Date().timeIntervalSince(start),10)
  }
  func testIgnoringSIGTERMStillKilled(){
   let r=BoundedProcess.run("/bin/sh",["-c","trap '' TERM; while :; do /bin/sleep 1; done"],timeout:0.5,grace:0.3)

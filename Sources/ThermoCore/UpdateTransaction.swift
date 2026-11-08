@@ -101,7 +101,10 @@ public struct UpdateFaults:Equatable,Sendable {
    guard kv.count==2 else{return nil}
    switch kv[0]{
    case "crash-after":guard crashPoints.contains(kv[1]) else{return nil};f.crashAfter=kv[1]
-   case "fail":guard failPoints.contains(kv[1]) else{return nil};f.failAt=kv[1]
+   case "fail":
+    if kv[1].hasPrefix("journal-write@"){guard UpdatePhase(rawValue:String(kv[1].dropFirst(14))) != nil else{return nil}}
+    else{guard failPoints.contains(kv[1]) else{return nil}}
+    f.failAt=kv[1]
    default:return nil
    }
   }
@@ -121,6 +124,7 @@ public final class UpdateTransaction {
  public var observer:((String)->Void)?
  public private(set) var journal:UpdateJournal
  private var journalWrites=0
+ private var journalBroken=false
 
  public init(journalURL:URL,effects:UpdateEffects,journal:UpdateJournal){self.journalURL=journalURL;self.effects=effects;self.journal=journal}
 
@@ -143,14 +147,14 @@ public final class UpdateTransaction {
   try persist(strict:true)
   try after("journal")
   do{
-   try effects.stopAgent();set(.agentStopped);try after("stop-agent")
+   try effects.stopAgent();try setDurably(.agentStopped);try after("stop-agent")
    if journal.changesHelpers{
-    set(.helpersApplying)
+    try setDurably(.helpersApplying)
     try fail("helpers");try effects.applyHelpers(journal);try after("helpers")
-    set(.helpersApplied)
+    try setDurably(.helpersApplied)
    }
-   set(.swapping);try exchange(prefix:"swap");set(.swapped)
-   try effects.startAgent();set(.started);try after("start-agent")
+   try setDurably(.swapping);try exchange(prefix:"swap");try setDurably(.swapped)
+   try effects.startAgent();try setDurably(.started);try after("start-agent")
    var problem=effects.health(journal.to)
    if faults.failAt=="health"{problem="failure injected (test)"}
    try after("health")
@@ -173,6 +177,13 @@ public final class UpdateTransaction {
   do{
    try repairExchange(prefix:"undo-swap")
    if journal.phase == .committing{return try commit()}
+   // The journal may lag behind the bundles (failed journal writes): a commit rotation that already
+   // moved the old app into the previous copy is finished rather than undone.
+   if journal.mode == .install,!journal.phase.isUndo,let prev=journal.previous,build(journal.dest)==journal.to.build,
+      !exists(journal.candidate),build(prev)==journal.from.build{
+    effects.log("recovery: the commit had already rotated the previous copy; finishing it")
+    return try commit()
+   }
    return try undo(journal.undoReason ?? "interrupted in phase \(journal.phase.rawValue)",healthFailed:journal.healthFailed)
   }catch let c as SimulatedCrash{throw c}
   catch{return incomplete("recovery failed: \(describe(error))")}
@@ -181,7 +192,9 @@ public final class UpdateTransaction {
  // MARK: steps
 
  private func commit()throws->UpdateJournal{
-  set(.committing)
+  // No rotation or cleanup without a durable commit record: if it cannot be written, the
+  // transaction is undone instead (callers of commit() turn the thrown error into an undo).
+  try setDurably(.committing)
   if journal.mode == .install,let prev=journal.previous{
    do{
     if exists(journal.candidate),build(journal.candidate)==journal.from.build{
@@ -307,8 +320,20 @@ public final class UpdateTransaction {
   if faults.crashAfter==point{effects.log("test: simulated crash after \(point)");throw SimulatedCrash(point:point)}
  }
  private func set(_ p:UpdatePhase){journal.phase=p;persistSoft()}
+ /// Forward phases must be on disk before the next step runs; a failure aborts into an undo.
+ private func setDurably(_ p:UpdatePhase)throws{journal.phase=p;try persist(strict:false)}
  private func finish(_ result:String,_ message:String)->UpdateJournal{
-  journal.result=result;journal.message=message;journal.phase = .done;persistSoft()
+  let before=journal.phase
+  journal.result=result;journal.message=message;journal.phase = .done
+  do{try persist(strict:false)}
+  catch{
+   // Without a durable terminal record the transaction stays pending: callers keep the
+   // transaction directory and the next invocation finishes it from the journal on disk.
+   journal.phase=before
+   journal.message=message+" (the journal could not be written: \(describe(error)); it will be completed on the next run)"
+   effects.log("transaction \(journal.id): \(result), journal not durable — left pending")
+   return journal
+  }
   effects.log("transaction \(journal.id): \(result) — \(message)")
   return journal
  }
@@ -324,7 +349,8 @@ public final class UpdateTransaction {
  /// Atomic, durable replace: write a temporary file, fsync it, rename, fsync the directory.
  private func persist(strict:Bool)throws{
   journalWrites+=1
-  if !strict,faults.failAt=="journal-write"{throw POSIXError(.ENOSPC)}
+  if let f=faults.failAt,!strict,f=="journal-write" || f=="journal-write@"+journal.phase.rawValue{journalBroken=true}
+  if journalBroken{throw POSIXError(.ENOSPC)}
   journal.updatedAt=Self.now()
   let e=JSONEncoder();e.outputFormatting=[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]
   try Self.writeDurably(try e.encode(journal),to:journalURL)
@@ -342,5 +368,23 @@ public final class UpdateTransaction {
   close(fd)
   guard ok,Darwin.rename(tmp,url.path)==0 else{let e=errno;unlink(tmp);throw POSIXError(POSIXErrorCode(rawValue:e) ?? .EIO)}
   let dfd=open(dir,O_RDONLY);if dfd>=0{fsync(dfd);close(dfd)}
+ }
+}
+
+extension UpdatePolicy {
+ /// Terminal policy for a transaction, shared by normal completion and recovery (idempotent, so it
+ /// may run again for the same journal at every later start):
+ /// - a build that failed its health check is quarantined as soon as that is known (also while the
+ ///   rollback is still pending/incomplete);
+ /// - a finished manual rollback quarantines the build rolled back from;
+ /// - a finished install releases the build from quarantine and raises the stale-feed floor.
+ public mutating func apply(_ j:UpdateJournal){
+  switch j.mode{
+  case .install:
+   if j.healthFailed{quarantine(j.to.build,reason:"failed its health check",at:j.startedAt)}
+   else if !j.pending && j.result=="installed"{release(j.to.build);see(j.to.build)}
+  case .rollback:
+   if !j.pending && j.result=="restored"{quarantine(j.from.build,reason:"rolled back manually",at:j.startedAt)}
+  }
  }
 }

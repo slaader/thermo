@@ -20,7 +20,7 @@ public enum ExitCode {
 }
 
 public struct CLIArgs {
- public static let valueOptions:Set<String>=["--feed","--prefix","--trust-key","--timeout","--to","--test-inject","--test-health-delay","--run-id","--mode","--expect-build","--expect-current","--keep-pid","--username","--label","--accept-pin","--seconds","--interval","--select-pid","--dump-last","--client-id","--hostname","--limit","--last","--host"]
+ public static let valueOptions:Set<String>=["--feed","--prefix","--trust-key","--timeout","--to","--test-inject","--test-health-delay","--run-id","--mode","--expect-build","--expect-current","--keep-pid","--envelope","--keys","--archive","--test-root-crash","--username","--label","--accept-pin","--seconds","--interval","--select-pid","--dump-last","--client-id","--hostname","--limit","--last","--host"]
  public var words:[String]=[]
  public var options:[String:String]=[:]
  public var flags:Set<String>=[]
