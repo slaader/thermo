@@ -711,21 +711,34 @@ def sim_dir(name):
     return d
 
 
-def install_local(d, app, fail=None, sudoers='0'):
-    env = dict(os.environ, THERMO_INSTALL_SIMULATE=str(d), THERMO_INSTALL_SUDOERS=sudoers, THERMO_INSTALL_CLI='0')
-    env.pop('THERMO_BOOTSTRAP_FAIL', None)
-    if fail:
-        env['THERMO_BOOTSTRAP_FAIL'] = fail
+def install_local(d, app, test_args='', sudoers='0'):
+    env = dict(os.environ, THERMO_INSTALL_SIMULATE=str(d), THERMO_INSTALL_SUDOERS=sudoers, THERMO_INSTALL_CLI='0', THERMO_INSTALL_TEST_ARGS=test_args)
     return run(['zsh', ROOT / 'Tools/install-local.sh', app], env=env)
+
+
+def local_status(d):
+    return run([THERMO, 'update', 'status', '--simulate', '--prefix', d, '--json'])
 
 
 def snapshot_state(d):
     def h(f):
         return sha(f) if f.exists() else None
-    return {'build': build_of(d / 'Applications/Thermo.app'), 'helpers': helpers(d), 'daemons': daemons(d),
+    return {'app': UpdateTransaction_inode(d / 'Thermo.app'), 'build': build_of(d / 'Thermo.app'), 'helpers': helpers(d), 'daemons': daemons(d),
             'update-root': h(d / 'root/thermo-update-root'), 'keys': h(d / 'root/update-keys.txt'), 'collector': h(d / 'root/install-collector.sh'),
             'sudoers': h(d / 'sudoers.d/thermo-update'),
             'floor': int((d / 'root/update/floor').read_text()) if (d / 'root/update/floor').exists() else 0}
+
+
+def UpdateTransaction_inode(path):
+    try:
+        return os.lstat(path).st_ino
+    except FileNotFoundError:
+        return None
+
+
+def journal_pending(d):
+    st = state(d)
+    return st is not None and st['phase'] != 'done'
 
 
 @case('local install (simulated): fresh install, manual upgrade and downgrade raise but never lower the floor')
@@ -737,7 +750,6 @@ def _():
     check(st['build'] == 99 and st['helpers'] == OLD_HELPERS and st['daemons'] == 'running' and st['floor'] == 99, f'fresh: {st}')
     rule = (d / 'sudoers.d/thermo-update').read_text()
     check(rule.strip().endswith('NOPASSWD: /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root') and oct((d / 'sudoers.d/thermo-update').stat().st_mode & 0o777) == '0o440', rule)
-    # The reviewer's repro: a signed build 98 with different helper bytes after bootstrapping build 99.
     m = json.loads(base64.b64decode(json.loads((FEED / 'stable.json').read_text())['manifest']))
     m.update(build=98, version='0.6.9')
     (WORK / 'm98b.json').write_text(json.dumps(m))
@@ -749,31 +761,93 @@ def _():
     r = install_local(d, NEW)
     st = snapshot_state(d)
     check(r.returncode == 0 and st['build'] == 100 and st['helpers'] == NEW_HELPERS and st['floor'] == 100, f'manual upgrade: {st} {r.stderr}')
+    check(build_of(d / '.thermo-backup/Thermo-previous.app') == 99, 'previous copy')
     r = install_local(d, OLD)
     st = snapshot_state(d)
     check(r.returncode == 0 and st['build'] == 99 and st['helpers'] == OLD_HELPERS and st['floor'] == 100, f'manual downgrade must keep floor 100: {st} {r.stderr}')
+    r = install_local(d, OLD)  # reinstall of the same build (inode-based swap detection)
+    check(r.returncode == 0 and snapshot_state(d)['build'] == 99, 'same-build reinstall')
 
 
-@case('local install (simulated): a failure at every point after the helper change restores app, helpers, root files and sudoers')
+def failure_cases():
+    yield from (('bootstrap ' + f, f'--test-bootstrap-fail {f}') for f in ('validate', 'after-helpers', 'kill-after-helpers', 'root-files', 'sudoers'))
+    yield from (('root crash ' + c, f'--test-root-crash {c}') for c in ROOT_CRASH_POINTS)
+    yield ('sudo unavailable', '--test-no-sudo')
+    yield ('health failure', '--test-fail-health')
+    yield ('rename fails (atomic)', '--test-inject fail:swap')
+    yield ('rename fails (two-step)', '--test-inject fail:swap --test-no-atomic-swap')
+    for c in CRASH_POINTS:
+        extra = (' --test-fail-health' if c.startswith('undo') else '') + (' --test-no-atomic-swap' if c.endswith(('-1', '-2')) else '')
+        yield ('killed after ' + c, f'--test-inject crash-after:{c}{extra}')
+
+
+@case('local install (simulated): failure, crash or kill at every boundary leaves the previous app and helpers (after recovery)')
 def _():
-    for fail in ('root-unavailable', 'validate', 'after-helpers', 'root-files', 'sudoers'):
-        d = sim_dir(f'local-fail-{fail}')
-        check(install_local(d, OLD).returncode == 0, f'{fail}: base install')
+    for i, (label, args) in enumerate(failure_cases()):
+        d = sim_dir(f'local-fail-{i}')
+        # base: build 99 installed twice (a same-build reinstall), so a previous copy exists too
+        check(install_local(d, OLD).returncode == 0 and install_local(d, OLD).returncode == 0, f'{label}: base install')
         before = snapshot_state(d)
-        r = install_local(d, NEW, fail=fail, sudoers='1')
+        r = install_local(d, NEW, test_args=args, sudoers='1')
+        check((d / 'Thermo.app').is_dir() or r.returncode == 70, f'{label}: no app at the destination: {r.returncode}')
+        expected = {'health failure': (13,)}.get(label, (70,) if label.startswith('killed') else (0, 1) if label == 'root crash prune' else (1,))
+        check(r.returncode in expected, f'{label}: exit {r.returncode}, expected {expected}: {r.stdout[-500:]}{r.stderr[-300:]}')
+        recovered_by = 'none'
+        if journal_pending(d) or r.returncode == 70:
+            s1 = local_status(d)  # recovery (the same path as app start and the next install-local)
+            recovered_by = f'status exit {s1.returncode}'
         after = snapshot_state(d)
-        check(r.returncode != 0, f'{fail}: must fail')
         floor_after = after.pop('floor')
-        before.pop('floor')
-        check(after == before, f'{fail}: state changed\n before {before}\n after  {after}\n{r.stderr}')
-        check(floor_after >= 99, f'{fail}: floor lowered')
-        check(not list((d / 'Applications').glob('.Thermo-stage-*')) and not list((d / 'root').glob('.bootstrap.*')), f'{fail}: leftovers')
-        # and a clean retry still works
-        r = install_local(d, NEW, sudoers='1')
-        check(r.returncode == 0 and snapshot_state(d)['helpers'] == NEW_HELPERS, f'{fail}: retry {r.stderr}')
+        b0 = dict(before)
+        b0.pop('floor')
+        if r.returncode == 0:  # the failure point was not on this path (or harmless): installed
+            check(after['build'] == 100 and after['helpers'] == NEW_HELPERS, f'{label}: exit 0 but {after}')
+        elif after['build'] == 100 and after['helpers'] == NEW_HELPERS and recovered_by != 'none':
+            pass  # recovery finished a commit that had already passed its health check
+        else:
+            for k in ('app', 'build', 'helpers', 'daemons'):
+                check(after[k] == b0[k], f'{label}: {k} changed ({recovered_by})\n before {b0}\n after  {after}\n{r.stdout[-600:]}{r.stderr[-600:]}')
+        check(after['daemons'] == 'running', f'{label}: collectors stopped')
+        if r.returncode != 0 and label.split()[0] in ('bootstrap', 'root', 'sudo'):
+            # the root step itself failed: its own rollback keeps root files and sudoers as they were
+            for k in ('update-root', 'keys', 'collector', 'sudoers'):
+                check(after[k] == b0[k], f'{label}: {k} changed by a failed root step')
+        check(not journal_pending(d), f'{label}: journal still pending after recovery')
+        check(floor_after >= 99, f'{label}: floor lowered')
+        check(r.returncode != 0 or 'Result: installed' in r.stdout, f'{label}: success claimed without "installed"')
+        # a clean retry works
+        r2 = install_local(d, NEW, sudoers='1')
+        check(r2.returncode == 0 and snapshot_state(d)['helpers'] == NEW_HELPERS and snapshot_state(d)['build'] == 100, f'{label}: retry {r2.stdout[-400:]}{r2.stderr[-400:]}')
 
 
-@case('local install (simulated): bad sudoers user or missing prerequisites change nothing')
+@case('local install (simulated): killed mid-install, the NEXT install-local recovers first and then installs')
+def _():
+    d = sim_dir('local-next')
+    check(install_local(d, OLD).returncode == 0, 'base')
+    r = install_local(d, NEW, test_args='--test-inject crash-after:swap')
+    check(r.returncode == 70 and journal_pending(d) and (d / 'Thermo.app').is_dir(), f'{r.returncode}')
+    r = install_local(d, NEW)
+    check(r.returncode == 0 and 'Recovering an interrupted install' in r.stdout and snapshot_state(d)['build'] == 100 and helpers(d) == NEW_HELPERS, r.stdout + r.stderr)
+
+
+@case('local install (simulated): first install interrupted at every step ends installed or with no app (never half)')
+def _():
+    for c in CRASH_POINTS:
+        d = sim_dir(f'local-fresh-{c}')
+        extra = ' --test-fail-health' if c.startswith('undo') else ''
+        r = install_local(d, OLD, test_args=f'--test-inject crash-after:{c}{extra}')
+        if journal_pending(d) or r.returncode == 70:
+            local_status(d)
+        check(not journal_pending(d), f'{c}: pending')
+        b = build_of(d / 'Thermo.app')
+        check(b in (None, 99), f'{c}: {b}')
+        if b == 99:
+            check(helpers(d) == OLD_HELPERS and daemons(d) == 'running', f'{c}: installed without its helpers')
+        r = install_local(d, OLD)
+        check(r.returncode == 0 and build_of(d / 'Thermo.app') == 99, f'{c}: retry {r.stderr[-300:]}')
+
+
+@case('local install (simulated): missing prerequisites change nothing')
 def _():
     d = sim_dir('local-prereq')
     check(install_local(d, OLD).returncode == 0, 'base')
@@ -874,6 +948,6 @@ def _():
 
 
 print(f'\n{len(passed)} passed, {len(failed)} failed' + (f': {", ".join(failed)}' if failed else '') + f'  (work dir {WORK})')
-if not failed:
+if not failed and not os.environ.get('THERMO_SIM_KEEP'):
     shutil.rmtree(WORK, ignore_errors=True)
 sys.exit(1 if failed else 0)
