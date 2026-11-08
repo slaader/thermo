@@ -1168,7 +1168,16 @@ final class UpdateMonitor {
  /// `thermo update` from a terminal can bring the window back after the restart.
  static let mainWindowKey="mainWindowOpen"
  static func setMainWindowOpen(_ open:Bool){reopenStore.set(open,forKey:mainWindowKey)}
- static var mainWindowWasOpen:Bool{reopenStore.bool(forKey:mainWindowKey)}
+ /// Trusted only while a GUI instance runs (it holds Sharing/instance.lock): after a crash or kill the
+ /// stored value may still say "open" although no window exists.
+ static var mainWindowWasOpen:Bool{reopenStore.bool(forKey:mainWindowKey) && guiRunning}
+ static var guiRunning:Bool{
+  let fd=open(PrivateFiles.root.appendingPathComponent("instance.lock").path,O_RDWR|O_CLOEXEC)
+  guard fd>=0 else{return false}
+  defer{close(fd)}
+  if flock(fd,LOCK_EX|LOCK_NB)==0{flock(fd,LOCK_UN);return false}
+  return true
+ }
  static func markReopen(run:String,build:Int){
   let d=reopenStore
   d.set(run,forKey:reopenRunKey);d.set(build,forKey:reopenBuildKey);d.set(Date().timeIntervalSince1970,forKey:reopenKey);d.synchronize()
