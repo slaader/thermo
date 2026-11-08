@@ -434,7 +434,11 @@ enum Updater {
   /// Local install: a bundle whose staged root tools (install-bootstrap.sh --restore) can restore
   /// helpers even without the root installer, using the terminal's sudo authorisation.
   let localBundle:String?
-  init(_ s:Settings,_ o:RunOptions,newBuild:Int?=nil,localBundle:String?=nil){self.s=s;self.o=o;self.newBuild=newBuild;self.localBundle=localBundle}
+  /// Local install transaction: its id (tags the root-file backup), work directory (markers) and
+  /// the root files before it.
+  struct LocalTxn{var id:String;var work:URL;var rootFilesBefore:[String:String]?}
+  let localTxn:LocalTxn?
+  init(_ s:Settings,_ o:RunOptions,newBuild:Int?=nil,localBundle:String?=nil,localTxn:LocalTxn?=nil){self.s=s;self.o=o;self.newBuild=newBuild;self.localBundle=localBundle;self.localTxn=localTxn}
   var uid:String{String(getuid())}
   func log(_ line:String){Updater.log(s,"[\(o.runID.prefix(8))] "+line)}
   func stopAgent()throws{
@@ -528,13 +532,21 @@ enum Updater {
   }
   func applyHelpers(_ j:UpdateJournal)throws{
    if j.origin=="local"{
-    let app=j.candidate,keys=URL(fileURLWithPath:j.swapTemp).deletingLastPathComponent().appendingPathComponent("update-keys.txt")
+    let work=URL(fileURLWithPath:j.swapTemp).deletingLastPathComponent()
+    let app=j.candidate,keys=work.appendingPathComponent("update-keys.txt")
+    // Durable marker BEFORE the root step: from now on an undo must go through --restore (root
+    // files, sudoers and helpers), even if this process dies while the root step runs.
+    try UpdateTransaction.writeDurably(Data(j.id.utf8),to:work.appendingPathComponent("root-step-attempt"))
     let embedded=(NSDictionary(contentsOfFile:app+"/Contents/Info.plist")?["ThermoUpdatePublicKeys"] as? [String]) ?? []
     try ("# Trusted Thermo update keys, installed by install-local from \(j.localSource ?? app)\n"+embedded.map{$0+"\n"}.joined()).write(to:keys,atomically:true,encoding:.utf8)
     func h(_ p:String)->String{ThermoCommands.fileHash(p) ?? ""}
     let r=bootstrap(app,["--bundle",app,"--trace-sha",h(app+"/Contents/Helpers/thermo-trace"),"--agent-sha",h(app+"/Contents/Helpers/thermo-agent"),
                          "--update-root-sha",h(app+"/Contents/Helpers/thermo-update-root"),"--collector-sha",h(app+"/Contents/Resources/install-collector.sh"),
-                         "--keys",keys.path,"--keys-sha",h(keys.path),"--build",String(j.to.build),"--uid",uid,"--sudoers-user",o.sudoersUser])
+                         "--keys",keys.path,"--keys-sha",h(keys.path),"--build",String(j.to.build),"--uid",uid,"--sudoers-user",o.sudoersUser,"--txn",j.id])
+    if r.status==1,r.output.contains("a password is required"){
+     // sudo refused before the script ran: the root step changed nothing.
+     try? UpdateTransaction.writeDurably(Data(),to:work.appendingPathComponent("root-step-skipped"))
+    }
     log("local root step: exit \(r.status) \(r.output.trimmingCharacters(in:.whitespacesAndNewlines).suffix(2000))")
     guard r.ok,let want=j.helpersAfter,Updater.installedHelpers(s)==want else{throw CLIError.failed("local root step failed (exit \(r.status)): \(r.output.trimmingCharacters(in:.whitespacesAndNewlines).suffix(600))",ExitCode.failure)}
     return
@@ -552,6 +564,7 @@ enum Updater {
    guard r.result.ok,Updater.installedHelpers(s)==want else{throw CLIError.failed("root installer could not install the helpers (exit \(r.result.status)): \(r.result.output.trimmingCharacters(in:.whitespacesAndNewlines))",ExitCode.failure)}
   }
   func revertHelpers(to pair:HelperPair)->String?{
+   if let lt=localTxn{return revertLocal(lt,pair)}
    // Nothing to restore (the pair is active and its collectors run): no root needed.
    if Updater.installedHelpers(s)==pair,Updater.collectorProblem(s)==nil{log("restore-helpers: pair already active and collectors running");return nil}
    // Local install: restore through a staged copy of the bundle's root tools (works even if the
@@ -567,6 +580,31 @@ enum Updater {
    log("root restore-helpers: exit \(r.result.status) \(r.result.output.trimmingCharacters(in:.whitespacesAndNewlines))")
    if r.result.ok,Updater.installedHelpers(s)==pair{return nil}
    return "root restore-helpers failed (exit \(r.result.status)); run: \(r.manual)"
+  }
+  /// Undo of a local install's root step. Once the root step may have run (durable attempt marker,
+  /// not refused by sudo), only `install-bootstrap.sh --restore --txn <id>` can restore the complete
+  /// previous root state (root installer, keys, collector script, sudoers rule) together with the
+  /// helpers; success requires helpers, collectors AND root files to match the state before.
+  func revertRootState()->String?{
+   guard let lt=localTxn else{return nil}
+   return revertLocal(lt,nil)
+  }
+  func revertLocal(_ lt:LocalTxn,_ pair:HelperPair?)->String?{
+   let fm=FileManager.default
+   let attempted=fm.fileExists(atPath:lt.work.appendingPathComponent("root-step-attempt").path) && !fm.fileExists(atPath:lt.work.appendingPathComponent("root-step-skipped").path)
+   func coherent()->Bool{(pair==nil || (Updater.installedHelpers(s)==pair && Updater.collectorProblem(s)==nil)) && (lt.rootFilesBefore.map{Updater.rootFileHashes(s)==$0} ?? true)}
+   if !attempted,coherent(){log("local undo: the root step never ran; nothing to restore");return nil}
+   if let b=localBundle,fm.fileExists(atPath:b+"/Contents/Resources/install-bootstrap.sh"){
+    func h(_ p:String)->String{ThermoCommands.fileHash(p) ?? ""}
+    let r=bootstrap(b,["--restore","--bundle",b,"--update-root-sha",h(b+"/Contents/Helpers/thermo-update-root"),"--collector-sha",h(b+"/Contents/Resources/install-collector.sh"),
+                       "--trace-sha",pair?.trace ?? "-","--agent-sha",pair?.agent ?? "-","--uid",uid,"--txn",lt.id],forward:false)
+    log("local restore (root files, sudoers, helpers): exit \(r.status) \(r.output.trimmingCharacters(in:.whitespacesAndNewlines).suffix(1000))")
+    if r.ok,coherent(){return nil}
+   }
+   // Without the terminal's sudo the helpers can at least be restored by rule, but the root files
+   // cannot: stay pending until install-local runs again.
+   if let pair{_=Updater.root(s,["restore-helpers","--trace-sha",pair.trace,"--agent-sha",pair.agent,"--uid",uid],env:rootEnv)}
+   return "the local install's root step must be undone with sudo (root installer, trust keys, sudoers rule and helpers): run 'sudo -v', then Tools/install-local.sh again (it recovers first)"
   }
  }
 
@@ -679,7 +717,8 @@ enum Updater {
   if let pending=pendingJournal(s){
    say("Recovering an interrupted \(pending.mode.rawValue) (\(pending.from.build) → \(pending.to.build), phase \(pending.phase.rawValue))")
    let local=pending.origin=="local" ? [pending.localSource,o.localApp].compactMap{$0}.first{FileManager.default.fileExists(atPath:$0)}:nil
-   let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,localBundle:local),journal:pending)
+   let lt=pending.origin=="local" ? LiveEffects.LocalTxn(id:pending.id,work:URL(fileURLWithPath:pending.swapTemp).deletingLastPathComponent(),rootFilesBefore:pending.rootFilesBefore):nil
+   let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,localBundle:local,localTxn:lt),journal:pending)
    t.atomicSwap=o.atomicSwap
    let j=try t.recover()
    finalize(s,j)
@@ -783,8 +822,9 @@ enum Updater {
                       failedCopy:s.failedDir.appendingPathComponent("Thermo-local-\(to.build)-\(Int(Date().timeIntervalSince1970)).app"),
                       helpersBefore:before,helpersAfter:o.noRootStep ? nil:after,simulate:s.simulate)
   j.forceHelperStep=o.noRootStep ? nil:true;j.origin="local";j.localSource=src.path
+  j.rootFilesBefore=o.noRootStep ? nil:rootFileHashes(s)
   say("Installing \(to.version) (build \(to.build))"+(j.isFresh ? " (first install)":" over \(from.version) (build \(from.build))")+(s.simulate ? " into \(s.prefix.path)":""))
-  let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,newBuild:to.build,localBundle:src.path),journal:j)
+  let t=UpdateTransaction(journalURL:s.journalURL,effects:LiveEffects(s,o,newBuild:to.build,localBundle:src.path,localTxn:o.noRootStep ? nil:.init(id:j.id,work:work,rootFilesBefore:j.rootFilesBefore)),journal:j)
   t.faults=o.faults;t.atomicSwap=o.atomicSwap
   let done=try t.run()
   cleanupTransaction(s,done)
@@ -802,10 +842,12 @@ enum Updater {
    if !newIn{problems.append("\(j.dest) is not the installed bundle")}
    if bundleVersion(s.app) != j.to{problems.append("\(j.dest) is not \(j.to.version) (build \(j.to.build))")}
    if let want=j.helpersAfter ?? j.helpersBefore,installedHelpers(s) != want{problems.append("root helpers do not match")}
+   if j.origin=="local",j.rootFilesBefore != nil,let p=localRootFilesProblem(s){problems.append(p)}
   }else if ["aborted","rolled_back"].contains(j.result ?? ""){
    if j.isFresh{if FileManager.default.fileExists(atPath:j.dest){problems.append("\(j.dest) should not exist")}}
    else if let o=j.destInode,UpdateTransaction.inode(j.dest) != o{problems.append("\(j.dest) is not the previous bundle")}
    if let before=j.helpersBefore,installedHelpers(s) != before{problems.append("root helpers are not the previous pair")}
+   if j.origin=="local",let rb=j.rootFilesBefore,rootFileHashes(s) != rb{problems.append("root installer, trust keys or sudoers rule are not the previous ones")}
   }
   if (j.helpersBefore != nil || ok),let c=collectorProblem(s){problems.append("collectors: \(c)")}
   if !problems.isEmpty{
@@ -814,6 +856,24 @@ enum Updater {
    r.message="\(j.result ?? "?") reported, but the final state does not match: \(problems.joined(separator:"; ")). Rerun Tools/install-local.sh (or 'thermo update status')."
   }
   return r
+ }
+ /// Root files of the local install, by hash ("absent" when missing). The real sudoers rule is
+ /// root-only readable, so only its presence is recorded there.
+ static func rootFileHashes(_ s:Settings)->[String:String]{
+  var h:[String:String]=[:]
+  for f in ["thermo-update-root","update-keys.txt","install-collector.sh"]{h[f]=ThermoCommands.fileHash(s.helperRoot+"/"+f) ?? "absent"}
+  let rule=s.simulate ? s.prefix.appendingPathComponent("sudoers.d/thermo-update").path:"/private/etc/sudoers.d/thermo-update"
+  h["sudoers"]=s.simulate ? (ThermoCommands.fileHash(rule) ?? "absent"):(FileManager.default.fileExists(atPath:rule) ? "present":"absent")
+  return h
+ }
+ /// After a local install: the root tools and the trusted keys are those of the installed app.
+ static func localRootFilesProblem(_ s:Settings)->String?{
+  let app=s.app.path,root=s.helperRoot
+  if ThermoCommands.fileHash(root+"/thermo-update-root") != ThermoCommands.fileHash(app+"/Contents/Helpers/thermo-update-root"){return "root installer is not the installed app's"}
+  if ThermoCommands.fileHash(root+"/install-collector.sh") != ThermoCommands.fileHash(app+"/Contents/Resources/install-collector.sh"){return "collector script is not the installed app's"}
+  let trusted=((try? String(contentsOfFile:root+"/update-keys.txt",encoding:.utf8)) ?? "").split(separator:"\n").map{$0.trimmingCharacters(in:.whitespaces)}.filter{!$0.isEmpty && !$0.hasPrefix("#")}
+  let embedded=(NSDictionary(contentsOfFile:app+"/Contents/Info.plist")?["ThermoUpdatePublicKeys"] as? [String]) ?? []
+  return trusted==embedded ? nil:"root trust keys are not the installed app's"
  }
  /// The one place terminal policy (quarantine, stale-feed floor) is applied: normal completion,
  /// recovery and every coordinator start.

@@ -69,6 +69,9 @@ public struct UpdateJournal:Codable,Equatable,Sendable {
  public var origin:String?
  /// Local install: the source bundle (its staged root tools restore helpers without the root installer).
  public var localSource:String?
+ /// Local install: hashes of the root files (thermo-update-root, update-keys.txt, install-collector.sh,
+ /// sudoers rule) before the root step, "absent" for missing ones; an undo must bring these back.
+ public var rootFilesBefore:[String:String]?
  public var startedAt:String
  public var updatedAt:String
  public init(id:String,mode:Mode,from:InstalledVersion,to:InstalledVersion,dest:URL,candidate:URL,workDir:URL,previous:URL?,failedCopy:URL?,helpersBefore:HelperPair?,helpersAfter:HelperPair?,simulate:Bool){
@@ -96,7 +99,11 @@ public protocol UpdateEffects:AnyObject {
  /// otherwise the reason (including the manual command). Must be idempotent.
  func revertHelpers(to pair:HelperPair)->String?
  func log(_ line:String)
+ /// Undo a forced helper step when there was no previous helper pair (first install): restore the
+ /// rest of the root state it may have changed. nil = done.
+ func revertRootState()->String?
 }
+public extension UpdateEffects{func revertRootState()->String?{nil}}
 
 /// Test hooks: crash (stop immediately, leaving the journal as is) after a step, or make a step fail.
 public struct UpdateFaults:Equatable,Sendable {
@@ -251,10 +258,12 @@ public final class UpdateTransaction {
   set(.undoSwapped)
   // Helpers: always reconcile when this transaction planned a change (idempotent; the journal
   // may be older than the last step if a journal write failed).
-  if journal.changesHelpers,let before=journal.helpersBefore{
+  if journal.changesHelpers{
    set(.undoHelpers)
    var problem:String?
-   if faults.failAt=="undo-helpers"{problem="helper restore failed (test)"}else{problem=effects.revertHelpers(to:before)}
+   if faults.failAt=="undo-helpers"{problem="helper restore failed (test)"}
+   else if let before=journal.helpersBefore{problem=effects.revertHelpers(to:before)}
+   else{problem=effects.revertRootState()}
    try after("undo-helpers")
    if let problem{
     try? effects.startAgent()
