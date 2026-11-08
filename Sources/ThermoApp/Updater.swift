@@ -1152,7 +1152,13 @@ final class UpdateMonitor {
    check{[weak self] r in
     switch r{
     case .failure(let e):self?.alert(en ? "Update check failed":"Kontrola aktualizací selhala",String(describing:e))
-    case .success(let c):if c.decision == .available{self?.userAction()}else{self?.alert(en ? "Thermo is up to date":"Thermo je aktuální","\(c.installed.version) (build \(c.installed.build))")}
+    case .success(let c):
+     switch c.decision{
+     case .available:self?.userAction()
+     case .upToDate:self?.alert(en ? "Thermo is up to date":"Thermo je aktuální","\(c.installed.version) (build \(c.installed.build))")
+     // Quarantined builds, stale feeds etc. are refused for a reason; never present them as "up to date".
+     default:self?.alert(en ? "No update offered":"Aktualizace nebyla nabídnuta","\(Updater.explain(c))\n\n"+(en ? "Installed: ":"Nainstalováno: ")+"\(c.installed.version) (build \(c.installed.build))")
+     }
     }
    };return
   }
