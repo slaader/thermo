@@ -1168,7 +1168,17 @@ final class UpdateMonitor {
  /// `thermo update` from a terminal can bring the window back after the restart.
  static let mainWindowKey="mainWindowOpen"
  static let mainWindowPIDKey="mainWindowOpenPID"
- static func setMainWindowOpen(_ open:Bool){reopenStore.set(open,forKey:mainWindowKey);reopenStore.set(open ? Int(getpid()):0,forKey:mainWindowPIDKey)}
+ static let mainWindowStartKey="mainWindowOpenStart"
+ /// Start time (µs) of a process; with the pid it identifies the process even if the pid is reused.
+ static func processStart(_ pid:pid_t)->Int?{
+  var info=proc_bsdinfo()
+  guard proc_pidinfo(pid,PROC_PIDTBSDINFO,0,&info,Int32(MemoryLayout<proc_bsdinfo>.size))==Int32(MemoryLayout<proc_bsdinfo>.size) else{return nil}
+  return Int(info.pbi_start_tvsec)*1_000_000+Int(info.pbi_start_tvusec)
+ }
+ static func setMainWindowOpen(_ open:Bool){
+  reopenStore.set(open,forKey:mainWindowKey);reopenStore.set(open ? Int(getpid()):0,forKey:mainWindowPIDKey)
+  reopenStore.set(open ? (processStart(getpid()) ?? 0):0,forKey:mainWindowStartKey)
+ }
  /// Trusted only while the GUI process that recorded it still runs: after a crash or kill the stored
  /// value may still say "open" although no window exists (no lock probe: CLI commands share that lock).
  static var mainWindowWasOpen:Bool{
@@ -1177,7 +1187,10 @@ final class UpdateMonitor {
   guard pid>1,pid != getpid(),kill(pid,0)==0 || errno==EPERM else{return false}
   var path=[CChar](repeating:0,count:4096)
   guard proc_pidpath(pid,&path,UInt32(path.count))>0 else{return false}
-  return String(cString:path).hasSuffix("/Contents/MacOS/Thermo")
+  guard String(cString:path).hasSuffix("/Contents/MacOS/Thermo") else{return false}
+  // Same pid and same start time: the recording GUI itself, not a later process that reused the pid.
+  let start=reopenStore.integer(forKey:mainWindowStartKey)
+  return start>0 && processStart(pid)==start
  }
  static func markReopen(run:String,build:Int){
   let d=reopenStore
