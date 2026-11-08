@@ -133,6 +133,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var pendingProcessRoute:(OwnerKey,String,Double)?
  var status:[NSStatusItem]=[]
  var icons:[StatusIcon]=[]
+ var iconParts:[NSImage?]=[]
  var latest=Snapshot()
  var segmented:NSSegmentedControl?
  var rateControl:NSSegmentedControl?
@@ -306,12 +307,19 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   else{NSApp.activate(ignoringOtherApps:true);answer(a.runModal() == .alertFirstButtonReturn)}
  }
  func refreshUpdateItem(){updateItem?.title=updates.menuTitle;updateItem?.isEnabled = !updates.busy;updateButton?.apply(updates.state,tooltip:updates.tooltip)}
+ // One status item for all three icons: separate items get macOS's own spacing and read as three apps.
+ // Left to right: CPU/GPU ring, CPU history, temperature. x = where each icon starts in the item.
+ static let statusParts:[(kind:StatusIcon.Kind,width:CGFloat,x:CGFloat)]=[(.load,30,0),(.cpu,22,26),(.temperature,66,48)]
+ static let statusWidth:CGFloat=98   // temperature label up to "100°" ends ~49 pt into its icon
  func buildStatus(){
-  for (kind,width) in [(StatusIcon.Kind.temperature,CGFloat(66)),(.load,CGFloat(30)),(.cpu,CGFloat(22))] {
-   let item=NSStatusBar.system.statusItem(withLength:width)
-   item.button?.target=self;item.button?.action=#selector(statusClick);item.button?.imageScaling = .scaleProportionallyDown
-   item.button?.setAccessibilityLabel(kind == .temperature ? "Thermo teplota" : kind == .load ? "Thermo CPU a GPU" : "Thermo CPU historie")
-   status.append(item);icons.append(StatusIcon(kind,size:NSSize(width:width,height:18)))
+  let item=NSStatusBar.system.statusItem(withLength:Self.statusWidth)
+  item.button?.target=self;item.button?.action=#selector(statusClick);item.button?.imageScaling = .scaleNone
+  item.button?.setAccessibilityLabel("Thermo")
+  status=[item];icons=Self.statusParts.map{StatusIcon($0.kind,size:NSSize(width:$0.width,height:18))};iconParts=Array(repeating:nil,count:icons.count)
+ }
+ static func composeStatus(_ parts:[NSImage?])->NSImage{
+  NSImage(size:NSSize(width:statusWidth,height:18),flipped:false){_ in
+   for (part,layout) in zip(parts,statusParts){part?.draw(in:NSRect(x:layout.x,y:0,width:layout.width,height:18))};return true
   }
  }
  @objc func statusClick(){
@@ -319,13 +327,15 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  }
  func update(_ value:Snapshot){
   localLatest=value;let begin=thermo_thread_cpu_ns()
-  for i in status.indices {
-   let button=status[i].button,scale=button?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-   if let image=icons[i].image(value,scale:scale,appearance:button?.effectiveAppearance ?? NSApp.effectiveAppearance){button?.image=image}
+  if let button=status.first?.button {
+   let scale=button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+   var changed=false
+   for i in icons.indices{if let image=icons[i].image(value,scale:scale,appearance:button.effectiveAppearance){iconParts[i]=image;changed=true}}
+   if changed{button.image=Self.composeStatus(iconParts)}
+   button.toolTip=["CPU \(pct(value.cpu)) · GPU \(pct(value.hardware.gpu_percent))",
+    tr("CPU, sloupec = průměr 10 s, posledních 50 s","CPU, column = 10 s average, last 50 s")+(value.focus.map{" · "+$0.name} ?? ""),
+    tr("Teplota ","Temperature ")+"\(value.hottest.map(temp) ?? "—") · \(thermal(value.thermal))"].joined(separator:"\n")
   }
-  status[0].button?.toolTip="Teplota \(value.hottest.map(temp) ?? "—") · \(thermal(value.thermal))"
-  status[1].button?.toolTip="CPU nyní \(pct(value.cpu)) · GPU \(pct(value.hardware.gpu_percent))"
-  status[2].button?.toolTip=tr("CPU, sloupec = průměr 10 s, posledních 50 s","CPU, column = 10 s average, last 50 s")+(value.focus.map{" · "+$0.name} ?? "")
   if selectedHost==config.hostID{latest=value;for panel in panels{panel.canvas.update(value)}}
   resolveProcessRoute()
   if value.sequence%8==0 {telemetry.setDrawCPU(Double(thermo_thread_cpu_ns()-begin)/1e6+panels.filter{$0.window.occlusionState.contains(.visible)}.reduce(0){$0+$1.canvas.lastCPUms})}
@@ -355,7 +365,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   fixture.history=(0..<5).map{index in var bin=HistoryBin(id:UInt64(index));bin.temperature=100;bin.tempWeight=1;return bin}
   fixture.focus=nil;fixture.trends=(0..<5).map{index in var point=TrendPoint(t:Double(index+1)*10);point.cpu=100;return point}
   for scale:CGFloat in [1,2] {
-   for (kind,width,name) in [(StatusIcon.Kind.temperature,CGFloat(66),"temperature"),(.load,CGFloat(30),"load"),(.cpu,CGFloat(22),"cpu")] {
+   for (kind,width,name) in Self.statusParts.map({($0.kind,$0.width,"\($0.kind)")}) {
     let renderer=StatusIcon(kind,size:NSSize(width:width,height:18))
     if let image=renderer.image(fixture,scale:scale,appearance:NSApp.effectiveAppearance),let rep=image.representations.first as? NSBitmapImageRep,let data=rep.bitmapData {
      let alpha=rep.bitmapFormat.contains(.alphaFirst) ? 0 : 3
