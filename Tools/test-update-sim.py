@@ -704,6 +704,108 @@ def _():
     check(not [l for l in run(['launchctl', 'list']).stdout.splitlines() if 'cz.sgdovin.Thermo.updater-sim.' in l], 'job left behind')
 
 
+def sim_dir(name):
+    d = WORK / name
+    d.mkdir()
+    (d / '.thermo-simulation-root').touch()
+    return d
+
+
+def install_local(d, app, fail=None, sudoers='0'):
+    env = dict(os.environ, THERMO_INSTALL_SIMULATE=str(d), THERMO_INSTALL_SUDOERS=sudoers, THERMO_INSTALL_CLI='0')
+    env.pop('THERMO_BOOTSTRAP_FAIL', None)
+    if fail:
+        env['THERMO_BOOTSTRAP_FAIL'] = fail
+    return run(['zsh', ROOT / 'Tools/install-local.sh', app], env=env)
+
+
+def snapshot_state(d):
+    def h(f):
+        return sha(f) if f.exists() else None
+    return {'build': build_of(d / 'Applications/Thermo.app'), 'helpers': helpers(d), 'daemons': daemons(d),
+            'update-root': h(d / 'root/thermo-update-root'), 'keys': h(d / 'root/update-keys.txt'), 'collector': h(d / 'root/install-collector.sh'),
+            'sudoers': h(d / 'sudoers.d/thermo-update'),
+            'floor': int((d / 'root/update/floor').read_text()) if (d / 'root/update/floor').exists() else 0}
+
+
+@case('local install (simulated): fresh install, manual upgrade and downgrade raise but never lower the floor')
+def _():
+    d = sim_dir('local-floor')
+    r = install_local(d, OLD, sudoers='1')
+    check(r.returncode == 0, r.stdout + r.stderr)
+    st = snapshot_state(d)
+    check(st['build'] == 99 and st['helpers'] == OLD_HELPERS and st['daemons'] == 'running' and st['floor'] == 99, f'fresh: {st}')
+    rule = (d / 'sudoers.d/thermo-update').read_text()
+    check(rule.strip().endswith('NOPASSWD: /Library/PrivilegedHelperTools/cz.sgdovin.Thermo/thermo-update-root') and oct((d / 'sudoers.d/thermo-update').stat().st_mode & 0o777) == '0o440', rule)
+    # The reviewer's repro: a signed build 98 with different helper bytes after bootstrapping build 99.
+    m = json.loads(base64.b64decode(json.loads((FEED / 'stable.json').read_text())['manifest']))
+    m.update(build=98, version='0.6.9')
+    (WORK / 'm98b.json').write_text(json.dumps(m))
+    env98 = WORK / 'env98b.json'
+    env98.write_text(run(['swift', ROOT / 'Tools/release-key.swift', 'seal', WORK / 'm98b.json', '--key-file', KEY]).stdout)
+    r = root_call(d, 'install-helpers', '--envelope', env98, '--trace', NEW / 'Contents/Helpers/thermo-trace', '--agent', NEW / 'Contents/Helpers/thermo-agent',
+                  '--trace-sha', NEW_HELPERS[0], '--agent-sha', NEW_HELPERS[1], '--uid', str(os.getuid()))
+    check(r.returncode == 3 and 'older than helper build 99' in r.stderr and helpers(d) == OLD_HELPERS, f'build 98 after bootstrap 99: {r.returncode} {r.stderr}')
+    r = install_local(d, NEW)
+    st = snapshot_state(d)
+    check(r.returncode == 0 and st['build'] == 100 and st['helpers'] == NEW_HELPERS and st['floor'] == 100, f'manual upgrade: {st} {r.stderr}')
+    r = install_local(d, OLD)
+    st = snapshot_state(d)
+    check(r.returncode == 0 and st['build'] == 99 and st['helpers'] == OLD_HELPERS and st['floor'] == 100, f'manual downgrade must keep floor 100: {st} {r.stderr}')
+
+
+@case('local install (simulated): a failure at every point after the helper change restores app, helpers, root files and sudoers')
+def _():
+    for fail in ('root-unavailable', 'validate', 'after-helpers', 'root-files', 'sudoers'):
+        d = sim_dir(f'local-fail-{fail}')
+        check(install_local(d, OLD).returncode == 0, f'{fail}: base install')
+        before = snapshot_state(d)
+        r = install_local(d, NEW, fail=fail, sudoers='1')
+        after = snapshot_state(d)
+        check(r.returncode != 0, f'{fail}: must fail')
+        floor_after = after.pop('floor')
+        before.pop('floor')
+        check(after == before, f'{fail}: state changed\n before {before}\n after  {after}\n{r.stderr}')
+        check(floor_after >= 99, f'{fail}: floor lowered')
+        check(not list((d / 'Applications').glob('.Thermo-stage-*')) and not list((d / 'root').glob('.bootstrap.*')), f'{fail}: leftovers')
+        # and a clean retry still works
+        r = install_local(d, NEW, sudoers='1')
+        check(r.returncode == 0 and snapshot_state(d)['helpers'] == NEW_HELPERS, f'{fail}: retry {r.stderr}')
+
+
+@case('local install (simulated): bad sudoers user or missing prerequisites change nothing')
+def _():
+    d = sim_dir('local-prereq')
+    check(install_local(d, OLD).returncode == 0, 'base')
+    before = snapshot_state(d)
+    broken = WORK / 'apps/broken/Thermo.app'
+    shutil.rmtree(broken.parent, ignore_errors=True)
+    broken.parent.mkdir(parents=True)
+    run(['ditto', NEW, broken])
+    (broken / 'Contents/Resources/install-bootstrap.sh').unlink()
+    r = install_local(d, broken)
+    check(r.returncode != 0 and snapshot_state(d) == before, f'missing bootstrap script: {r.stderr}')
+
+
+@case('collectors stopped with unchanged helpers: the update restarts them (rule) or refuses as degraded (exit 17)')
+def _():
+    for sudo in ('rule', 'none'):
+        p, sim = fresh()
+        prep_root(p, sim)  # simulated root with the old helpers
+        same = ['--simulate', '--prefix', p, '--feed', f'file://{FEED_SAME}', '--trust-key', PUBFILE]
+        (p / 'root/daemons').write_text('stopped\n')
+        extra = ['--test-no-sudo'] if sudo == 'none' else []
+        r = thermo('update', 'apply', '--yes', '--no-detach', *extra, *same)
+        if sudo == 'rule':
+            check(r.returncode == 0 and 'Collectors restarted' in r.stdout, r.stdout + r.stderr)
+            check(build_of(p / 'Thermo.app') == 100 and daemons(p) == 'running' and helpers(p) == OLD_HELPERS, 'state after reconcile')
+        else:
+            check(r.returncode == 17 and 'degraded' in r.stdout, f'{r.returncode} {r.stdout}{r.stderr}')
+            check(build_of(p / 'Thermo.app') == 99 and daemons(p) == 'stopped' and state(p) is None, 'changed something')
+            st = thermo('update', 'status', *same[:3], '--json')
+            check(st.returncode == 17 and json.loads(st.stdout)['collectors'].startswith('degraded'), f'status: {st.returncode} {st.stdout}')
+
+
 @case('CLI: typos, arity and misplaced options are usage errors (exit 2) before any network access')
 def _():
     p, sim = fresh()
