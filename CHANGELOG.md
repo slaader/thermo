@@ -5,6 +5,21 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.7.1] - 2026-11-08 (build 100)
+
+### Added
+- Update icon in the top-right corner of the main window: shows idle, checking (rotating), update
+  available (accent + badge, tooltip "Aktualizovat na X (build N)"), updating and error (tooltip
+  with the reason). Clicking it checks for an update and, if one is offered, installs it right away.
+
+### Changed
+- The icon and the "Zkontrolovat aktualizace… / Aktualizovat na …" menu item share one code path
+  and no longer show confirmation or instruction dialogs; "up to date" and refusal reasons appear as
+  a brief non-modal message.
+- `thermo update` (and `update apply`) installs a newer build without asking, also on a terminal;
+  `--yes` is still accepted and changes nothing. `thermo update check` stays read-only.
+- Docs: not backing up the release signing key is recorded as an explicit owner decision.
+
 ## [0.7.0] - 2026-11-07 (build 99)
 
 ### Added
