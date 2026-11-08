@@ -315,6 +315,16 @@ def _():
     consistent(p, 'roll forward')
 
 
+@case('`thermo update` without --yes installs without asking (0.7.1); --yes is a no-op')
+def _():
+    p, sim = fresh()
+    r = thermo('update', '--no-detach', *sim)  # no --yes, stdin not a terminal: must not ask or refuse
+    check(r.returncode == 0 and build_of(p / 'Thermo.app') == 100, f'{r.returncode} {r.stdout}{r.stderr}')
+    check('[y/N]' not in r.stdout and 'add --yes' not in r.stderr, 'prompted')
+    r = thermo('update', '--yes', '--no-detach', *sim)
+    check(r.returncode == 0 and 'Up to date' in r.stdout, f'--yes no-op: {r.returncode} {r.stdout}{r.stderr}')
+
+
 @case('health failure rolls back app and helpers (exit 13) and quarantines')
 def _():
     p, sim = fresh()
