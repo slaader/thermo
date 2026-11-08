@@ -43,7 +43,7 @@ cp "$THERMO_BIN_DIR/thermo-agent" "$THERMO_BIN_DIR/thermo-askpass" "$THERMO_BIN_
 codesign --force --sign - "$APP/Contents/Helpers/thermo-agent"
 codesign --force --sign - "$APP/Contents/Helpers/thermo-askpass"
 codesign --force --identifier cz.sgdovin.Thermo.update-root --sign - "$APP/Contents/Helpers/thermo-update-root"
-cp Tools/install-local.sh Tools/install-collector.sh Tools/install-update-root.sh Tools/bootstrap-remote.sh Tools/thermo "$APP/Contents/Resources/"
+cp Tools/install-local.sh Tools/install-collector.sh Tools/install-bootstrap.sh Tools/bootstrap-remote.sh Tools/thermo "$APP/Contents/Resources/"
 /usr/libexec/PlistBuddy -c "Add :ThermoSourceRevision string $REVISION" -c "Add :ThermoSourceDirty bool $DIRTY" "$APP/Contents/Info.plist"
 codesign --force --entitlements Config/Widget.entitlements --sign - "$APP/Contents/PlugIns/ThermoWidgets.appex"
 codesign --force --preserve-metadata=entitlements,flags,runtime --sign - "$APP"
