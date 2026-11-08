@@ -180,5 +180,5 @@ fi
 print "Release $VERSION (build $BUILD) → $OUT"
 print "  releases/$BUILD/$ZIP_NAME  releases/$BUILD/stable.json  stable.json"
 print "Upload (immutable release first, entry point last; Docs/UPDATES.md):"
-print "  rsync -av --ignore-existing '$OUT/releases/' mini_server:/srv/thermo-updates/releases/"
-print "  rsync -av --delay-updates '$OUT/stable.json' mini_server:/srv/thermo-updates/stable.json"
+print "  rsync -av --ignore-existing '$OUT/releases/' mini_server:local-ai/runtime/thermo-updates/releases/"
+print "  rsync -av --delay-updates '$OUT/stable.json' mini_server:local-ai/runtime/thermo-updates/stable.json"

@@ -73,14 +73,14 @@ Unknown fields are ignored. Limits: envelope ≤ 128 KiB, manifest ≤ 64 KiB, n
 
 ## Hosting (Caddy on mini_server)
 
-Server directory, e.g. `/srv/thermo-updates/`, owned by a non-root deploy user, served read-only:
+Server directory on mini_server: `/Users/sgdovin/local-ai/runtime/thermo-updates/` (the macOS system volume is read-only, so `/srv` is not usable), owned by sgdovin, served read-only by the ingress Caddy (`/Library/Application Support/HomeHubIngress/Caddyfile`, LaunchDaemon `com.sgdovin.home-hub-ingress`, `admin off` ⇒ config changes need `sudo launchctl kickstart -k system/com.sgdovin.home-hub-ingress`):
 
 ```caddyfile
 mini-server.home.sgdovin.xyz {
 	handle_path /thermo/updates/* {
 		@outside not remote_ip private_ranges 100.64.0.0/10
 		respond @outside 403
-		root * /srv/thermo-updates
+		root * /Users/sgdovin/local-ai/runtime/thermo-updates
 		@entry path /stable.json
 		header @entry Cache-Control "no-cache"
 		@releases path /releases/*
@@ -97,8 +97,8 @@ TLS is nice to have but not relied on; the signature is.
 Upload order, from the build Mac (publish-release.sh prints these lines):
 
 ```sh
-rsync -av --ignore-existing Build/Feed/releases/ mini_server:/srv/thermo-updates/releases/  # immutable: never overwrite
-rsync -av --delay-updates  Build/Feed/stable.json mini_server:/srv/thermo-updates/stable.json  # last; rsync renames atomically
+rsync -av --ignore-existing Build/Feed/releases/ mini_server:local-ai/runtime/thermo-updates/releases/  # immutable: never overwrite
+rsync -av --delay-updates  Build/Feed/stable.json mini_server:local-ai/runtime/thermo-updates/stable.json  # last; rsync renames atomically
 thermo update check        # on any Mac: exit 10 = the new build is visible
 ```
 
