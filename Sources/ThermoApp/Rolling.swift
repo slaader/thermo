@@ -9,6 +9,8 @@ struct ProcessMetric {
     let spark: [Double?]
     var hasRolling = true
     var gpuPercent: Double? = nil
+    /// Physical footprint in bytes; nil = not readable (another user's process) or an older host.
+    var memoryBytes: UInt64? = nil
 }
 struct CoreSegment { let key: OwnerKey; let name: String; let color: Int; let percent: Double }
 struct CoreMetric {
@@ -241,12 +243,23 @@ struct ScalarRolling {
     }
 }
 
-enum ProcessSort: String, CaseIterable { case rolling, live, name, pid }
+enum ProcessSort: String, CaseIterable { case rolling, live, name, pid, gpu, memory }
 struct ProcessOrder {
     private(set) var keys: [OwnerKey] = []
     private var lastRank: UInt64 = 0
     private var lastSort = ProcessSort.rolling
     private var lastAscending = false
+    /// Sort value in buckets, so rows do not swap on noise: CPU 0.02 core, GPU 0.5 %, memory 1 MiB.
+    /// nil = no value (GPU unused or memory unreadable); such rows always go last.
+    static func bucket(_ row:ProcessMetric,_ sort:ProcessSort)->Double? {
+        switch sort {
+        case .rolling: return (row.rollingCores/0.02).rounded()
+        case .live: return (row.liveCores/0.02).rounded()
+        case .gpu: return row.gpuPercent.map { ($0/0.5).rounded() }
+        case .memory: return row.memoryBytes.map { (Double($0)/1_048_576).rounded() }
+        case .name,.pid: return nil
+        }
+    }
     mutating func rows(_ input:[ProcessMetric],sort:ProcessSort,ascending:Bool,now:UInt64,frozen:Bool) -> [ProcessMetric] {
         let lookup = Dictionary(input.map { ($0.key,$0) },uniquingKeysWith:{_,last in last})
         let unique=Array(lookup.values)
@@ -263,10 +276,10 @@ struct ProcessOrder {
                     if nameOrder != .orderedSame{return ascending ? nameOrder == .orderedAscending : nameOrder == .orderedDescending}
                     comparison = a.key.pid==b.key.pid ? a.key.task<b.key.task : a.key.pid<b.key.pid
                 case .pid: comparison = a.key.pid==b.key.pid ? a.key.task<b.key.task : a.key.pid<b.key.pid
-                case .rolling,.live:
-                    let x = sort == .rolling ? a.rollingCores : a.liveCores, y = sort == .rolling ? b.rollingCores : b.liveCores
-                    let bx=(x/0.02).rounded(),by=(y/0.02).rounded()
-                    if bx != by { return ascending ? bx<by : bx>by }
+                case .rolling,.live,.gpu,.memory:
+                    let bx=Self.bucket(a,sort),by=Self.bucket(b,sort)
+                    if (bx==nil) != (by==nil) { return bx != nil }
+                    if let bx,let by,bx != by { return ascending ? bx<by : bx>by }
                     let p=prior[a.key] ?? Int.max,q=prior[b.key] ?? Int.max
                     if p != q{return p<q}
                     if a.key.task != b.key.task {return a.key.task<b.key.task}

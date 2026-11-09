@@ -32,11 +32,15 @@ final class PanelController:NSObject,NSWindowDelegate {
   // Glass windows extend the content under the transparent title bar; the canvas starts below it.
   let titlebar=widget || !glass ? 0 : NSWindow.frameRect(forContentRect:NSRect(origin:.zero,size:size),styleMask:[.titled]).height-size.height
   let contentSize=NSSize(width:size.width,height:size.height+titlebar)
-  window=MonitorPanel(contentRect:NSRect(origin:.zero,size:contentSize),styleMask:widget ? [.borderless,.nonactivatingPanel] : (glass ? [.titled,.closable,.miniaturizable,.fullSizeContentView] : [.titled,.closable,.miniaturizable]),backing:.buffered,defer:false)
+  // The dashboard window is resizable (ZoomView scales it); detail panels keep their fixed size.
+  let resizable:NSWindow.StyleMask=kind == .dashboard ? [.resizable]:[]
+  window=MonitorPanel(contentRect:NSRect(origin:.zero,size:contentSize),styleMask:widget ? [.borderless,.nonactivatingPanel] : (glass ? [.titled,.closable,.miniaturizable,.fullSizeContentView] as NSWindow.StyleMask : [.titled,.closable,.miniaturizable]).union(resizable),backing:.buffered,defer:false)
   super.init()
   window.title=L.text(title);window.titlebarAppearsTransparent=true;window.colorSpace = .sRGB;window.delegate=self;window.isReleasedWhenClosed=false
-  let host:NSView
+  var host:NSView
   if glass{canvas.glass=true;host=CanvasHost(canvas:canvas,widget:widget)}else{host=canvas}
+  var zoomView:ZoomView?
+  if kind == .dashboard{let z=ZoomView(content:host,logical:size);z.onZoom={[weak canvas] in canvas?.needsDisplay=true};zoomView=z;host=z}
   if glass && !widget{
    window.isOpaque=false;window.backgroundColor = .clear
    let backdrop=Glass.backdrop();backdrop.frame=NSRect(origin:.zero,size:contentSize);backdrop.autoresizingMask=[.width,.height]
@@ -53,7 +57,14 @@ final class PanelController:NSObject,NSWindowDelegate {
   if widget{canvas.addSubview(pinButton)}
   let close=NSButton(image:NSImage(systemSymbolName:"xmark",accessibilityDescription:"Zavřít")!,target:self,action:#selector(closePanel));close.isBordered=false;close.frame=NSRect(x:size.width-32,y:widget ? 4 : 17,width:24,height:26);close.toolTip="Zavřít";close.setAccessibilityLabel(widget ? "Zavřít widget" : "Zavřít panel");if widget{canvas.addSubview(close)}
   applyPin()
-  if !widget,let screen=NSScreen.main?.visibleFrame,size.height>screen.height-50{
+  if zoomView != nil{
+   window.contentMinSize=NSSize(width:size.width*ZoomView.zoomRange.lowerBound,height:size.height*ZoomView.zoomRange.lowerBound+titlebar)
+   // Smaller screens: start scaled down so the whole dashboard fits (replaces the old scroll view).
+   if let screen=NSScreen.main?.visibleFrame,size.height+titlebar>screen.height-50{
+    let fitted=ZoomView.size(size,zoom:max(ZoomView.zoomRange.lowerBound,(screen.height-50-titlebar)/size.height))
+    window.setContentSize(NSSize(width:fitted.width,height:fitted.height+titlebar))
+   }
+  }else if !widget,let screen=NSScreen.main?.visibleFrame,size.height>screen.height-50{
    let height=max(420,screen.height-50)
    let scroll=NSScrollView(frame:NSRect(x:0,y:0,width:size.width,height:height));scroll.hasVerticalScroller=true;scroll.drawsBackground=false;scroll.documentView=host
    if glass,let backdrop=window.contentView as? NSVisualEffectView{
@@ -62,16 +73,21 @@ final class PanelController:NSObject,NSWindowDelegate {
    }else{window.contentView=scroll;window.setContentSize(scroll.frame.size)}
   }
   let saved=UserDefaults.standard.string(forKey:"frame.\(identity)")
-  if let saved {if widget{window.setFrame(NSRectFromString(saved),display:false)}else{window.setFrameOrigin(NSRectFromString(saved).origin)}} else if widget {
+  if let saved {let rect=NSRectFromString(saved);if widget || (kind == .dashboard && rect.width>=window.minSize.width && rect.height>=window.minSize.height){window.setFrame(rect,display:false)}else{window.setFrameOrigin(rect.origin)}} else if widget {
    let screen=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1440,height:900),index=WidgetKind.allCases.firstIndex(where:{$0.rawValue==identity}) ?? 0
    window.setFrameOrigin(NSPoint(x:screen.minX+20+CGFloat(index%2)*380,y:screen.minY+20+CGFloat(index/2)*320))
   } else {window.center()}
   clamp()
  }
+ func windowDidEndLiveResize(_ notification:Notification){clamp();UserDefaults.standard.set(NSStringFromRect(window.frame),forKey:"frame.\(identity)")}
  func clamp(){
   let screens=NSScreen.screens.map(\.visibleFrame)
+  let initial=window.frame
+  guard let screen=screens.first(where:{$0.intersection(initial).width>80 && $0.intersection(initial).height>60}) ?? screens.first else{return}
+  if window.styleMask.contains(.resizable),initial.width>screen.width || initial.height>screen.height{
+   window.setFrame(NSRect(x:initial.minX,y:initial.minY,width:min(initial.width,screen.width),height:min(initial.height,screen.height)),display:false)
+  }
   let frame=window.frame
-  guard let screen=screens.first(where:{$0.intersection(frame).width>80 && $0.intersection(frame).height>60}) ?? screens.first else{return}
   let x=min(max(frame.minX,screen.minX),max(screen.minX,screen.maxX-frame.width))
   let y=min(max(frame.minY,screen.minY),max(screen.minY,screen.maxY-frame.height))
   window.setFrameOrigin(NSPoint(x:x,y:y))
@@ -208,6 +224,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    p.canvas.addSubview(rate);rateControl=rate
    let hold=NSButton(checkboxWithTitle:L.text("Podržet řazení"),target:self,action:#selector(freezeOrder));hold.frame=NSRect(x:880,y:680,width:150,height:24);p.canvas.addSubview(hold);freeze=hold
    let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:1036,y:679,width:132,height:25);Glass.style(clear);p.canvas.addSubview(clear)
+   p.canvas.tableAccessories=[(hold,680),(clear,679)]
    let picker=NSPopUpButton(frame:NSRect(x:20,y:16,width:200,height:30),pullsDown:false);picker.target=self;picker.action=#selector(changeHost(_:));p.canvas.addSubview(picker);hostPicker=picker;refreshHosts()
    let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:228,y:16,width:150,height:30);Glass.style(add);p.canvas.addSubview(add)
    let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:386,y:16,width:110,height:30);Glass.style(accounts);p.canvas.addSubview(accounts)

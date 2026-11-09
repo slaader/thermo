@@ -499,6 +499,11 @@ final class Telemetry {
         let gpuByOwner=Dictionary(uniqueKeysWithValues:gpuRows.map{(OwnerKey($0.owner),$0.percent)})
         for i in snapshot.rolling.processes.indices{snapshot.rolling.processes[i].gpuPercent=gpuByOwner[snapshot.rolling.processes[i].key]}
         for i in snapshot.processes.indices{snapshot.processes[i].gpuPercent=gpuByOwner[snapshot.processes[i].id]}
+        // Memory column: one proc_pid_rusage per listed process, at most once a second (cached).
+        if dashboardVisible{
+            for i in snapshot.rolling.processes.indices where snapshot.rolling.processes[i].key.kind=="application"{snapshot.rolling.processes[i].memoryBytes=processMemory(snapshot.rolling.processes[i].key).bytes}
+            for i in snapshot.processes.indices where snapshot.processes[i].id.kind=="application"{snapshot.processes[i].memoryBytes=processMemory(snapshot.processes[i].id).bytes}
+        }
         snapshot.memoryBreakdown=snapshot.hardwareAge<=2 ? MemoryBreakdown.capture(snapshot.hardware):nil
         if now >= nextDiagnostics { nextDiagnostics = now+30_000_000_000; writeDiagnostics() }
         snapshot.power=powerAccumulator.snapshot(now:ContinuousTime.now)
@@ -582,14 +587,15 @@ final class Telemetry {
         if let data = try? JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]) { try? data.write(to:diagnosticURL,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:diagnosticURL.path) }
     }
     /// Footprint of one process, cached for 1 s per process. nil = gone or not readable (another user).
-    private var memoryCache:[OwnerKey:(at:UInt64,bytes:UInt64?,status:Int32)]=[:]
+    private var memoryCache:[OwnerKey:(at:UInt64,bytes:UInt64?,status:Int32)]=[:],memoryPruned:UInt64=0
     private func processMemory(_ key:OwnerKey)->(bytes:UInt64?,status:Int32){
         let now=thermo_now_ns()
         if let cached=memoryCache[key],now-cached.at<1_000_000_000{return (cached.bytes,cached.status)}
         var bytes:UInt64=0
         let status:Int32=key.task==0 || key.task>>63 != 0 ? -3:key.pid>0 ? thermo_process_memory(Int32(truncatingIfNeeded:key.pid),key.task,&bytes):-2
         let value:UInt64?=status==0 ? bytes:nil
-        if memoryCache.count>32{memoryCache=memoryCache.filter{now-$0.value.at<5_000_000_000}}
+        // Every listed process is read (since 0.10), so prune by age once a second instead of by count.
+        if now-memoryPruned>=1_000_000_000{memoryPruned=now;memoryCache=memoryCache.filter{now-$0.value.at<5_000_000_000}}
         memoryCache[key]=(now,value,status);return (value,status)
     }
     /// Selected process: values for the focus cards and a 10-minute trend (10 s points).
@@ -666,13 +672,11 @@ final class Telemetry {
             result.processes.append(ProcessReading(owner:owner(key,name),live:min(Double(count),max(0,snapshot.traceAvailable ? live[key] ?? 0:fallback?.cores ?? 0)),rolling:result.spanNS>0 ? min(Double(count),Double(info?.1 ?? 0)/Double(result.spanNS)):0))
         }
         for i in result.processes.indices{result.processes[i].gpuPercent=gpuByOwner[OwnerKey(result.owners[result.processes[i].owner].identity)]}
-        // Memory only for processes a client selected (one proc_pid_rusage each, at most once a second).
+        // Memory for every shared row (since 0.10; the process table has a memory column), one
+        // proc_pid_rusage each at most once a second. nil = not readable (another user's process).
+        for i in result.processes.indices{result.processes[i].memoryBytes=processMemory(OwnerKey(result.owners[result.processes[i].owner].identity)).bytes}
         if !shareSelections.isEmpty{
             let selected=Set(shareSelections.map(OwnerKey.init))
-            for i in result.processes.indices{
-                let key=OwnerKey(result.owners[result.processes[i].owner].identity)
-                if selected.contains(key){result.processes[i].memoryBytes=processMemory(key).bytes}
-            }
             // An exited identity may still have CPU time in the rolling ledger. Its missing row tells
             // the focus UI it is gone; core attribution retains that historical time independently.
             result.processes.removeAll{selected.contains(OwnerKey(result.owners[$0.owner].identity)) && processMemory(OwnerKey(result.owners[$0.owner].identity)).status == -2}

@@ -50,8 +50,8 @@ public struct ProcessReading:Codable,Sendable {
  public var live:Double
  public var rolling:Double
  public var gpuPercent:Double?
- /// Optional since 0.9: physical memory footprint in bytes, sent only for processes a client selected
- /// (and only when the source may read it: processes of the same user).
+ /// Optional since 0.9: physical memory footprint in bytes. 0.9 sources send it only for processes a
+ /// client selected; since 0.10 for every row. Always only when the source may read it (same user).
  public var memoryBytes:UInt64?
  public init(owner:Int,live:Double,rolling:Double,gpuPercent:Double?=nil,memoryBytes:UInt64?=nil){self.owner=owner;self.live=live;self.rolling=rolling;self.gpuPercent=gpuPercent;self.memoryBytes=memoryBytes}
 }

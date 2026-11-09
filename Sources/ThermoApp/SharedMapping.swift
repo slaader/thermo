@@ -51,7 +51,7 @@ final class RemotePresentation {
    // One sample per source interval (0.25–1 s); longer gaps stay holes in the sparkline.
    if dt>0 && dt<1.6{let current=history[bucket] ?? (0,0);history[bucket]=(current.0+p.live*dt,current.1+dt)};sparks[key]=history
    let values=(0..<60).map{i -> Double? in guard Int64(bucket)>=Int64(59-i),let value=history[UInt64(Int64(bucket)-Int64(59-i))],value.1>=0.7 else{return nil};return value.0/value.1}
-   metrics.append(ProcessMetric(key:key,name:o.name,color:processColor(key,name:o.name),liveCores:p.live,rollingCores:p.rolling,spark:values,hasRolling:s.traceAvailable))
+   metrics.append(ProcessMetric(key:key,name:o.name,color:processColor(key,name:o.name),liveCores:p.live,rollingCores:p.rolling,spark:values,hasRolling:s.traceAvailable,memoryBytes:p.memoryBytes))
   }
   v.rolling=RollingSnapshot(cores:cores,processes:metrics,selectedRows:selectedRows.sorted{$0.ns>$1.ns},seconds:5,spanSeconds:span/1e9,coverage:span>0 ? Double(s.traceCoveredNS)/span:0,attributionCoverage:1-unknownSum/Double(s.host.cores)/100,cpu:busySum/Double(s.host.cores))
   if !ready{v.traceStatus="Načítání vybraného procesu…"}

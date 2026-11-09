@@ -69,3 +69,35 @@ final class CanvasHost:NSView {
   for (s,r) in zip(surfaces,next){s.frame=r}
  }
 }
+
+/// Main window content (since 0.10): a resizable window over a fixed-width layout. The content keeps its
+/// logical width (1200 pt) and is scaled to the window width; extra height becomes logical height, which
+/// the dashboard gives to the disks row and the process table. AppKit applies the scale to everything
+/// inside (canvas, glass cards, native controls), so drawing and hit testing stay in logical points.
+final class ZoomView:NSView {
+ static let zoomRange:ClosedRange<CGFloat>=0.6...1.75
+ let content:NSView
+ let logical:NSSize
+ var onZoom:(()->Void)?
+ private(set) var zoom:CGFloat=1
+ override var isFlipped:Bool{true}
+ init(content:NSView,logical:NSSize){
+  self.content=content;self.logical=logical
+  super.init(frame:NSRect(origin:.zero,size:logical))
+  content.autoresizingMask=[];content.frame=NSRect(origin:.zero,size:logical);addSubview(content)
+ }
+ required init?(coder:NSCoder){fatalError("not used")}
+ /// Window content size that shows the whole layout at `zoom`.
+ static func size(_ logical:NSSize,zoom:CGFloat)->NSSize{NSSize(width:(logical.width*zoom).rounded(),height:(logical.height*zoom).rounded())}
+ override func setFrameSize(_ newSize:NSSize){super.setFrameSize(newSize);fit()}
+ private func fit(){
+  let w=max(1,frame.width),h=max(1,frame.height)
+  let z=min(max(min(w/logical.width,h/logical.height),Self.zoomRange.lowerBound),Self.zoomRange.upperBound)
+  let lw=w/z,lh=h/z
+  setBoundsSize(NSSize(width:lw,height:lh))
+  // Wider than the layout: center it. Never crop the left edge.
+  setBoundsOrigin(NSPoint(x:-max(0,(lw-logical.width)/2),y:0))
+  content.frame=NSRect(x:0,y:0,width:logical.width,height:max(logical.height,lh))
+  if z != zoom{zoom=z;onZoom?()}
+ }
+}

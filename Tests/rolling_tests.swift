@@ -55,8 +55,20 @@ import Foundation
   precondition(ties.rows(tied+[tied[0]],sort:.rolling,ascending:false,now:8_000_000_000,frozen:false).count==3)
   let reranked=order.rows(reversed,sort:.rolling,ascending:false,now:16_000_000_000,frozen:false)
   precondition(reranked.first?.key != first.first?.key)
+  // GPU and memory sorts: bucketed values, rows without a value (GPU unused, memory unreadable) last
+  // in both directions, and sub-bucket noise (< 1 MiB) does not reorder.
+  func m(_ pid:Int,gpu:Double?,mem:UInt64?)->ProcessMetric{var x=ProcessMetric(key:OwnerKey(pid:pid,task:UInt64(pid),kind:"application"),name:"p\(pid)",color:0,liveCores:0,rollingCores:0,spark:[]);x.gpuPercent=gpu;x.memoryBytes=mem;return x}
+  let mixed=[m(1,gpu:nil,mem:nil),m(2,gpu:5,mem:3<<30),m(3,gpu:40,mem:200<<20),m(4,gpu:0.1,mem:1<<30)]
+  var g=ProcessOrder()
+  precondition(g.rows(mixed,sort:.gpu,ascending:false,now:1,frozen:false).map(\.key.pid)==[3,2,4,1])
+  precondition(g.rows(mixed,sort:.gpu,ascending:true,now:2,frozen:false).map(\.key.pid)==[4,2,3,1])
+  precondition(g.rows(mixed,sort:.memory,ascending:false,now:3,frozen:false).map(\.key.pid)==[2,4,3,1])
+  precondition(g.rows(mixed,sort:.memory,ascending:true,now:4,frozen:false).map(\.key.pid)==[3,4,2,1])
+  let close=[m(5,gpu:nil,mem:(100<<20)+1000),m(6,gpu:nil,mem:100<<20)]
+  var c=ProcessOrder();let before=c.rows(close,sort:.memory,ascending:false,now:1,frozen:false).map(\.key)
+  precondition(c.rows([m(5,gpu:nil,mem:100<<20),m(6,gpu:nil,mem:(100<<20)+1000)],sort:.memory,ascending:false,now:6_000_000_001,frozen:false).map(\.key)==before)
   var scalar=ScalarRolling();scalar.add(start:0,end:1_000_000_000,value:10);scalar.add(start:1_000_000_000,end:2_000_000_000,value:30)
   precondition(scalar.average(end:2_000_000_000,seconds:1)==30 && scalar.average(end:2_000_000_000,seconds:10)==20)
-  print("PASS: rolling80/20, exact1/10s windows, missing coverage, no overlaps, bounded frame/owner eviction, stable keyed sorting and sensor weights")
+  print("PASS: rolling80/20, exact1/10s windows, missing coverage, no overlaps, bounded frame/owner eviction, stable keyed sorting (CPU, GPU, memory) and sensor weights")
  }
 }

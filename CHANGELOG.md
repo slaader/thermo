@@ -5,6 +5,26 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [Unreleased]
+
+### Added
+- Process table: a **Memory** column (physical footprint now, like Activity Monitor's "Memory"). Click
+  its header to sort by it. "—" means macOS does not let Thermo read that process (another user's or a
+  system process). Remote hosts send memory for every listed process from this version on; an older
+  host shows "—" except for the selected process.
+- Process table: the **GPU** column can be sorted too. Rows without a GPU or memory value always go
+  last, in both directions.
+- The main window is resizable. The dashboard scales with the window width (60–175 %); extra height
+  first lets the disks row grow until every disk has a full row, the rest goes to the process table
+  (more rows). The size is remembered. On a screen too small for the dashboard it now opens scaled down
+  instead of in a scroll view.
+
+### Changed
+- Disks card: disks other than the startup disk are titled by their volume name with the model next
+  to it ("DATA1 Samsung SSD 990 PRO 4TB · 4.00 TB"), so two identical drives can be told apart. Disks
+  that do not fit are reached by scrolling over the card ("↓2 · scroll") instead of being cut off with
+  "+N more".
+
 ## [0.9.2] - 2026-11-08 (build 106)
 
 ### Changed

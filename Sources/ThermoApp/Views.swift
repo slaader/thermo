@@ -119,6 +119,13 @@ final class MonitorCanvas:NSView {
  // 0.8 dashboard: big numbers refresh at most every 5 s; table rect for hover/scroll; core bubble close hit.
  private var bigCPU = -1.0,bigGPU = -1.0,bigAt:UInt64=0,bigSeconds=0
  private var tableRect=NSRect(x:20,y:510,width:940,height:312)
+ /// Disks card: rect for scrolling, first visible row, and how many rows a scroll can move.
+ private var disksRect=NSRect.zero,diskScroll=0,diskScrollMax=0
+ /// Native controls in the process table header (Hold order, All processes) with their base y; they move
+ /// down with the second card row when a taller window gives it room (see dashboard()).
+ var tableAccessories:[(view:NSView,y:CGFloat)]=[]
+ private var rowGrow:CGFloat=0{didSet{if rowGrow != oldValue{DispatchQueue.main.async{[weak self] in self?.placeAccessories()}}}}
+ func placeAccessories(){for a in tableAccessories{a.view.setFrameOrigin(NSPoint(x:a.view.frame.minX,y:a.y+rowGrow))}}
  private var bubbleClose:NSRect?
  private var bubbleRect:NSRect?,bubbleLive:NSRect?
  private var bubbleRowHits:[(NSRect,OwnerKey)]=[]
@@ -148,7 +155,7 @@ final class MonitorCanvas:NSView {
  func update(_ value:Snapshot) {
   snapshot=value
   if kind == .dashboard || kind == .processes {
-  let input=value.traceAvailable ? value.rolling.processes : value.processes.map {ProcessMetric(key:$0.id,name:$0.name,color:processColor($0.id,name:$0.name),liveCores:$0.cores,rollingCores:0,spark:Array(repeating:nil,count:60),hasRolling:false,gpuPercent:$0.gpuPercent)}
+  let input=value.traceAvailable ? value.rolling.processes : value.processes.map {ProcessMetric(key:$0.id,name:$0.name,color:processColor($0.id,name:$0.name),liveCores:$0.cores,rollingCores:0,spark:Array(repeating:nil,count:60),hasRolling:false,gpuPercent:$0.gpuPercent,memoryBytes:$0.memoryBytes)}
   let effectiveSort = !value.traceAvailable && state.sort == .rolling ? ProcessSort.live : state.sort
   rows=order.rows(input,sort:effectiveSort,ascending:state.ascending,now:value.time,frozen:state.freeze || hover || value.time<lastInteraction+1_000_000_000)
   scrollOffset=min(scrollOffset,max(0,rows.count-1))
@@ -340,7 +347,9 @@ final class MonitorCanvas:NSView {
  /// Frees the raster while the window is closed or hidden.
  func releaseRasters(){raster=nil;layer?.contents=nil}
  func renderedImage()->CGImage? {
-  let scale=window?.backingScaleFactor ?? 2
+  // The main window scales its layout (ZoomView); render at the on-screen pixel density.
+  let zoom=max(0.25,abs(convert(NSSize(width:1,height:1),to:nil).width))
+  let scale=(window?.backingScaleFactor ?? 2)*(window == nil ? 1:zoom)
   if raster==nil || rasterSize != bounds.size || rasterScale != scale {
    rasterSize=bounds.size;rasterScale=scale
    raster=CGContext(data:nil,width:Int(bounds.width*scale),height:Int(bounds.height*scale),bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
@@ -416,6 +425,11 @@ final class MonitorCanvas:NSView {
  }
  override func scrollWheel(with event:NSEvent) {
   let p=convert(event.locationInWindow,from:nil)
+  if kind == .dashboard,diskScrollMax>0,disksRect.contains(p){
+   scrollRemainder += Double(event.scrollingDeltaY)/(event.hasPreciseScrollingDeltas ? 24 : 1)
+   let delta=Int(scrollRemainder);scrollRemainder -= Double(delta)
+   diskScroll=max(0,min(diskScrollMax,diskScroll-delta));needsDisplay=true;return
+  }
   guard kind == .processes || (kind == .dashboard && tableRect.contains(p)) else{super.scrollWheel(with:event);return}
   scrollRemainder += Double(event.scrollingDeltaY)/(event.hasPreciseScrollingDeltas ? 12 : 1)
   let delta=Int(scrollRemainder);scrollRemainder -= Double(delta)
@@ -470,12 +484,17 @@ extension MonitorCanvas {
   gpuCard(NSRect(x:416,y:84,width:368,height:284))
   memoryCard(NSRect(x:812,y:84,width:368,height:396))
   }
-  coresCard(NSRect(x:20,y:380,width:368,height:276))
-  gpuConsumersCard(NSRect(x:416,y:380,width:368,height:276))
-  disksCard(NSRect(x:812,y:492,width:368,height:164))
-  tableRect=NSRect(x:20,y:668,width:1160,height:276)
+  // Resizable window (ZoomView): extra logical height first lets the second row grow until every disk
+  // has a full row, the rest goes to the process table.
+  let extra=max(0,bounds.height-Self.dashboardSize.height)
+  let disks=snapshot.disks.count,diskRows=disks<=2 ? disks:(disks+1)/2
+  let grow=min(extra,max(0,44+6+CGFloat(diskRows)*DiskLayout.fullRow-164));rowGrow=grow
+  coresCard(NSRect(x:20,y:380,width:368,height:276+grow))
+  gpuConsumersCard(NSRect(x:416,y:380,width:368,height:276+grow))
+  disksCard(NSRect(x:812,y:492,width:368,height:164+grow))
+  tableRect=NSRect(x:20,y:668+grow,width:1160,height:276+extra-grow)
   processTable(tableRect)
-  footer(954)
+  footer(954+extra)
   if let coreID{coreBubble(coreID)}else{bubbleClose=nil;bubbleRect=nil;bubbleLive=nil;bubbleRowHits=[]}
  }
 
@@ -746,7 +765,7 @@ extension MonitorCanvas {
   let sum=max(0.0001,list.reduce(0){$0+max(0,$1.percent)});var x=bar.minX
   if attributed != nil{for c in list where c.percent>0{let w=bar.width*CGFloat(c.percent/sum);box(NSRect(x:x,y:bar.minY,width:max(1,w),height:bar.height),processPalette[c.color].withAlphaComponent(state.process==nil || state.process==c.key ? 1:0.3),2);x+=w}}
   label(attributed.map{String(format:tr("Součet %.0f %% · odhad, může být přes 100 %%","Sum %.0f %% · estimate, can exceed 100 %%"),$0)} ?? tr("Zdroj GPU času po procesech není dostupný","Per-process GPU time is not available"),r.minX+18,r.minY+64,11,t.muted,width:r.width-36)
-  for (i,c) in list.prefix(6).enumerated(){
+  for (i,c) in list.prefix(max(6,Int((r.height-100)/24))).enumerated(){
    let y=r.minY+92+CGFloat(i)*24,dim=state.process != nil && state.process != c.key,color=processPalette[c.color].withAlphaComponent(dim ? 0.35:1)
    if state.process==c.key{box(NSRect(x:r.minX+10,y:y-2,width:r.width-20,height:22),t.selection,5)}
    box(NSRect(x:r.minX+18,y:y+5,width:8,height:8),color,4)
@@ -761,17 +780,24 @@ extension MonitorCanvas {
   if let w=snapshot.gpuWindows.first(where:{$0.seconds==window_s}),snapshot.gpuWindowSeconds != window_s{return w.consumers.map(GPUConsumer.init)}
   return snapshot.gpuConsumers
  }
- /// One column for 1–2 disks; two columns from 3 disks, rows shrink to fit (up to 6, then "+N more").
+ /// One column for 1–2 disks; two columns from 3 disks, rows shrink to fit; the rest scrolls.
  private func disksCard(_ r:NSRect){
   card(r);let t=theme
   label(tr("DISKY","DISKS"),r.minX+18,r.minY+16,12,t.muted,.semibold,width:100)
   label(tr("obnova 15 s","refresh 15 s"),r.maxX-120,r.minY+17,10,t.muted,width:104,alignRight:true)
+  disksRect=r;diskScrollMax=0
   guard !snapshot.disks.isEmpty else{label(snapshot.remoteAge != nil ? tr("Disky pošle až Thermo 0.8 na hostiteli.","Disks need Thermo 0.8 on the host.") : tr("Načítám disky…","Loading disks…"),r.minX+18,r.minY+50,12,t.muted,width:r.width-36);return}
   let layout=DiskLayout(count:snapshot.disks.count,height:r.height-44-6)
-  if layout.hidden>0{label(tr("+\(layout.hidden) další","+\(layout.hidden) more"),r.maxX-210,r.minY+17,10,t.muted,width:80,alignRight:true)}
+  // Disks that do not fit are reached by scrolling over the card (row by row); a taller window shows them all.
+  let totalRows=(snapshot.disks.count+layout.columns-1)/layout.columns
+  diskScrollMax=max(0,totalRows-layout.rows);diskScroll=min(diskScroll,diskScrollMax)
+  if diskScrollMax>0{
+   let below=max(0,snapshot.disks.count-(diskScroll+layout.rows)*layout.columns),above=diskScroll*layout.columns
+   label((above>0 ? "↑\(above) ":"")+(below>0 ? "↓\(below) ":"")+tr("· posuň","· scroll"),r.maxX-230,r.minY+17,10,t.muted,width:100,alignRight:true)
+  }
   let gap:CGFloat=14,colW=(r.width-36-gap*CGFloat(layout.columns-1))/CGFloat(layout.columns)
-  for (i,d) in snapshot.disks.prefix(layout.shown).enumerated(){
-   let col=i/layout.rows,row=i%layout.rows
+  for (i,d) in snapshot.disks.dropFirst(diskScroll*layout.columns).prefix(layout.rows*layout.columns).enumerated(){
+   let col=i%layout.columns,row=i/layout.columns
    let cell=NSRect(x:r.minX+18+CGFloat(col)*(colW+gap),y:r.minY+44+CGFloat(row)*layout.rowHeight,width:colW,height:layout.rowHeight)
    diskCell(d,cell,compact:layout.columns>1,tight:layout.tight)
   }
@@ -780,11 +806,15 @@ extension MonitorCanvas {
   let t=theme,y=c.minY
   let temp=d.temperature ?? (snapshot.disks.count==1 && snapshot.hardware.ssd_temp.isFinite ? snapshot.hardware.ssd_temp:nil)
   let usedPct=d.total>0 ? Double(d.used)/Double(d.total)*100 : 0
+  // Non-root disks are titled by their volume ("DATA1"), with the model next to it: two identical
+  // drives would otherwise show the same name.
+  let volume=d.mount=="/" ? nil:(d.mount as NSString).lastPathComponent,title=volume ?? d.name
   if compact{
    let size=bytesTB(d.total),sw=textWidth(size,10)+4
-   label(d.name,c.minX,y,tight ? 11:12,t.ink,.semibold,width:c.width-sw-6);label(size,c.maxX-sw,y+(tight ? 1:2),10,t.muted,width:sw,alignRight:true)
+   label(title,c.minX,y,tight ? 11:12,t.ink,.semibold,width:c.width-sw-6);label(size,c.maxX-sw,y+(tight ? 1:2),10,t.muted,width:sw,alignRight:true)
   }else{
-   label(d.name,c.minX,y,13,t.ink,.semibold,width:170);label(bytesTB(d.total),c.minX+min(170,textWidth(d.name,13,.semibold))+8,y+1,11,t.muted,width:80)
+   let tw=min(170,textWidth(title,13,.semibold))
+   label(title,c.minX,y,13,t.ink,.semibold,width:170);label((volume != nil ? d.name+" · ":"")+bytesTB(d.total),c.minX+tw+8,y+1,11,t.muted,width:max(40,c.width-tw-8-(temp != nil ? 96:0)))
    if let temp{_=pill(String(format:"SSD %.0f °C",temp),right:c.maxX+2,y-2,tempTint(temp))}
   }
   let bar=NSRect(x:c.minX,y:y+(tight ? 15:compact ? 18:21),width:c.width,height:tight ? 6:compact ? 7:9);box(bar,t.track,compact ? 3:4)
@@ -807,9 +837,9 @@ extension MonitorCanvas {
   card(r);let t=theme
   label(tr("PROCESY","PROCESSES"),r.minX+18,r.minY+16,12,t.muted,.semibold,width:120)
   label("\(rows.count) · "+tr("řazení po 5 s","sorted every 5 s")+((hover || state.freeze) ? tr(" · podrženo"," · held") : ""),r.minX+110,r.minY+17,10,t.muted,width:300)
-  let x0=r.minX+18,liveX=r.minX+420,rollX=r.minX+540,gpuX=r.minX+660,sparkX=r.minX+800,pidX=r.maxX-90
+  let x0=r.minX+18,liveX=r.minX+380,rollX=r.minX+480,gpuX=r.minX+580,memX=r.minX+690,sparkX=r.minX+810,pidX=r.maxX-90
   let effective=(!snapshot.traceAvailable && state.sort == .rolling ? ProcessSort.live : state.sort)
-  let headers:[(String,CGFloat,CGFloat,ProcessSort?)]=[(tr("Proces","Process"),x0,300,.name),((snapshot.traceAvailable ? tr("Živě","Live") : "CPU 1 s")+"¹",liveX,100,.live),("CPU \(window_s) s¹",rollX,100,.rolling),("GPU \(window_s) s²",gpuX,110,nil),("CPU · 60 s",sparkX,150,nil),("PID",pidX,60,.pid)]
+  let headers:[(String,CGFloat,CGFloat,ProcessSort?)]=[(tr("Proces","Process"),x0,300,.name),((snapshot.traceAvailable ? tr("Živě","Live") : "CPU 1 s")+"¹",liveX,95,.live),("CPU \(window_s) s¹",rollX,95,.rolling),("GPU \(window_s) s²",gpuX,105,.gpu),(tr("Paměť³","Memory³"),memX,110,.memory),("CPU · 60 s",sparkX,150,nil),("PID",pidX,60,.pid)]
   for (title,x,w,sort) in headers{
    let suffix=sort.map{$0==effective ? (state.ascending ? " ↑" : " ↓") : ""} ?? ""
    label(title+suffix,x,r.minY+46,11,t.muted,.semibold,width:w)
@@ -821,16 +851,17 @@ extension MonitorCanvas {
    let y=top+CGFloat(i)*rowHeight,hit=NSRect(x:r.minX+8,y:y-1,width:r.width-16,height:23)
    if state.process==row.key{box(hit,t.selection,5)}
    box(NSRect(x:x0,y:y+5,width:8,height:8),processPalette[row.color],4)
-   label(row.name,x0+16,y,12,t.ink,.medium,width:380)
+   label(row.name,x0+16,y,12,t.ink,.medium,width:liveX-x0-24)
    label(ge+String(format:"%.2f",row.liveCores),liveX,y,12,t.ink,width:90)
    label(row.hasRolling ? ge+String(format:"%.2f",row.rollingCores) : "—",rollX,y,12,processPalette[row.color],.semibold,width:90)
    label(row.gpuPercent.map{String(format:"%.1f %%",$0)} ?? "—",gpuX,y,12,row.gpuPercent==nil ? t.muted:gpuTint,.semibold,width:90)
+   label(row.memoryBytes.map{let (v,u)=memText($0);return v+" "+u} ?? "—",memX,y,12,row.memoryBytes==nil ? t.muted:memTint,.semibold,width:100)
    sparkline(row.spark,in:NSRect(x:sparkX,y:y+2,width:pidX-sparkX-24,height:17),color:processPalette[row.color],track:t.track)
    label("\(row.key.pid)",pidX,y,11,t.muted,width:70,alignRight:true)
    rowHits.append((hit,row.key))
   }
   if rows.isEmpty{label(snapshot.traceAvailable ? tr("Sbírám první interval…","Collecting the first interval…") : snapshot.traceStatus,x0,top+12,12,t.muted,width:r.width-36)}
-  label(tr("¹ jádra: 1,00 = 100 % jednoho jádra · ≥ = známé minimum · ² čas ve frontách GPU (odhad), 100 % = jedna GPU-sekunda za sekundu · klik na řádek zvýrazní proces","¹ cores: 1.00 = 100 % of one core · ≥ = known minimum · ² GPU queue time (estimate), 100 % = one GPU-second per second · click a row to highlight the process"),x0,r.maxY-22,10,t.muted,width:r.width-36)
+  label(tr("¹ jádra: 1,00 = 100 % jednoho jádra · ≥ = známé minimum · ² čas ve frontách GPU (odhad), 100 % = jedna GPU-sekunda za sekundu · ³ fyzická paměť teď, — = cizí proces · klik na řádek zvýrazní proces","¹ cores: 1.00 = 100 % of one core · ≥ = known minimum · ² GPU queue time (estimate), 100 % = one GPU-second per second · ³ physical memory now, — = another user's process · click a row to highlight the process"),x0,r.maxY-22,10,t.muted,width:r.width-36)
  }
  private func footer(_ y:CGFloat){
   let t=theme,h=snapshot.hardware

@@ -25,7 +25,7 @@ struct TraceFrame: Decodable {
     let discontinuities: UInt64
     var sourceMetrics:TraceSourceMetrics?=nil
 }
-struct ProcessRow { let id: OwnerKey; let pid: Int; let name: String; var cores: Double; var valid = true; var gpuPercent: Double? = nil }
+struct ProcessRow { let id: OwnerKey; let pid: Int; let name: String; var cores: Double; var valid = true; var gpuPercent: Double? = nil; var memoryBytes: UInt64? = nil }
 struct BreakdownRow { let id: OwnerKey; let pid: Int; let name: String; let kind: String; var ns: UInt64 }
 // Time-weighted percentages can round just above100 when second weights are
 // accumulated. Keep wire validation strict, rounding only floating-point dust.
