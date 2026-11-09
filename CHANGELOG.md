@@ -5,6 +5,25 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.12.0] - 2026-11-09 (build 109)
+
+### Added
+- **Settings** window (Thermo menu → Settings…, ⌘, or the Settings… button in the main window), with
+  four panes:
+  - **General:** this Mac's sampling rate (4 / 2 / 1 Hz) and the language.
+  - **Hosts:** the Macs this one watches, with their address and connection status, Add host and a
+    Remove button per host (no longer only for the host currently selected).
+  - **Users:** the connection accounts (formerly the "Accounts…" sheet).
+  - **Linked devices:** every device that can sign in to this Mac, with the account it uses (or
+    "pairing file" / "deleted account" for older tokens), when it was last seen, the address it is
+    connected from right now, and a Remove button.
+
+### Changed
+- The main window's top bar keeps only the host picker, Settings…, the average window and the update
+  control. Add host, Accounts…, Remove, sampling and the language moved to Settings.
+- Sampling in Settings always sets this Mac's own rate, also while the dashboard shows another host
+  (that host's rate is still shown in the line under the top bar).
+
 ## [0.11.0] - 2026-11-09 (build 108)
 
 ### Removed
