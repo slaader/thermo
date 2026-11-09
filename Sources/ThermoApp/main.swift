@@ -130,10 +130,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var hostPicker:NSPopUpButton?
  var ageTimer:Timer?
  var shareStatus="Sdílení vypnuté"
- var removeHostButton:NSButton?
- var languagePicker:NSPopUpButton?
+ var settingsWindow:SettingsWindowController?
  var onboardingWindow:HostFormController?
- var accountsWindow:AccountsWindowController?
  var sharingToggle:NSMenuItem?
  var sharingStatusItem:NSMenuItem?
  let updates=UpdateMonitor()
@@ -212,24 +210,17 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    p.onPin={ [weak self] value in self?.state.pinned=value }
    p.canvas.onCoreClose={ [weak self] in guard let self else{return};self.telemetry.setSelection(core:nil);self.remoteViews[self.selectedHost]?.selectedCore=nil;self.subscribePeer() }
    p.onClose={ [weak self,weak p] in DispatchQueue.main.async{guard let self,self.main===p else{return};UpdateMonitor.setMainWindowOpen(false);self.main?.window.delegate=nil;self.main?.window.contentView=nil;self.main=nil;self.updateButton=nil;self.updateVisibility()} }
-   // Top bar, right part: "average [1 5 10 30 s]" and "sampling [4 2 1 Hz]" (since 0.9).
+   // Top bar (since 0.12): host picker, Settings…, then "average [1 5 10 30 s]" and the update control.
+   // Sampling, language, hosts and accounts moved to Settings.
    let control=NSSegmentedControl(labels:["1 s","5 s","10 s","30 s"],trackingMode:.selectOne,target:self,action:#selector(changeWindow(_:)))
-   control.frame=NSRect(x:708,y:17,width:164,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
-   let avg=NSTextField(labelWithString:L.language=="en" ? "average":"průměr");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:650,y:22,width:54,height:16);avg.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(avg)
+   control.frame=NSRect(x:972,y:17,width:164,height:28);control.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1
+   let avg=NSTextField(labelWithString:L.language=="en" ? "average":"průměr");avg.font = .systemFont(ofSize:11);avg.textColor = .secondaryLabelColor;avg.alignment = .right;avg.frame=NSRect(x:900,y:22,width:68,height:16);avg.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(avg)
    p.canvas.addSubview(control);segmented=control
-   let rate=NSSegmentedControl(labels:["4 Hz","2 Hz","1 Hz"],trackingMode:.selectOne,target:self,action:#selector(changeRate(_:)))
-   rate.frame=NSRect(x:930,y:17,width:136,height:28);rate.selectedSegment=SampleRate.allowed.firstIndex(of:sampleHz) ?? 0
-   rate.toolTip=L.language=="en" ? "How often this Mac measures CPU, GPU, temperatures and memory. Lower = less CPU for Thermo. Process breakdown stays at 4 Hz.":"Jak často tento Mac měří CPU, GPU, teploty a paměť. Nižší = Thermo bere méně CPU. Rozpad procesů zůstává 4 Hz."
-   let rateLabel=NSTextField(labelWithString:L.language=="en" ? "sampling":"měření");rateLabel.font = .systemFont(ofSize:11);rateLabel.textColor = .secondaryLabelColor;rateLabel.alignment = .right;rateLabel.frame=NSRect(x:872,y:22,width:54,height:16);rateLabel.lineBreakMode = .byTruncatingHead;p.canvas.addSubview(rateLabel)
-   p.canvas.addSubview(rate);rateControl=rate
    let hold=NSButton(checkboxWithTitle:L.text("Podržet řazení"),target:self,action:#selector(freezeOrder));hold.frame=NSRect(x:880,y:680,width:150,height:24);p.canvas.addSubview(hold);freeze=hold
    let clear=NSButton(title:L.text("Všechny procesy"),target:self,action:#selector(clearProcess));clear.bezelStyle = .inline;clear.frame=NSRect(x:1036,y:679,width:132,height:25);Glass.style(clear);p.canvas.addSubview(clear)
    p.canvas.tableAccessories=[(hold,680),(clear,679)]
+   let settings=NSButton(title:L.language=="en" ? "Settings…":"Nastavení…",target:self,action:#selector(openSettings));settings.bezelStyle = .rounded;settings.image=NSImage(systemSymbolName:"gearshape",accessibilityDescription:nil);settings.imagePosition = .imageLeading;settings.frame=NSRect(x:228,y:16,width:130,height:30);Glass.style(settings);p.canvas.addSubview(settings)
    let picker=NSPopUpButton(frame:NSRect(x:20,y:16,width:200,height:30),pullsDown:false);picker.target=self;picker.action=#selector(changeHost(_:));p.canvas.addSubview(picker);hostPicker=picker;refreshHosts()
-   let add=NSButton(title:L.text("Přidat hostitele"),target:self,action:#selector(addHost));add.bezelStyle = .rounded;add.image=NSImage(systemSymbolName:"plus",accessibilityDescription:nil);add.imagePosition = .imageLeading;add.frame=NSRect(x:228,y:16,width:150,height:30);Glass.style(add);p.canvas.addSubview(add)
-   let accounts=NSButton(title:L.language=="en" ? "Accounts…":"Účty…",target:self,action:#selector(showAccounts));accounts.bezelStyle = .rounded;accounts.image=NSImage(systemSymbolName:"person.badge.key",accessibilityDescription:nil);accounts.imagePosition = .imageLeading;accounts.frame=NSRect(x:386,y:16,width:110,height:30);Glass.style(accounts);p.canvas.addSubview(accounts)
-   let language=NSPopUpButton(frame:NSRect(x:1072,y:16,width:70,height:30));language.addItems(withTitles:["CZ","EN"]);language.selectItem(at:L.language=="en" ? 1:0);language.target=self;language.action=#selector(changeLanguage(_:));p.canvas.addSubview(language);languagePicker=language
-   let remove=NSButton(title:"",target:self,action:#selector(removeHost));remove.bezelStyle = .rounded;remove.hasDestructiveAction=true;remove.bezelColor = .systemRed;remove.contentTintColor = .white;remove.image=NSImage(systemSymbolName:"trash",accessibilityDescription:nil);remove.imagePosition = .imageLeading;remove.frame=NSRect(x:504,y:16,width:140,height:30);Glass.style(remove);p.canvas.addSubview(remove);removeHostButton=remove;updateHostControls()
    // Update control, top-right corner (same code path as the app menu item).
    let upd=UpdateButton(frame:NSRect(x:1148,y:16,width:30,height:30));upd.onClick={[weak self] in self?.updates.userAction()}
    p.canvas.addSubview(upd);updateButton=upd;refreshUpdateItem()
@@ -273,7 +264,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   core?.canvas.coreID=id;if selectedHost==config.hostID{telemetry.setSelection(core:id)}else{remoteViews[selectedHost]?.selectedCore=id;subscribePeer()};core?.show(activate:true)
  }
  @objc func changeRate(_ sender:NSSegmentedControl){
-  guard selectedHost==config.hostID,SampleRate.allowed.indices.contains(sender.selectedSegment) else{updateControls();return}
+  // Settings → General: always this Mac's own rate, whichever host the dashboard shows.
+  guard SampleRate.allowed.indices.contains(sender.selectedSegment) else{updateControls();return}
   sampleHz=SampleRate.allowed[sender.selectedSegment];defaults.set(sampleHz,forKey:"sampleHz");telemetry.setRate(hz:sampleHz);updateControls()
  }
  @objc func changeWindow(_ sender:NSSegmentedControl){state.seconds=[1,5,10,30][sender.selectedSegment];defaults.set(state.seconds,forKey:"windowSeconds");telemetry.setWindow(seconds:state.seconds);updateControls()}
@@ -291,8 +283,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  }
  func saveWidgets(){defaults.set(widgets.keys.map(\.rawValue),forKey:"visibleWidgets")}
  func updateControls(){segmented?.isEnabled=selectedHost==config.hostID
-  // A remote host keeps its own rate: shown, not settable from here.
-  rateControl?.isEnabled=selectedHost==config.hostID;rateControl?.selectedSegment=SampleRate.allowed.firstIndex(of:selectedHost==config.hostID ? sampleHz:latest.sampleHz) ?? 0;segmented?.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1;freeze?.state=state.freeze ? .on : .off;updateHostControls();panels.forEach{$0.canvas.needsDisplay=true}}
+  rateControl?.selectedSegment=SampleRate.allowed.firstIndex(of:sampleHz) ?? 0;segmented?.selectedSegment=[1,5,10,30].firstIndex(of:state.seconds) ?? 1;freeze?.state=state.freeze ? .on : .off;updateHostControls();panels.forEach{$0.canvas.needsDisplay=true}}
  func updateVisibility(){
   let visible=panels.contains{$0.window.isVisible && $0.window.occlusionState.contains(.visible)}
   telemetry.setVisible(selectedHost==config.hostID && visible)
@@ -306,7 +297,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   appMenu.addItem(withTitle:L.text("Nativní widgety…"),action:#selector(nativeWidgets),keyEquivalent:"").target=self
   appMenu.addItem(withTitle:L.text("Zapnout / vypnout rozpad tohoto Macu"),action:#selector(toggleTrace),keyEquivalent:"").target=self
   appMenu.addItem(withTitle:L.text("Obnovit pozice oken"),action:#selector(resetPositions),keyEquivalent:"").target=self
-  appMenu.addItem(withTitle:L.language=="en" ? "Connection accounts…":"Účty pro připojení…",action:#selector(showAccounts),keyEquivalent:"").target=self
+  appMenu.addItem(withTitle:L.language=="en" ? "Settings…":"Nastavení…",action:#selector(openSettings),keyEquivalent:",").target=self
   let update=appMenu.addItem(withTitle:updates.menuTitle,action:#selector(runUpdate),keyEquivalent:"");update.target=self;updateItem=update
   appMenu.addItem(.separator());appMenu.addItem(withTitle:L.text("Ukončit Thermo"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
   appItem.submenu=appMenu;root.addItem(appItem)

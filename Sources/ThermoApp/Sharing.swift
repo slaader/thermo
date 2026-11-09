@@ -17,6 +17,13 @@ struct ShareConfig:Codable {
  /// Last sign-in or reconnect per token hash (Unix seconds), since 0.8; absent in older files.
  var tokenSeen:[String:Double]?
 }
+/// Every token that can sign in to this Mac, for Settings → Linked devices. `account` is nil for a
+/// token from a pairing file (before accounts, 0.7) or from an account that no longer exists.
+struct LinkedDevice {
+ let tokenHash:String,label:String,account:String?,pairingFile:Bool
+ let lastSeen:Double?
+ let addresses:[String]   // remote addresses of its live connections; empty = not connected now
+}
 /// One account and the devices signed in with it, for the accounts window.
 struct AccountOverview {
  struct Device {let tokenHash:String;let label:String;let lastSeen:Double?;let connected:Bool}
@@ -233,6 +240,19 @@ final class ShareHub {
    }
    let connections=sessions.values.filter(\.authenticated).count
    DispatchQueue.main.async{done(list,connections)}
+  }
+ }
+ func linkedDevices(_ done:@escaping ([LinkedDevice])->Void){
+  queue.async{[self] in
+   let file=(try? PrivateFiles.loadAccounts()) ?? AccountFile()
+   var live:[String:[String]]=[:]
+   for s in sessions.values where s.authenticated{live[s.tokenHash,default:[]].append(Self.address(s.connection.endpoint))}
+   let list=config.clients.map{key,tag->LinkedDevice in
+    let t=AccountRules.parseTag(tag)
+    let account=t.flatMap{t in file.accounts.contains{$0.username==t.username && $0.stamp==t.stamp} ? t.username:nil}
+    return LinkedDevice(tokenHash:key,label:t?.label ?? tag,account:account,pairingFile:t==nil,lastSeen:seen[key] ?? config.tokenSeen?[key],addresses:Array(Set(live[key] ?? [])).sorted())
+   }.sorted{($0.account ?? "~",$0.label)<($1.account ?? "~",$1.label)}
+   DispatchQueue.main.async{done(list)}
   }
  }
  /// Signs out one device: drops its token and ends its connections. The account and other devices stay.

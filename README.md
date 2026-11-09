@@ -25,7 +25,7 @@ Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU číta�
 
 V horní liště vybereš Mac, přidáš hostitele nebo přepneš CZ/EN. U vzdáleného Macu je červené **Odebrat {host}** s potvrzením. Odebrání odvolá přístup tohoto připojení, pokud je Mac dostupný; jeho sběrač zůstává spuštěný. Lokální Mac odebrat nelze.
 
-**Přidat hostitele** přijímá hostname nebo SSH alias, krátké uživatelské jméno a přihlašovací heslo cílového Macu. Musí být zapnutý macOS Vzdálený přístup a účet musí být přihlášený v grafické relaci. Použij účet správce; Thermo instaluje systémový sběrač vidící procesy všech uživatelů. S existujícím SSH klíčem a již povolenou instalací přes sudo může být heslo prázdné. Heslo se použije při nastavení a neukládá se. Neznámý SSH klíč vyžaduje ověření otisku; změněný klíč se odmítne. Vlastní ProxyJump/HostKeyAlias může vyžadovat předchozí ověření přes běžné SSH.
+**Nastavení → Hostitelé → Přidat hostitele** přijímá hostname nebo SSH alias, krátké uživatelské jméno a přihlašovací heslo cílového Macu. Musí být zapnutý macOS Vzdálený přístup a účet musí být přihlášený v grafické relaci. Použij účet správce; Thermo instaluje systémový sběrač vidící procesy všech uživatelů. S existujícím SSH klíčem a již povolenou instalací přes sudo může být heslo prázdné. Heslo se použije při nastavení a neukládá se. Neznámý SSH klíč vyžaduje ověření otisku; změněný klíč se odmítne. Vlastní ProxyJump/HostKeyAlias může vyžadovat předchozí ověření přes běžné SSH.
 
 Menu bar obsahuje pět teplotních sloupců po 10 sekundách, CPU/GPU kruh a kompaktní graf všech CPU jader. CPU se seskupují podle skutečné topologie: Studio má 12 Super a 24 Performance jader, mini 10 Performance a 4 Efficiency. GPU je oddělené, včetně celkové zátěže, rolling hodnoty, historie a teploty. Pro vytížení jednotlivých GPU jader ani přiřazení GPU procesům zatím není ověřený zdroj; Thermo jej nenahrazuje odhadem.
 
@@ -52,7 +52,7 @@ WidgetKit aktualizuje **snímky**, četnost řídí macOS. Živá aplikace a men
 
 ## Účty pro připojení (build 93)
 
-Ostatní Thermo a Home Hub se k Macu přihlašují **uživatelským jménem a heslem** vytvořeným v Thermo → **Účty pro připojení** (nebo `Thermo --add-account <jméno>`, heslo ze stdin). Heslo se uloží jen jako otisk PBKDF2-SHA256 v `Sharing/accounts.json` (0600). Po přihlášení klient dostane token a ukládá jen ten. Přidat hostitele = adresa + jméno + heslo; při prvním připojení Thermo ukáže otisk certifikátu druhého Macu a heslo odešle až po potvrzení. Chybné heslo prodlužuje čekání 1 s → 5 min. Odebrání účtu nebo změna hesla ukončí jeho připojení do 15 s. CLI: `--list-accounts`, `--remove-account`, `--login-host`, `--login-test`, `--sharing-info` (otisk), `--revoke-legacy-pairings`.
+Ostatní Thermo a Home Hub se k Macu přihlašují **uživatelským jménem a heslem** vytvořeným v Thermo → **Nastavení → Uživatelé** (propojená zařízení a jejich účty v **Nastavení → Propojená zařízení**) (nebo `Thermo --add-account <jméno>`, heslo ze stdin). Heslo se uloží jen jako otisk PBKDF2-SHA256 v `Sharing/accounts.json` (0600). Po přihlášení klient dostane token a ukládá jen ten. Přidat hostitele = adresa + jméno + heslo; při prvním připojení Thermo ukáže otisk certifikátu druhého Macu a heslo odešle až po potvrzení. Chybné heslo prodlužuje čekání 1 s → 5 min. Odebrání účtu nebo změna hesla ukončí jeho připojení do 15 s. CLI: `--list-accounts`, `--remove-account`, `--login-host`, `--login-test`, `--sharing-info` (otisk), `--revoke-legacy-pairings`.
 
 ## Sběrač, síť a soukromí
 

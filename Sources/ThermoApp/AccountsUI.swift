@@ -2,6 +2,7 @@ import AppKit
 import ThermoCore
 
 // Accounts other Thermos and Home Hub use to sign in to this Mac (0.8 layout, Design: thermo-accounts-mockup).
+// Since 0.12 a pane of Settings → Users (it was its own sheet, "Accounts…").
 // A table of accounts; each account expands into the devices signed in with it (one service account
 // may be shared by several devices). Per-account: change password, remove. Per-device: sign out.
 // The form below the table appears only for "new account" or "change password for <name>".
@@ -9,9 +10,11 @@ private final class FlippedRoot:NSView{override var isFlipped:Bool{true}}
 private final class AccountItem{var value:AccountOverview;init(_ v:AccountOverview){value=v}}
 private final class DeviceItem{let value:AccountOverview.Device;let account:String;init(_ v:AccountOverview.Device,account:String){value=v;self.account=account}}
 
-final class AccountsWindowController:NSObject,NSWindowDelegate,NSOutlineViewDataSource,NSOutlineViewDelegate {
- let window:NSWindow
+final class AccountsPane:NSObject,NSOutlineViewDataSource,NSOutlineViewDelegate {
  private let share:ShareHub
+ var view:NSView{root}
+ /// Called with the pane's new height when the add / change-password form opens or closes.
+ var onHeight:((CGFloat)->Void)?
  private enum Mode:Equatable{case none,add,change(String)}
  private var mode=Mode.none
  private var items:[AccountItem]=[]
@@ -25,22 +28,21 @@ final class AccountsWindowController:NSObject,NSWindowDelegate,NSOutlineViewData
  private let form=FlippedRoot(),formTitle=NSTextField(labelWithString:""),formNote=NSTextField(wrappingLabelWithString:"")
  private let username=NSTextField(),password=NSSecureTextField(),confirm=NSSecureTextField()
  private let usernameHint=NSTextField(labelWithString:""),passwordLabel=NSTextField(labelWithString:""),confirmLabel=NSTextField(labelWithString:"")
- private let submit=NSButton(),status=NSTextField(wrappingLabelWithString:""),done=NSButton()
+ private let submit=NSButton(),status=NSTextField(wrappingLabelWithString:"")
  var onEnableSharing:(()->Void)?
- var onClose:(()->Void)?
  private func t(_ cs:String,_ en:String)->String{L.language=="en" ? en:cs}
- private static let width:CGFloat=680,listHeight:CGFloat=210,baseHeight:CGFloat=520,formHeight:CGFloat=226
+ static let width:CGFloat=680
+ private static let listHeight:CGFloat=210,baseHeight:CGFloat=484,formHeight:CGFloat=226
+ var height:CGFloat{Self.baseHeight+(mode != .none ? Self.formHeight:0)}
 
- init(share:ShareHub,parent:NSWindow?){
-  self.share=share
-  window=NSWindow(contentRect:NSRect(x:0,y:0,width:Self.width,height:Self.baseHeight),styleMask:[.titled,.closable],backing:.buffered,defer:false);super.init()
-  window.title=t("Účty pro připojení","Connection accounts");window.delegate=self;window.isReleasedWhenClosed=false
-  root.frame=NSRect(x:0,y:0,width:Self.width,height:Self.baseHeight);root.autoresizingMask=[.width,.height];window.contentView=root
+ init(share:ShareHub){
+  self.share=share;super.init()
+  root.frame=NSRect(x:0,y:0,width:Self.width,height:Self.baseHeight)
   build()
-  refresh()
-  timer=Timer.scheduledTimer(withTimeInterval:3,repeats:true){[weak self] _ in self?.refresh()}
-  if let parent{parent.beginSheet(window)}else{window.center();window.makeKeyAndOrderFront(nil)}
  }
+ /// While the pane is shown: refresh now and every 3 s.
+ func start(){refresh();timer?.invalidate();timer=Timer.scheduledTimer(withTimeInterval:3,repeats:true){[weak self] _ in self?.refresh()}}
+ func stop(){timer?.invalidate();timer=nil;clearSecrets()}
 
  // MARK: layout
  private func text(_ s:String,_ frame:NSRect,size:CGFloat=12,weight:NSFont.Weight = .regular,color:NSColor = .labelColor,into view:NSView?=nil)->NSTextField{
@@ -80,30 +82,27 @@ final class AccountsWindowController:NSObject,NSWindowDelegate,NSOutlineViewData
   confirm.frame=NSRect(x:28+(w-42)/2,y:124,width:(w-42)/2,height:24);form.addSubview(confirm)
   formNote.frame=NSRect(x:14,y:156,width:w-190,height:42);formNote.font = .systemFont(ofSize:11);formNote.textColor = .secondaryLabelColor;form.addSubview(formNote)
   submit.target=self;submit.action=#selector(submitAction);submit.bezelStyle = .rounded;submit.keyEquivalent="\r";submit.frame=NSRect(x:w-166,y:166,width:154,height:30);Glass.style(submit);form.addSubview(submit)
-  status.frame=NSRect(x:24,y:0,width:w-130,height:30);status.font = .systemFont(ofSize:11);status.maximumNumberOfLines=2;root.addSubview(status)
-  done.title=t("Hotovo","Done");done.target=self;done.action=#selector(closeAction);done.bezelStyle = .rounded;Glass.style(done);root.addSubview(done)
+  status.frame=NSRect(x:24,y:0,width:w,height:30);status.font = .systemFont(ofSize:11);status.maximumNumberOfLines=2;root.addSubview(status)
   layoutForMode()
  }
  private func layoutForMode(){
-  let showForm=mode != .none,height=Self.baseHeight+(showForm ? Self.formHeight : 0)
+  let showForm=mode != .none
   form.isHidden = !showForm
-  status.frame.origin.y=height-46;done.frame=NSRect(x:Self.width-24-100,y:height-48,width:100,height:30)
-  done.keyEquivalent=showForm ? "" : "\r"
-  var frame=window.frame;let delta=height-(window.contentView?.frame.height ?? height)
-  if delta != 0{frame.size.height+=delta;frame.origin.y-=delta;window.setFrame(frame,display:true,animate:window.isVisible)}
+  root.setFrameSize(NSSize(width:Self.width,height:height));status.frame.origin.y=height-40
+  onHeight?(height)
   switch mode{
   case .none:break
   case .add:
    formTitle.stringValue=t("Nový účet","New account");username.isEditable=true;username.isSelectable=true;username.stringValue="";username.textColor = .labelColor;usernameHint.isHidden=false
    passwordLabel.stringValue=t("Heslo (nejméně 8 znaků)","Password (at least 8 characters)");confirmLabel.stringValue=t("Heslo znovu","Confirm password")
    formNote.stringValue=t("Jeden účet může používat víc zařízení (service account). Každé dostane vlastní token, který jde odhlásit zvlášť.","One account can be used by several devices (service account). Each gets its own token that can be signed out separately.")
-   submit.title=t("Vytvořit účet","Create account");window.makeFirstResponder(username)
+   submit.title=t("Vytvořit účet","Create account");root.window?.makeFirstResponder(username)
   case .change(let name):
    let count=items.first{$0.value.username==name}?.value.devices.count ?? 0
    formTitle.stringValue=t("Změnit heslo – \(name)","Change password – \(name)");username.stringValue=name;username.isEditable=false;username.isSelectable=false;username.textColor = .secondaryLabelColor;usernameHint.isHidden=true
    passwordLabel.stringValue=t("Nové heslo (nejméně 8 znaků)","New password (at least 8 characters)");confirmLabel.stringValue=t("Nové heslo znovu","Confirm new password")
    formNote.stringValue=t("Po změně se odhlásí všechna zařízení přihlášená účtem \(name) (teď \(count)). Na nich je potřeba se přihlásit novým heslem.","After the change all devices signed in as \(name) (now \(count)) are signed out and must sign in with the new password.")
-   submit.title=t("Změnit heslo","Change password");window.makeFirstResponder(password)
+   submit.title=t("Změnit heslo","Change password");root.window?.makeFirstResponder(password)
   }
  }
 
@@ -217,6 +216,7 @@ final class AccountsWindowController:NSObject,NSWindowDelegate,NSOutlineViewData
   let a=NSAlert();a.messageText=t("Odebrat účet \(name)?","Remove account \(name)?")
   a.informativeText=t("Přístup ztratí všechna zařízení přihlášená tímto účtem (\(count)). Připojení okamžitě skončí.","All devices signed in with this account (\(count)) lose access. Their connections end immediately.")
   a.addButton(withTitle:t("Odebrat","Remove")).hasDestructiveAction=true;a.addButton(withTitle:t("Zrušit","Cancel"))
+  guard let window=root.window else{return}
   a.beginSheetModal(for:window){[weak self] response in guard let self,response == .alertFirstButtonReturn else{return}
    do{try share.removeAccount(name);status.textColor = .secondaryLabelColor;status.stringValue=t("Účet \(name) byl odebrán.","Account \(name) was removed.")}catch{fail(t("Účet nelze odebrat.","The account could not be removed."))}
    if mode == .change(name){mode = .none;layoutForMode()};refresh()}
@@ -228,19 +228,14 @@ final class AccountsWindowController:NSObject,NSWindowDelegate,NSOutlineViewData
   let a=NSAlert();a.messageText=t("Odhlásit zařízení \(label)?","Sign out device \(label)?")
   a.informativeText=t("Zařízení ztratí přístup a musí se znovu přihlásit heslem účtu \(account). Ostatní zařízení zůstanou přihlášená.","The device loses access and must sign in again with the \(account) password. Other devices stay signed in.")
   a.addButton(withTitle:t("Odhlásit","Sign out")).hasDestructiveAction=true;a.addButton(withTitle:t("Zrušit","Cancel"))
+  guard let window=root.window else{return}
   a.beginSheetModal(for:window){[weak self] response in guard let self,response == .alertFirstButtonReturn else{return}
    share.revokeToken(hash){[weak self] ok in guard let self else{return};if ok{status.textColor = .secondaryLabelColor;status.stringValue=t("Zařízení \(label) bylo odhlášeno.","Device \(label) was signed out.")}else{fail(t("Zařízení nelze odhlásit.","The device could not be signed out."))};refresh()}
   }
  }
- @objc private func closeAction(){finish()}
- private func finish(){timer?.invalidate();timer=nil;clearSecrets();if let parent=window.sheetParent{parent.endSheet(window)};window.orderOut(nil);onClose?()}
- func windowWillClose(_ notification:Notification){timer?.invalidate();timer=nil;clearSecrets();onClose?()}
 }
 
 extension AppDelegate {
- @objc func showAccounts(){
-  showMain();let controller=AccountsWindowController(share:share,parent:main?.window);accountsWindow=controller
-  controller.onEnableSharing={[weak self] in guard let self,!config.enabled else{return};config.enabled=true;share.setEnabled(true)}
-  controller.onClose={[weak self,weak controller] in if self?.accountsWindow === controller{self?.accountsWindow=nil}}
- }
+ /// Kept for the CLI / menu path: accounts now live in Settings → Users.
+ @objc func showAccounts(){showSettings(.users)}
 }
