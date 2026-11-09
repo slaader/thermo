@@ -5,7 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
-## [Unreleased]
+## [0.10.0] - 2026-11-09 (build 107)
 
 ### Added
 - Process table: a **Memory** column (physical footprint now, like Activity Monitor's "Memory"). Click
