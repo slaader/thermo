@@ -155,7 +155,11 @@ final class MonitorCanvas:NSView {
  func update(_ value:Snapshot) {
   snapshot=value
   if kind == .dashboard || kind == .processes {
-  let input=value.traceAvailable ? value.rolling.processes : value.processes.map {ProcessMetric(key:$0.id,name:$0.name,color:processColor($0.id,name:$0.name),liveCores:$0.cores,rollingCores:0,spark:Array(repeating:nil,count:60),hasRolling:false,gpuPercent:$0.gpuPercent,memoryBytes:$0.memoryBytes)}
+  var input=value.traceAvailable ? value.rolling.processes : value.processes.map {ProcessMetric(key:$0.id,name:$0.name,color:processColor($0.id,name:$0.name),liveCores:$0.cores,rollingCores:0,spark:Array(repeating:nil,count:60),hasRolling:false,gpuPercent:$0.gpuPercent,memoryBytes:$0.memoryBytes)}
+  // The table replaced the "GPU · who uses it" card: a GPU consumer the CPU list does not carry (remote
+  // hosts send the top 64 by CPU) still gets a row, with zero CPU.
+  let listed=Set(input.map(\.key))
+  for c in value.gpuConsumers where c.percent>0 && !listed.contains(c.key){var row=ProcessMetric(key:c.key,name:c.name,color:c.color,liveCores:0,rollingCores:0,spark:Array(repeating:nil,count:60),hasRolling:value.traceAvailable);row.gpuPercent=c.percent;input.append(row)}
   let effectiveSort = !value.traceAvailable && state.sort == .rolling ? ProcessSort.live : state.sort
   rows=order.rows(input,sort:effectiveSort,ascending:state.ascending,now:value.time,frozen:state.freeze || hover || value.time<lastInteraction+1_000_000_000)
   scrollOffset=min(scrollOffset,max(0,rows.count-1))
@@ -475,23 +479,23 @@ extension MonitorCanvas {
   }else{label(parts.joined(separator:" · "),20,58,11,t.muted,width:820)}
   if let age=snapshot.remoteAge{label("\(snapshot.sourceStatus) · \(tr("stáří","age")) \(String(format:"%.1f",age)) s",850,58,11,age>2 ? .systemOrange:t.muted,width:330,alignRight:true)}
   refreshBigNumbers()
+  // Resizable window (ZoomView): extra logical height first lets the second row grow until every disk
+  // has a full row, the rest goes to the process table. Since 0.10 the disks take the slot of the former
+  // "GPU · who uses it" card (the process table has a sortable GPU column) and Memory spans both rows.
+  let extra=max(0,bounds.height-Self.dashboardSize.height)
+  let disks=snapshot.disks.count,diskRows=disks<=4 ? disks:(disks+1)/2
+  let grow=min(extra,max(0,44+6+CGFloat(diskRows)*DiskLayout.fullRow-276));rowGrow=grow
   if let f=focus{
    cpuFocusCard(NSRect(x:20,y:84,width:368,height:284),f)
    gpuFocusCard(NSRect(x:416,y:84,width:368,height:284),f)
-   memoryFocusCard(NSRect(x:812,y:84,width:368,height:396),f)
+   memoryFocusCard(NSRect(x:812,y:84,width:368,height:572+grow),f)
   }else{
   cpuCard(NSRect(x:20,y:84,width:368,height:284))
   gpuCard(NSRect(x:416,y:84,width:368,height:284))
-  memoryCard(NSRect(x:812,y:84,width:368,height:396))
+  memoryCard(NSRect(x:812,y:84,width:368,height:572+grow))
   }
-  // Resizable window (ZoomView): extra logical height first lets the second row grow until every disk
-  // has a full row, the rest goes to the process table.
-  let extra=max(0,bounds.height-Self.dashboardSize.height)
-  let disks=snapshot.disks.count,diskRows=disks<=2 ? disks:(disks+1)/2
-  let grow=min(extra,max(0,44+6+CGFloat(diskRows)*DiskLayout.fullRow-164));rowGrow=grow
   coresCard(NSRect(x:20,y:380,width:368,height:276+grow))
-  gpuConsumersCard(NSRect(x:416,y:380,width:368,height:276+grow))
-  disksCard(NSRect(x:812,y:492,width:368,height:164+grow))
+  disksCard(NSRect(x:416,y:380,width:368,height:276+grow))
   tableRect=NSRect(x:20,y:668+grow,width:1160,height:276+extra-grow)
   processTable(tableRect)
   footer(954+extra)
@@ -627,7 +631,16 @@ extension MonitorCanvas {
   legend([(tr("GPU aktivně","GPU active"),gpuTint,false),(tr("GPU nečinné","GPU idle"),gpuTint.withAlphaComponent(0.45),false),(tr("aplikace a systém","apps and system"),memTint,false)],r.minX+18,r.minY+258)
   let maxGB=max(1,Double(total)/1073741824)
   func gb(_ v:UInt64?)->Double?{v.map{Double($0)/1073741824}}
-  trendChart(NSRect(x:r.minX+14,y:r.minY+284,width:r.width-30,height:84),snapshot.trends.map{($0.t,gb($0.memoryUsed))},peak:nil,color:memTint,maximum:maxGB,ticks:[0,maxGB/2,maxGB],tickText:{String(format:"%.0f",$0)},limit:gb(m?.gpuLimit),limitText:m?.gpuLimit.map{tr("limit GPU ","GPU limit ")+gib($0)},extra:[(snapshot.trends.map{($0.t,gb($0.gpuHeld))},gpuTint,false),(snapshot.trends.map{($0.t,gb($0.gpuActive))},gpuTint.withAlphaComponent(0.7),true)])
+  // What "used" is made of on macOS: wired (kernel, cannot be paged out), compressed (the compressor;
+  // grows under pressure, so it takes the pressure badge's color) and file cache (freed on demand).
+  let pressure=m?.pressure ?? 0
+  let parts:[(String,UInt64?,NSColor)]=[(tr("pevná (wired)","wired"),m?.wired,t.ink),(tr("komprimovaná","compressed"),m?.compressed,pressure>=2 ? badTint:pressure==1 ? warnTint:t.ink),(tr("mezipaměť souborů","file cache"),m?.cached,t.ink)]
+  let partW=(r.width-36)/3
+  for (i,(name,value,color)) in parts.enumerated(){
+   let x=r.minX+18+CGFloat(i)*partW
+   label(name,x,r.minY+284,10,t.muted,width:partW-6);label(gib(value),x,r.minY+298,13,color,.semibold,width:partW-6)
+  }
+  trendChart(NSRect(x:r.minX+14,y:r.minY+330,width:r.width-30,height:r.height-358),snapshot.trends.map{($0.t,gb($0.memoryUsed))},peak:nil,color:memTint,maximum:maxGB,ticks:[0,maxGB/2,maxGB],tickText:{String(format:"%.0f",$0)},limit:gb(m?.gpuLimit),limitText:m?.gpuLimit.map{tr("limit GPU ","GPU limit ")+gib($0)},extra:[(snapshot.trends.map{($0.t,gb($0.gpuHeld))},gpuTint,false),(snapshot.trends.map{($0.t,gb($0.gpuActive))},gpuTint.withAlphaComponent(0.7),true)])
   legend([(tr("obsazeno","used"),memTint,false),(tr("GPU drží","GPU holds"),gpuTint,false),(tr("GPU aktivně","GPU active"),gpuTint.withAlphaComponent(0.7),true)],r.minX+44,r.maxY-22)
   if m==nil && snapshot.remoteAge != nil{label(tr("Podrobnosti paměti pošle až Thermo 0.8 na hostiteli.","Memory details need Thermo 0.8 on the host."),r.minX+166,r.minY+200,10,t.muted,width:190)}
  }
@@ -726,7 +739,7 @@ extension MonitorCanvas {
   let peakBytes=Double(f.trend.compactMap(\.memory).max() ?? f.memory ?? 0)
   let useGB=peakBytes>=1073741824,divisor=useGB ? 1073741824.0:1048576.0
   let top=niceCeil(peakBytes/divisor,minimum:useGB ? 1:10)
-  trendChart(NSRect(x:r.minX+14,y:r.minY+284,width:r.width-30,height:84),f.trend.map{($0.t,$0.memory.map{Double($0)/divisor})},peak:nil,color:color,maximum:top,ticks:[0,top/2,top],tickText:{String(format:top<10 ? "%.1f":"%.0f",$0)})
+  trendChart(NSRect(x:r.minX+14,y:r.minY+284,width:r.width-30,height:r.height-312),f.trend.map{($0.t,$0.memory.map{Double($0)/divisor})},peak:nil,color:color,maximum:top,ticks:[0,top/2,top],tickText:{String(format:top<10 ? "%.1f":"%.0f",$0)})
   legend([(tr("paměť procesu","process memory")+(useGB ? " (GB)":" (MB)"),color,false)],r.minX+44,r.maxY-22)
  }
  private func coresCard(_ r:NSRect){
@@ -753,32 +766,6 @@ extension MonitorCanvas {
   }
   if f != nil && !snapshot.traceAvailable{label(tr("Rozpad po jádrech teď není dostupný.","Per-core breakdown is not available now."),r.minX+18,r.maxY-22,10,t.muted,width:r.width-36)}
   else{label(f != nil ? tr("Barva = vybraný proces · světlá = ostatní · ? = nepřiřazeno · % = průměr procesu na jádro","Color = selected process · light = others · ? = unknown · % = process average per core") : tr("Barvy = čas procesů · šedá = volno · ? = nepřiřazeno","Colors = process time · gray = idle · ? = unknown"),r.minX+18,r.maxY-22,10,t.muted,width:r.width-36)}
- }
- private func gpuConsumersCard(_ r:NSRect){
-  card(r);let t=theme
-  label(tr("GPU · KDO HO POUŽÍVÁ","GPU · WHO USES IT"),r.minX+18,r.minY+16,12,t.muted,.semibold,width:200)
-  label(tr("\(window_s) s · po procesech","\(window_s) s · per process"),r.maxX-150,r.minY+17,10,t.muted,width:134,alignRight:true)
-  let list=gpuConsumersForWindow,attributed=snapshot.gpuAttributedPercent
-  // Driver queue time per process: shares of the attributed total, not occupancy (queues may overlap
-  // and sum above 100 %), so the bar never implies idle capacity (Docs/DATA-0.8.md).
-  let bar=NSRect(x:r.minX+18,y:r.minY+46,width:r.width-36,height:12);box(bar,t.track,5)
-  let sum=max(0.0001,list.reduce(0){$0+max(0,$1.percent)});var x=bar.minX
-  if attributed != nil{for c in list where c.percent>0{let w=bar.width*CGFloat(c.percent/sum);box(NSRect(x:x,y:bar.minY,width:max(1,w),height:bar.height),processPalette[c.color].withAlphaComponent(state.process==nil || state.process==c.key ? 1:0.3),2);x+=w}}
-  label(attributed.map{String(format:tr("Součet %.0f %% · odhad, může být přes 100 %%","Sum %.0f %% · estimate, can exceed 100 %%"),$0)} ?? tr("Zdroj GPU času po procesech není dostupný","Per-process GPU time is not available"),r.minX+18,r.minY+64,11,t.muted,width:r.width-36)
-  for (i,c) in list.prefix(max(6,Int((r.height-100)/24))).enumerated(){
-   let y=r.minY+92+CGFloat(i)*24,dim=state.process != nil && state.process != c.key,color=processPalette[c.color].withAlphaComponent(dim ? 0.35:1)
-   if state.process==c.key{box(NSRect(x:r.minX+10,y:y-2,width:r.width-20,height:22),t.selection,5)}
-   box(NSRect(x:r.minX+18,y:y+5,width:8,height:8),color,4)
-   label(c.name,r.minX+34,y,12,dim ? t.muted:t.ink,.medium,width:150)
-   let meterRect=NSRect(x:r.minX+190,y:y+6,width:96,height:6);box(meterRect,t.track,3);box(NSRect(x:meterRect.minX,y:meterRect.minY,width:meterRect.width*CGFloat(min(100,c.percent)/100),height:meterRect.height),color,3)
-   label(String(format:"%.1f %%",c.percent),r.maxX-80,y,12,color,.semibold,width:62,alignRight:true)
-   rowHits.append((NSRect(x:r.minX+10,y:y-2,width:r.width-20,height:22),c.key))
-  }
-  if list.isEmpty && attributed != nil{label(tr("GPU teď nikdo nepoužívá.","Nobody is using the GPU right now."),r.minX+18,r.minY+96,12,t.muted,width:r.width-36)}
- }
- private var gpuConsumersForWindow:[GPUConsumer]{
-  if let w=snapshot.gpuWindows.first(where:{$0.seconds==window_s}),snapshot.gpuWindowSeconds != window_s{return w.consumers.map(GPUConsumer.init)}
-  return snapshot.gpuConsumers
  }
  /// One column for 1–2 disks; two columns from 3 disks, rows shrink to fit; the rest scrolls.
  private func disksCard(_ r:NSRect){

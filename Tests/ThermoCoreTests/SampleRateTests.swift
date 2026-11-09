@@ -114,6 +114,10 @@ final class DiskLayoutTests:XCTestCase {
   let six=DiskLayout(count:6,height:h);XCTAssertEqual(six.rows,3);XCTAssertEqual(six.hidden,0);XCTAssertTrue(six.tight);XCTAssertGreaterThanOrEqual(six.rowHeight,DiskLayout.compactRow)
   let nine=DiskLayout(count:9,height:h);XCTAssertEqual(nine.shown,6);XCTAssertEqual(nine.hidden,3)
   XCTAssertEqual(DiskLayout(count:0,height:h).shown,0)
+  // Since 0.10 the disks card is 276 pt tall: four disks still get full rows in one column.
+  let tall:CGFloat=276-44-6
+  let four1=DiskLayout(count:4,height:tall);XCTAssertEqual(four1.columns,1);XCTAssertEqual(four1.rows,4);XCTAssertEqual(four1.hidden,0)
+  let five=DiskLayout(count:5,height:tall);XCTAssertEqual(five.columns,2);XCTAssertEqual(five.rows,3);XCTAssertEqual(five.hidden,0)
  }
 }
 

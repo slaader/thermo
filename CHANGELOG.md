@@ -5,6 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [Unreleased]
+
+### Removed
+- "GPU · who uses it" card. The process table's sortable GPU column replaces it; a process that uses
+  the GPU but is not in the CPU list (remote hosts send the top 64 by CPU) still gets a table row.
+
+### Changed
+- Disks card moved into the freed middle slot and is taller (276 pt): up to four disks get full rows in
+  one column, more switch to two columns, the rest scroll.
+- Memory card spans both rows. New line under the bar: **wired**, **compressed** and **file cache**,
+  i.e. what "used" is made of; compressed takes the pressure badge's color when pressure is elevated.
+  The 10-minute memory chart is about 2.5× taller (also for a selected process).
+
 ## [0.10.0] - 2026-11-09 (build 107)
 
 ### Added
