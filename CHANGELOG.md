@@ -11,7 +11,8 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 - **The process breakdown no longer stops under heavy load.** When one core ran more than 256
   different processes within 250 ms (a build, many short-lived processes), the collector marks its
   owner table as overflowed, and Thermo then rejected every following frame: "Rozpad přerušen:
-  neplatná data", a reconnect, and the same again a little later (23 times in one hour on the studio).
+  neplatná data", a reconnect, and the same again a little later (the breakdown stopped 23 times in
+  one hour on the studio; the failure it recorded was this one).
   Such frames are valid: the collector books the excess as unattributed time and every core still
   sums to exactly 250 ms. They are now accepted, and the affected cores show a slightly lower
   "attributed" share for that moment. Dropped events, discontinuities and ABI errors stop the
