@@ -5,7 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
-## [Unreleased]
+## [0.11.0] - 2026-11-09 (build 108)
 
 ### Removed
 - "GPU · who uses it" card. The process table's sortable GPU column replaces it; a process that uses
