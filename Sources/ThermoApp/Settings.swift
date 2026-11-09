@@ -2,24 +2,24 @@ import AppKit
 import ThermoCore
 
 // Settings (since 0.12): everything that used to sit in the dashboard's top bar except the average
-// window, plus the Access panes. Toolbar tabs, one pane each:
-//   General         sampling of this Mac (4 / 2 / 1 Hz), language
-//   Hosts           Macs this one watches: add, remove
-//   Users           accounts other Macs and Home Hub sign in with (AccountsPane)
-//   Linked devices  every token that can sign in here: account, last seen, live address, remove
+// window, plus access to this Mac. Toolbar tabs, one pane each (0.12.1: three instead of four):
+//   General          sampling of this Mac (4 / 2 / 1 Hz), language
+//   Hosts            Macs this one watches: add, remove
+//   Users & devices  accounts other Macs and Home Hub sign in with, each expanding into its devices
+//                    (live address, remove); tokens without an account in their own group (AccountsPane)
+// The window can be made wider (tables and buttons follow); its height follows the pane.
 private final class FlippedPane:NSView{override var isFlipped:Bool{true}}
 
 enum SettingsTab:String,CaseIterable {
- case general,hosts,users,devices
+ case general,hosts,users
  var title:String{
   switch self{
   case .general:return L.language=="en" ? "General":"Obecné"
   case .hosts:return L.language=="en" ? "Hosts":"Hostitelé"
-  case .users:return L.language=="en" ? "Users":"Uživatelé"
-  case .devices:return L.language=="en" ? "Linked devices":"Propojená zařízení"
+  case .users:return L.language=="en" ? "Users & devices":"Uživatelé a zařízení"
   }
  }
- var symbol:String{switch self{case .general:return "gearshape";case .hosts:return "desktopcomputer";case .users:return "person.2";case .devices:return "link"}}
+ var symbol:String{switch self{case .general:return "gearshape";case .hosts:return "desktopcomputer";case .users:return "person.2"}}
 }
 
 final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate,NSTableViewDataSource,NSTableViewDelegate {
@@ -39,17 +39,16 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
  private let hosts=FlippedPane(),hostTable=NSTableView(),hostEmpty=NSTextField(wrappingLabelWithString:"")
  // Users
  private let accounts:AccountsPane
- // Linked devices
- private let devices=FlippedPane(),deviceTable=NSTableView(),deviceEmpty=NSTextField(wrappingLabelWithString:""),deviceStatus=NSTextField(wrappingLabelWithString:"")
- private var deviceRows:[LinkedDevice]=[]
 
  init(app:AppDelegate){
   self.app=app;accounts=AccountsPane(share:app.share)
-  window=NSWindow(contentRect:NSRect(x:0,y:0,width:AccountsPane.width,height:300),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+  window=NSWindow(contentRect:NSRect(x:0,y:0,width:AccountsPane.width,height:300),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
   super.init()
   window.delegate=self;window.isReleasedWhenClosed=false;window.toolbarStyle = .preference
   let toolbar=NSToolbar(identifier:"ThermoSettings");toolbar.delegate=self;toolbar.displayMode = .iconAndLabel;window.toolbar=toolbar
-  buildGeneral();buildHosts();buildDevices()
+  buildGeneral();buildHosts()
+  AccountsPane.stretch(general,width:width);AccountsPane.stretch(hosts,width:width)
+  general.autoresizingMask=[.width];hosts.autoresizingMask=[.width]
   accounts.onEnableSharing={[weak app] in guard let app,!app.config.enabled else{return};app.config.enabled=true;app.share.setEnabled(true)}
   accounts.onHeight={[weak self] _ in guard let self,self.tab == .users else{return};self.fit(animate:true)}
  }
@@ -63,19 +62,22 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
   if tab == .users && next != .users{accounts.stop()}
   tab=next;window.toolbar?.selectedItemIdentifier=NSToolbarItem.Identifier(next.rawValue);window.title=next.title
   let pane:NSView
-  switch next{case .general:pane=general;case .hosts:pane=hosts;case .users:pane=accounts.view;case .devices:pane=devices}
-  let container=FlippedPane(frame:NSRect(x:0,y:0,width:width,height:pane.frame.height));container.addSubview(pane);pane.setFrameOrigin(.zero)
+  switch next{case .general:pane=general;case .hosts:pane=hosts;case .users:pane=accounts.view}
+  let current=max(width,window.contentView?.frame.width ?? width)
+  let container=FlippedPane(frame:NSRect(x:0,y:0,width:current,height:pane.frame.height));container.autoresizingMask=[.width,.height]
+  container.addSubview(pane);pane.frame=NSRect(x:0,y:0,width:current,height:pane.frame.height)
   window.contentView=container;fit(animate:window.isVisible)
   if next == .users{accounts.start()}
   refresh()
   timer?.invalidate()
-  timer=next == .hosts || next == .devices ? Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in self?.refresh()}:nil
+  timer=next == .hosts ? Timer.scheduledTimer(withTimeInterval:2,repeats:true){[weak self] _ in self?.refresh()}:nil
  }
  /// Window height follows the visible pane (the Users pane grows while its form is open).
  private func fit(animate:Bool){
   guard let pane=window.contentView?.subviews.first else{return}
-  let content=NSSize(width:width,height:pane.frame.height)
-  window.contentView?.setFrameSize(content)
+  let content=NSSize(width:max(width,window.contentView?.frame.width ?? width),height:pane.frame.height)
+  // Only the width is resizable: the panes lay out top-down at a fixed height.
+  window.contentMinSize=NSSize(width:width,height:content.height);window.contentMaxSize=NSSize(width:4000,height:content.height)
   var frame=window.frameRect(forContentRect:NSRect(origin:.zero,size:content));frame.origin=NSPoint(x:window.frame.minX,y:window.frame.maxY-frame.height)
   window.setFrame(frame,display:true,animate:animate)
  }
@@ -84,7 +86,6 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
   case .general:rate.selectedSegment=SampleRate.allowed.firstIndex(of:app.sampleHz) ?? 0;language.selectItem(at:L.language=="en" ? 1:0)
   case .hosts:hostTable.reloadData();hostEmpty.isHidden = !app.config.peers.isEmpty
   case .users:break
-  case .devices:app.share.linkedDevices{[weak self] list in guard let self else{return};deviceRows=list;deviceTable.reloadData();deviceEmpty.isHidden = !list.isEmpty}
   }
  }
 
@@ -114,21 +115,12 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
   hosts.frame=NSRect(x:0,y:0,width:width,height:380)
   heading(t("Macy, které tento Mac sleduje","Macs this Mac watches"),t("Přidaný hostitel se objeví ve výběru vlevo nahoře v hlavním okně. Odebráním se u něj, je-li dostupný, odvolá i přístup tohoto Macu.","An added host appears in the picker at the top left of the main window. Removing it also revokes this Mac's access there, if it is reachable."),hosts)
   let add=NSButton(title:t("＋ Přidat hostitele…","＋ Add host…"),target:app,action:#selector(AppDelegate.addHost));add.bezelStyle = .rounded;add.frame=NSRect(x:width-24-170,y:84,width:170,height:28);Glass.style(add);hosts.addSubview(add)
-  table(hostTable,[("name",t("Hostitel","Host"),150),("address",t("Adresa","Address"),190),("state",t("Stav","Status"),170),("actions","",100)],in:hosts,y:120,height:236)
+  table(hostTable,[("name",t("Hostitel","Host"),170),("address",t("Adresa","Address"),210),("state",t("Stav","Status"),180),("actions","",110)],in:hosts,y:120,height:236)
   hostEmpty.stringValue=t("Zatím žádný hostitel. Přidej jiný Mac s Thermo tlačítkem Přidat hostitele.","No hosts yet. Add another Mac running Thermo with Add host.")
   hostEmpty.frame=NSRect(x:40,y:210,width:width-80,height:40);hostEmpty.alignment = .center;hostEmpty.textColor = .secondaryLabelColor;hostEmpty.font = .systemFont(ofSize:12);hosts.addSubview(hostEmpty)
  }
- private func buildDevices(){
-  devices.frame=NSRect(x:0,y:0,width:width,height:420)
-  heading(t("Zařízení propojená s tímto Macem","Devices linked to this Mac"),t("Každý Mac nebo Home Hub, který se sem může připojit, s účtem, kterým se přihlásil. Odebráním zařízení ztratí přístup; účet a ostatní zařízení zůstanou.","Every Mac or Home Hub that can connect here, with the account it signed in with. Removing a device revokes its access; the account and other devices stay."),devices)
-  table(deviceTable,[("device",t("Zařízení","Device"),150),("account",t("Účet","Account"),110),("seen",t("Naposledy","Last seen"),100),("live",t("Připojeno z","Connected from"),130),("actions","",90)],in:devices,y:88,height:282)
-  deviceEmpty.stringValue=t("Žádné propojené zařízení.","No linked devices.")
-  deviceEmpty.frame=NSRect(x:40,y:200,width:width-80,height:40);deviceEmpty.alignment = .center;deviceEmpty.textColor = .secondaryLabelColor;deviceEmpty.font = .systemFont(ofSize:12);devices.addSubview(deviceEmpty)
-  deviceStatus.frame=NSRect(x:24,y:380,width:width-48,height:30);deviceStatus.font = .systemFont(ofSize:11);deviceStatus.textColor = .secondaryLabelColor;devices.addSubview(deviceStatus)
- }
-
  // MARK: tables
- func numberOfRows(in table:NSTableView)->Int{table === hostTable ? app.config.peers.count:deviceRows.count}
+ func numberOfRows(in table:NSTableView)->Int{app.config.peers.count}
  private func cell(_ s:String,_ color:NSColor = .labelColor,bold:Bool=false)->NSView{
   let f=NSTextField(labelWithString:s);f.font = .systemFont(ofSize:12,weight:bold ? .semibold:.regular);f.textColor=color;f.lineBreakMode = .byTruncatingTail
   let v=NSView();f.translatesAutoresizingMaskIntoConstraints=false;v.addSubview(f)
@@ -153,39 +145,10 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
    default:return removeButton(t("Odebrat","Remove"),#selector(removeHost(_:)),peer.hostID)
    }
   }
-  guard deviceRows.indices.contains(row) else{return nil}
-  let d=deviceRows[row]
-  switch id{
-  case "device":return cell(d.label,bold:true)
-  case "account":return d.account.map{cell($0)} ?? cell(d.pairingFile ? t("párovací soubor","pairing file"):t("smazaný účet","deleted account"),.systemOrange)
-  case "seen":return cell(d.addresses.isEmpty ? relative(d.lastSeen):t("teď","now"),.secondaryLabelColor)
-  case "live":return d.addresses.isEmpty ? cell("—",.secondaryLabelColor):cell("● "+d.addresses.joined(separator:", "),.systemGreen)
-  default:return removeButton(t("Odebrat","Remove"),#selector(removeDevice(_:)),d.tokenHash)
-  }
+  return nil
  }
- private func relative(_ time:Double?)->String{
-  guard let time else{return t("zatím nikdy","never yet")}
-  let d=max(0,Date().timeIntervalSince1970-time)
-  if d<60{return t("právě teď","just now")}
-  if d<3600{return t("před \(Int(d/60)) min","\(Int(d/60)) min ago")}
-  if d<86400{return t("před \(Int(d/3600)) h","\(Int(d/3600)) h ago")}
-  return DateFormatter.localizedString(from:Date(timeIntervalSince1970:time),dateStyle:.short,timeStyle:.none)
- }
-
  // MARK: actions
  @objc private func removeHost(_ sender:NSButton){guard let id=sender.identifier?.rawValue else{return};app.removeHost(id:id,from:window)}
- @objc private func removeDevice(_ sender:NSButton){
-  guard let hash=sender.identifier?.rawValue,let d=deviceRows.first(where:{$0.tokenHash==hash}) else{return}
-  let a=NSAlert();a.messageText=t("Odebrat zařízení \(d.label)?","Remove device \(d.label)?")
-  a.informativeText=d.account.map{t("Zařízení ztratí přístup; připojí se znovu jen heslem účtu \($0). Účet a ostatní zařízení zůstanou.","The device loses access; it can only reconnect with the \($0) password. The account and other devices stay.")} ?? t("Zařízení ztratí přístup. Znovu se připojí jen s novým účtem.","The device loses access. It can only reconnect with a new account.")
-  a.addButton(withTitle:t("Odebrat","Remove")).hasDestructiveAction=true;a.addButton(withTitle:t("Zrušit","Cancel"))
-  a.beginSheetModal(for:window){[weak self] response in guard let self,response == .alertFirstButtonReturn else{return}
-   app.share.revokeToken(hash){[weak self] ok in guard let self else{return}
-    deviceStatus.textColor=ok ? .secondaryLabelColor:.systemRed
-    deviceStatus.stringValue=ok ? t("Zařízení \(d.label) bylo odebráno.","Device \(d.label) was removed."):t("Zařízení nelze odebrat.","The device could not be removed.");refresh()}
-  }
- }
-
  // MARK: toolbar
  func toolbarAllowedItemIdentifiers(_ toolbar:NSToolbar)->[NSToolbarItem.Identifier]{SettingsTab.allCases.map{NSToolbarItem.Identifier($0.rawValue)}}
  func toolbarDefaultItemIdentifiers(_ toolbar:NSToolbar)->[NSToolbarItem.Identifier]{toolbarAllowedItemIdentifiers(toolbar)}

@@ -4,7 +4,8 @@ import ThermoCore
 // Accounts other Thermos and Home Hub use to sign in to this Mac (0.8 layout, Design: thermo-accounts-mockup).
 // Since 0.12 a pane of Settings → Users (it was its own sheet, "Accounts…").
 // A table of accounts; each account expands into the devices signed in with it (one service account
-// may be shared by several devices). Per-account: change password, remove. Per-device: sign out.
+// may be shared by several devices). Per-account: change password, remove. Per-device: remove (sign out),
+// with the address it is connected from. Tokens without an account are grouped under "Without account".
 // The form below the table appears only for "new account" or "change password for <name>".
 private final class FlippedRoot:NSView{override var isFlipped:Bool{true}}
 private final class AccountItem{var value:AccountOverview;init(_ v:AccountOverview){value=v}}
@@ -31,7 +32,7 @@ final class AccountsPane:NSObject,NSOutlineViewDataSource,NSOutlineViewDelegate 
  private let submit=NSButton(),status=NSTextField(wrappingLabelWithString:"")
  var onEnableSharing:(()->Void)?
  private func t(_ cs:String,_ en:String)->String{L.language=="en" ? en:cs}
- static let width:CGFloat=680
+ static let width:CGFloat=760
  private static let listHeight:CGFloat=210,baseHeight:CGFloat=484,formHeight:CGFloat=226
  var height:CGFloat{Self.baseHeight+(mode != .none ? Self.formHeight:0)}
 
@@ -64,7 +65,7 @@ final class AccountsPane:NSObject,NSOutlineViewDataSource,NSOutlineViewDelegate 
   countLabel.frame=NSRect(x:24,y:186,width:300,height:18);countLabel.font = .systemFont(ofSize:13,weight:.semibold);root.addSubview(countLabel)
   _=button(t("＋ Přidat účet","＋ Add account"),#selector(addMode),NSRect(x:Self.width-24-150,y:180,width:150,height:28))
   // Accounts table.
-  let columns:[(String,String,CGFloat)]=[("name",t("Účet / zařízení","Account / device"),150),("when",t("Vytvořeno / naposledy","Created / last seen"),130),("devices",t("Zařízení","Devices"),58),("live",t("Připojeno","Connected"),70),("actions","",196)]
+  let columns:[(String,String,CGFloat)]=[("name",t("Účet / zařízení","Account / device"),190),("when",t("Vytvořeno / naposledy","Created / last seen"),120),("devices",t("Zařízení","Devices"),56),("live",t("Připojeno z","Connected from"),120),("actions","",190)]
   for (id,title,width) in columns{let c=NSTableColumn(identifier:NSUserInterfaceItemIdentifier(id));c.title=title;c.width=width;c.minWidth=40;outline.addTableColumn(c)}
   outline.outlineTableColumn=outline.tableColumns[0];outline.rowHeight=30;outline.dataSource=self;outline.delegate=self;outline.usesAlternatingRowBackgroundColors=true;outline.selectionHighlightStyle = .none;outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle;outline.indentationPerLevel=16
   scroll.frame=NSRect(x:24,y:214,width:w,height:Self.listHeight);scroll.documentView=outline;scroll.hasVerticalScroller=true;scroll.borderType = .bezelBorder;root.addSubview(scroll)
@@ -83,12 +84,21 @@ final class AccountsPane:NSObject,NSOutlineViewDataSource,NSOutlineViewDelegate 
   formNote.frame=NSRect(x:14,y:156,width:w-190,height:42);formNote.font = .systemFont(ofSize:11);formNote.textColor = .secondaryLabelColor;form.addSubview(formNote)
   submit.target=self;submit.action=#selector(submitAction);submit.bezelStyle = .rounded;submit.keyEquivalent="\r";submit.frame=NSRect(x:w-166,y:166,width:154,height:30);Glass.style(submit);form.addSubview(submit)
   status.frame=NSRect(x:24,y:0,width:w,height:30);status.font = .systemFont(ofSize:11);status.maximumNumberOfLines=2;root.addSubview(status)
+  Self.stretch(root,width:Self.width);Self.stretch(form,width:w)
+  root.autoresizingMask=[.width]
   layoutForMode()
+ }
+ /// Settings can be made wider: full-width rows stretch, controls at the right edge stay there.
+ static func stretch(_ view:NSView,width:CGFloat){
+  for v in view.subviews{
+   if v.frame.minX>width/2 && v.frame.maxX>=width-40{v.autoresizingMask=[.minXMargin]}
+   else if v.frame.maxX>=width-40{v.autoresizingMask=[.width]}
+  }
  }
  private func layoutForMode(){
   let showForm=mode != .none
   form.isHidden = !showForm
-  root.setFrameSize(NSSize(width:Self.width,height:height));status.frame.origin.y=height-40
+  root.setFrameSize(NSSize(width:root.frame.width,height:height));status.frame.origin.y=height-40
   onHeight?(height)
   switch mode{
   case .none:break
@@ -120,7 +130,8 @@ final class AccountsPane:NSObject,NSOutlineViewDataSource,NSOutlineViewDelegate 
   items=list.map{v in if let item=old[v.username]{item.value=v;return item};return AccountItem(v)}
   outline.reloadData()
   for item in items where expanded.contains(item.value.username){outline.expandItem(item)}
-  countLabel.stringValue=t("Účty (\(items.count))","Accounts (\(items.count))")
+  let accounts=items.filter{!$0.value.orphan}.count
+  countLabel.stringValue=t("Účty (\(accounts))","Accounts (\(accounts))")
   empty.stringValue=t("Zatím žádný účet.\nVytvoř účet pro Home Hub nebo pro Thermo na jiném Macu.","No accounts yet.\nCreate one for Home Hub or for Thermo on another Mac.")
   empty.isHidden = !items.isEmpty
   let line=NSMutableAttributedString(string:items.isEmpty ? "○ " : "● ",attributes:[.foregroundColor:items.isEmpty ? NSColor.secondaryLabelColor : NSColor.systemGreen,.font:NSFont.systemFont(ofSize:12)])
@@ -162,6 +173,15 @@ final class AccountsPane:NSObject,NSOutlineViewDataSource,NSOutlineViewDelegate 
    let v=NSView();stack.translatesAutoresizingMaskIntoConstraints=false;v.addSubview(stack)
    NSLayoutConstraint.activate([stack.trailingAnchor.constraint(equalTo:v.trailingAnchor,constant:-4),stack.centerYAnchor.constraint(equalTo:v.centerYAnchor)]);return v
   }
+  if let a=item as? AccountItem,a.value.orphan{
+   // Tokens that belong to no account: a 0.7 pairing file or a removed account. Only removable.
+   switch id{
+   case "name":return cell(t("Bez účtu","Without account"),.systemOrange,bold:true)
+   case "devices":return cell("\(a.value.devices.count)",.secondaryLabelColor)
+   case "live":let n=a.value.devices.filter(\.connected).count;return cell(n>0 ? "● \(n)" : "—",n>0 ? .systemGreen : .secondaryLabelColor)
+   default:return cell("")
+   }
+  }
   if let a=item as? AccountItem{
    let live=a.value.devices.contains(where:\.connected)
    switch id{
@@ -174,11 +194,14 @@ final class AccountsPane:NSObject,NSOutlineViewDataSource,NSOutlineViewDelegate 
   }
   guard let d=item as? DeviceItem else{return nil}
   switch id{
-  case "name":return cell(d.value.label)
-  case "when":return cell(relative(d.value.lastSeen),.secondaryLabelColor)
+  case "name":
+   guard let note=d.value.note else{return cell(d.value.label)}
+   let why=note=="pairing" ? t("párovací soubor","pairing file") : t("smazaný účet \(note.dropFirst(8))","removed account \(note.dropFirst(8))")
+   return cell(d.value.label+" · "+why,.secondaryLabelColor)
+  case "when":return cell(d.value.connected ? t("teď","now") : relative(d.value.lastSeen),.secondaryLabelColor)
   case "devices":return cell("")
-  case "live":return cell(d.value.connected ? t("● ano","● yes") : "—",d.value.connected ? .systemGreen : .secondaryLabelColor)
-  default:return buttons([(t("Odhlásit","Sign out"),#selector(signOut(_:)),d.account+"\n"+d.value.tokenHash,true)])
+  case "live":return cell(d.value.connected ? "● "+d.value.addresses.joined(separator:", ") : "—",d.value.connected ? .systemGreen : .secondaryLabelColor)
+  default:return buttons([(t("Odebrat","Remove"),#selector(signOut(_:)),d.account+"\n"+d.value.tokenHash,true)])
   }
  }
 
@@ -225,12 +248,12 @@ final class AccountsPane:NSObject,NSOutlineViewDataSource,NSOutlineViewDelegate 
   guard let parts=sender.identifier?.rawValue.split(separator:"\n",maxSplits:1),parts.count==2 else{return}
   let account=String(parts[0]),hash=String(parts[1])
   let label=items.first{$0.value.username==account}?.value.devices.first{$0.tokenHash==hash}?.label ?? "?"
-  let a=NSAlert();a.messageText=t("Odhlásit zařízení \(label)?","Sign out device \(label)?")
-  a.informativeText=t("Zařízení ztratí přístup a musí se znovu přihlásit heslem účtu \(account). Ostatní zařízení zůstanou přihlášená.","The device loses access and must sign in again with the \(account) password. Other devices stay signed in.")
-  a.addButton(withTitle:t("Odhlásit","Sign out")).hasDestructiveAction=true;a.addButton(withTitle:t("Zrušit","Cancel"))
+  let a=NSAlert();a.messageText=t("Odebrat zařízení \(label)?","Remove device \(label)?")
+  a.informativeText=account.isEmpty ? t("Zařízení ztratí přístup. Znovu se připojí jen přes účet.","The device loses access. It can only reconnect with an account.") : t("Zařízení ztratí přístup a musí se znovu přihlásit heslem účtu \(account). Ostatní zařízení zůstanou přihlášená.","The device loses access and must sign in again with the \(account) password. Other devices stay signed in.")
+  a.addButton(withTitle:t("Odebrat","Remove")).hasDestructiveAction=true;a.addButton(withTitle:t("Zrušit","Cancel"))
   guard let window=root.window else{return}
   a.beginSheetModal(for:window){[weak self] response in guard let self,response == .alertFirstButtonReturn else{return}
-   share.revokeToken(hash){[weak self] ok in guard let self else{return};if ok{status.textColor = .secondaryLabelColor;status.stringValue=t("Zařízení \(label) bylo odhlášeno.","Device \(label) was signed out.")}else{fail(t("Zařízení nelze odhlásit.","The device could not be signed out."))};refresh()}
+   share.revokeToken(hash){[weak self] ok in guard let self else{return};if ok{status.textColor = .secondaryLabelColor;status.stringValue=t("Zařízení \(label) bylo odebráno.","Device \(label) was removed.")}else{fail(t("Zařízení nelze odebrat.","The device could not be removed."))};refresh()}
   }
  }
 }

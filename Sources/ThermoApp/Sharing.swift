@@ -17,19 +17,20 @@ struct ShareConfig:Codable {
  /// Last sign-in or reconnect per token hash (Unix seconds), since 0.8; absent in older files.
  var tokenSeen:[String:Double]?
 }
-/// Every token that can sign in to this Mac, for Settings → Linked devices. `account` is nil for a
-/// token from a pairing file (before accounts, 0.7) or from an account that no longer exists.
-struct LinkedDevice {
- let tokenHash:String,label:String,account:String?,pairingFile:Bool
- let lastSeen:Double?
- let addresses:[String]   // remote addresses of its live connections; empty = not connected now
-}
-/// One account and the devices signed in with it, for the accounts window.
+/// One account and the devices signed in with it, for Settings → Users & devices. Since 0.12.1 one extra
+/// entry with `orphan` set collects tokens that belong to no account: a pairing file (0.7) or an
+/// account that was removed.
 struct AccountOverview {
- struct Device {let tokenHash:String;let label:String;let lastSeen:Double?;let connected:Bool}
+ struct Device {
+  let tokenHash:String;let label:String;let lastSeen:Double?
+  let addresses:[String]   // remote addresses of its live connections; empty = not connected now
+  var note:String?=nil     // why an orphan has no account
+  var connected:Bool{!addresses.isEmpty}
+ }
  let username:String
  let created:Double
  let devices:[Device]
+ var orphan=false
 }
 // This app's semver and build (Info.plist), included in the "ready" reply since 0.7.0.
 enum AppVersion {
@@ -231,28 +232,23 @@ final class ShareHub {
  func accountsOverview(_ done:@escaping ([AccountOverview],Int)->Void){
   queue.async{[self] in
    let file=(try? PrivateFiles.loadAccounts()) ?? AccountFile()
-   let live=Set(sessions.values.filter(\.authenticated).map(\.tokenHash))
-   let list=file.accounts.sorted{$0.username<$1.username}.map{a in
-    AccountOverview(username:a.username,created:a.created,devices:config.clients.compactMap{key,tag->AccountOverview.Device? in
-     guard let t=AccountRules.parseTag(tag),t.username==a.username,t.stamp==a.stamp else{return nil}
-     return AccountOverview.Device(tokenHash:key,label:t.label,lastSeen:seen[key] ?? config.tokenSeen?[key],connected:live.contains(key))
-    }.sorted{$0.label<$1.label})
-   }
-   let connections=sessions.values.filter(\.authenticated).count
-   DispatchQueue.main.async{done(list,connections)}
-  }
- }
- func linkedDevices(_ done:@escaping ([LinkedDevice])->Void){
-  queue.async{[self] in
-   let file=(try? PrivateFiles.loadAccounts()) ?? AccountFile()
    var live:[String:[String]]=[:]
    for s in sessions.values where s.authenticated{live[s.tokenHash,default:[]].append(Self.address(s.connection.endpoint))}
-   let list=config.clients.map{key,tag->LinkedDevice in
-    let t=AccountRules.parseTag(tag)
-    let account=t.flatMap{t in file.accounts.contains{$0.username==t.username && $0.stamp==t.stamp} ? t.username:nil}
-    return LinkedDevice(tokenHash:key,label:t?.label ?? tag,account:account,pairingFile:t==nil,lastSeen:seen[key] ?? config.tokenSeen?[key],addresses:Array(Set(live[key] ?? [])).sorted())
-   }.sorted{($0.account ?? "~",$0.label)<($1.account ?? "~",$1.label)}
-   DispatchQueue.main.async{done(list)}
+   func device(_ key:String,_ label:String,note:String?=nil)->AccountOverview.Device{AccountOverview.Device(tokenHash:key,label:label,lastSeen:seen[key] ?? config.tokenSeen?[key],addresses:Array(Set(live[key] ?? [])).sorted(),note:note)}
+   var claimed=Set<String>()
+   var list=file.accounts.sorted{$0.username<$1.username}.map{a in
+    AccountOverview(username:a.username,created:a.created,devices:config.clients.compactMap{key,tag->AccountOverview.Device? in
+     guard let t=AccountRules.parseTag(tag),t.username==a.username,t.stamp==a.stamp else{return nil}
+     claimed.insert(key);return device(key,t.label)
+    }.sorted{$0.label<$1.label})
+   }
+   let orphans=config.clients.filter{!claimed.contains($0.key)}.map{key,tag->AccountOverview.Device in
+    if let t=AccountRules.parseTag(tag){return device(key,t.label,note:"removed:"+t.username)}
+    return device(key,tag,note:"pairing")
+   }.sorted{$0.label<$1.label}
+   if !orphans.isEmpty{list.append(AccountOverview(username:"",created:0,devices:orphans,orphan:true))}
+   let connections=sessions.values.filter(\.authenticated).count
+   DispatchQueue.main.async{done(list,connections)}
   }
  }
  /// Signs out one device: drops its token and ends its connections. The account and other devices stay.

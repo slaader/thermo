@@ -52,7 +52,7 @@ WidgetKit aktualizuje **snímky**, četnost řídí macOS. Živá aplikace a men
 
 ## Účty pro připojení (build 93)
 
-Ostatní Thermo a Home Hub se k Macu přihlašují **uživatelským jménem a heslem** vytvořeným v Thermo → **Nastavení → Uživatelé** (propojená zařízení a jejich účty v **Nastavení → Propojená zařízení**) (nebo `Thermo --add-account <jméno>`, heslo ze stdin). Heslo se uloží jen jako otisk PBKDF2-SHA256 v `Sharing/accounts.json` (0600). Po přihlášení klient dostane token a ukládá jen ten. Přidat hostitele = adresa + jméno + heslo; při prvním připojení Thermo ukáže otisk certifikátu druhého Macu a heslo odešle až po potvrzení. Chybné heslo prodlužuje čekání 1 s → 5 min. Odebrání účtu nebo změna hesla ukončí jeho připojení do 15 s. CLI: `--list-accounts`, `--remove-account`, `--login-host`, `--login-test`, `--sharing-info` (otisk), `--revoke-legacy-pairings`.
+Ostatní Thermo a Home Hub se k Macu přihlašují **uživatelským jménem a heslem** vytvořeným v Thermo → **Nastavení → Uživatelé a zařízení** (každý účet se rozbalí na svá zařízení, s adresou a tlačítkem Odebrat) (nebo `Thermo --add-account <jméno>`, heslo ze stdin). Heslo se uloží jen jako otisk PBKDF2-SHA256 v `Sharing/accounts.json` (0600). Po přihlášení klient dostane token a ukládá jen ten. Přidat hostitele = adresa + jméno + heslo; při prvním připojení Thermo ukáže otisk certifikátu druhého Macu a heslo odešle až po potvrzení. Chybné heslo prodlužuje čekání 1 s → 5 min. Odebrání účtu nebo změna hesla ukončí jeho připojení do 15 s. CLI: `--list-accounts`, `--remove-account`, `--login-host`, `--login-test`, `--sharing-info` (otisk), `--revoke-legacy-pairings`.
 
 ## Sběrač, síť a soukromí
 
