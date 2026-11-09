@@ -5,6 +5,21 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.12.1] - 2026-11-09 (build 110)
+
+### Fixed
+- Settings could not be resized and the account buttons (Remove) were cut off at the right edge. The
+  window is wider (760 pt) and can be made wider still; tables and right-hand buttons follow.
+
+### Changed
+- Settings has three tabs: **General**, **Hosts** and **Users & devices**. The separate "Linked devices"
+  tab is gone. Its information now sits in the Users tree, where each account already expands into its
+  devices:
+  - **Connected from:** a connected device shows its IP address.
+  - **Without account:** a group for devices that belong to no account (a pairing file, or an account
+    that was removed), each with Remove.
+- Per-device "Sign out" is now called "Remove", the same as everywhere else.
+
 ## [0.12.0] - 2026-11-09 (build 109)
 
 ### Added
