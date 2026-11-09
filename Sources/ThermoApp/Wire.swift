@@ -3,6 +3,7 @@ import Foundation
 enum WireError: Error { case invalid }
 enum Wire {
     static let magic: UInt32 = 0x54484d31
+    static let tableOverflowFlag: UInt16 = 8
     static func frameSize(_ data: Data) throws -> Int? {
         guard data.count >= 48 else { return nil }
         return try data.withUnsafeBytes { bytes in
@@ -26,7 +27,11 @@ enum Wire {
             guard cores>0, cores<=64, tasks<=cores*256, shares<=cores*256,
                   data.count==header+84*tasks+16*shares else { throw WireError.invalid }
             let flags = bytes.loadUnaligned(fromByteOffset:6,as:UInt16.self)
-            guard flags==0 else { throw WireError.invalid }
+            // Bit 8: a core ran more owners in one frame than the source's table holds (256). The source
+            // books the excess as "Unattributed overflow", so every core still sums to exactly 250 ms,
+            // and the bit then stays set for the rest of its session. Such frames are valid; dropped
+            // events (1), discontinuities (2) and ABI errors (4) are not.
+            guard flags & ~Wire.tableOverflowFlag==0 else { throw WireError.invalid }
             let kinds = ["unattributed","application","system","idle","interrupt"]
             var owners: [(Int,UInt64,String,String)] = [];owners.reserveCapacity(tasks)
             for i in 0..<tasks {
@@ -46,6 +51,7 @@ enum Wire {
             guard totals.allSatisfy({ $0==250_000_000 }) else { throw WireError.invalid }
             var frame=TraceFrame(type:"attribution",sequence:u64(16),start_ns:u64(24),end_ns:u64(32),cores:rows.enumerated().map { CoreShares(core_id:$0.offset,shares:$0.element) },dropped_notifications:0,discontinuities:0)
             guard frame.end_ns>frame.start_ns,frame.end_ns-frame.start_ns==250_000_000,frame.end_ns<=UInt64.max-1_000_000_000 else{throw WireError.invalid}
+            if flags & Wire.tableOverflowFlag != 0{frame.tableOverflow=true}
             if version>=2{frame.sourceMetrics=TraceSourceMetrics(publishedNS:u64(48),resolveNS:u64(56),maxResolveNS:u64(64),cacheMisses:u64(72),cacheResets:u64(80),events:u64(88),previousWriteNS:u64(96),cacheUsed:u64(104));if version>=3{frame.sourceMetrics?.processingQOS=u64(112);frame.sourceMetrics?.collectionQOS=u64(120)};if version>=4{guard u64(136)<=1 else{throw WireError.invalid};frame.sourceMetrics?.collectionInterval=u64(128);frame.sourceMetrics?.coprocessorEnabled=u64(136)}}
             return frame
         }

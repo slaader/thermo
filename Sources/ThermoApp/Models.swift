@@ -24,6 +24,8 @@ struct TraceFrame: Decodable {
     let dropped_notifications: UInt64
     let discontinuities: UInt64
     var sourceMetrics:TraceSourceMetrics?=nil
+    /// true = the source's per-core owner table overflowed earlier in its session (see Wire.decode).
+    var tableOverflow:Bool?=nil
 }
 struct ProcessRow { let id: OwnerKey; let pid: Int; let name: String; var cores: Double; var valid = true; var gpuPercent: Double? = nil; var memoryBytes: UInt64? = nil }
 struct BreakdownRow { let id: OwnerKey; let pid: Int; let name: String; let kind: String; var ns: UInt64 }

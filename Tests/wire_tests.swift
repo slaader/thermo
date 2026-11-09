@@ -29,6 +29,13 @@ import Foundation
             var broken = d;broken[offset] = value;rejected(broken)
         }
         for count in 0..<48 { let size = try Wire.frameSize(Data(d.prefix(count)));precondition(size == nil) }
+        // Flag 8 (source owner table overflowed, sticky) keeps the frame valid; any other bit does not.
+        precondition(f.tableOverflow==nil)
+        var full=d;full[6]=8
+        let tolerated=try Wire.decode(full,cores:1)
+        precondition(tolerated.tableOverflow==true && tolerated.cores[0].shares[0].time_ns==200_000_000 && tolerated.cores[0].shares[1].time_ns==50_000_000)
+        for flags:UInt8 in [1,2,4,9,10,12,16] { var broken=d;broken[6]=flags;rejected(broken) }
+        var high=d;high[7]=1;rejected(high)
         var v2=Data(d.prefix(48))+Data(repeating:0,count:64)+Data(d.dropFirst(48))
         func put<T:FixedWidthInteger>(_ value:T,_ at:Int){var n=value.littleEndian;withUnsafeBytes(of:&n){v2.replaceSubrange(at..<(at+$0.count),with:$0)}}
         put(UInt16(2),4);put(UInt32(v2.count),8);put(UInt64(1_250_000_100),48);put(UInt64(32),104)
@@ -70,6 +77,6 @@ import Foundation
         precondition(boundedPercentMean(100.1)==nil && boundedPercentMean(Double.nan)==nil)
         print("PASS: bounded percent roundoff preserves strict wire limits")
         print("PASS: late-frame compaction retains exact sums; restart backoff survives short sessions and resets after 60s")
-        print("PASS: actual binary decoder 80/20, task metadata, truncation, version, flags, counts, indices and exact sums")
+        print("PASS: actual binary decoder 80/20, task metadata, truncation, version, flags (table overflow tolerated), counts, indices and exact sums")
     }
 }

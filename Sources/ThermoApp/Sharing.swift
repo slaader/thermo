@@ -121,6 +121,8 @@ final class ShareHub {
  private var sweep:DispatchSourceTimer?
  /// Precise last-seen times; config.tokenSeen is persisted at most once a minute per token.
  private var seen:[String:Double]=[:]
+ /// Address each token last signed in or reconnected from, since this app started (not persisted).
+ private var tokenAddress:[String:String]=[:]
  fileprivate var lastSnapshot:SharedSnapshot?
  var onSelection:((ShareSelection)->Void)?
  var onDemand:((Bool)->Void)?
@@ -160,7 +162,7 @@ final class ShareHub {
   let p=text.split(separator:".").compactMap{Int($0)}
   return p.count==4 && p.allSatisfy{(0...255).contains($0)} && (p[0]==10 || p[0]==127 || (p[0]==192 && p[1]==168) || (p[0]==172 && (16...31).contains(p[1])) || (p[0]==169 && p[1]==254))
  }
- private static func address(_ endpoint:NWEndpoint)->String{if case let .hostPort(host,_)=endpoint{return String(describing:host)};return "unknown"}
+ fileprivate static func address(_ endpoint:NWEndpoint)->String{if case let .hostPort(host,_)=endpoint{return String(describing:host)};return "unknown"}
  private func accept(_ c:NWConnection){
   let address=Self.address(c.endpoint),now=ContinuousTime.now
   failures=failures.filter{now-$0.value.1<60}
@@ -187,12 +189,17 @@ final class ShareHub {
   guard let record else{throttle.failed("u:"+username,now:now);throttle.failed("a:"+address,now:now);peer.deny();return}
   throttle.succeeded("u:"+username);throttle.succeeded("a:"+address)
   do{
-   // One token per account and consumer label: signing in again replaces the older token.
+   // Signing in again replaces this consumer's older token of the same account and label. Tokens of
+   // that label in use from other addresses stay (AccountRules.replacedTokens): until 0.12.1 two Home
+   // Hubs sharing one label replaced each other's token on every poll.
    let tag=AccountRules.tokenTag(record,label:label),secret=try PrivateFiles.random(32),key=PrivateFiles.hash(secret)
-   let replaced=Set(config.clients.filter{$0.value==tag}.map(\.key))
+   let sameLabel=config.clients.filter{$0.value==tag}.map{AccountRules.TokenUse(hash:$0.key,address:tokenAddress[$0.key],lastSeen:seen[$0.key] ?? config.tokenSeen?[$0.key] ?? 0)}
+   let replaced=AccountRules.replacedTokens(sameLabel,signingInFrom:address)
    var next=config;for k in replaced{next.clients.removeValue(forKey:k)};guard next.clients.count<32 else{throw ThermoCore.WireError.oversized}
-   next.clients[key]=tag;let now=Date().timeIntervalSince1970;seen[key]=now;var times=next.tokenSeen ?? [:];times[key]=now;next.tokenSeen=times
+   next.clients[key]=tag;let now=Date().timeIntervalSince1970;var times=next.tokenSeen ?? [:];times[key]=now;next.tokenSeen=times
    try PrivateFiles.save(next);config=next
+   seen[key]=now;tokenAddress[key]=address
+   seen=seen.filter{config.clients[$0.key] != nil};tokenAddress=tokenAddress.filter{config.clients[$0.key] != nil}
    for other in Array(sessions.values) where other.id != peer.id && replaced.contains(other.tokenHash){other.close()}
    peer.loggedIn(tokenHash:key,token:secret.base64EncodedString(),hostID:config.hostID,name:PrivateFiles.computerName)
    updateSelections()
@@ -212,15 +219,20 @@ final class ShareHub {
  func setAccount(username:String,password:String)throws{try PrivateFiles.setAccount(username:username,password:password);queue.sync{sweepAccounts()}}
  func removeAccount(_ username:String)throws{_ = try PrivateFiles.removeAccount(username);queue.sync{sweepAccounts()}}
  func localPin()throws->String{try queue.sync{if let tls{return tls.pin};let identity=try TLSIdentity();tls=identity;return identity.pin}}
- fileprivate func authenticate(_ token:String)->Bool{
+ fileprivate enum TokenCheck{case accepted,unknown,busy}
+ fileprivate func authenticate(_ token:String,address:String)->TokenCheck{
   sweepAccounts()
-  guard let data=Data(base64Encoded:token),data.count==32,sessions.values.filter(\.authenticated).count<8 else{return false}
-  let h=Array(PrivateFiles.hash(data).utf8)
+  guard let data=Data(base64Encoded:token),data.count==32 else{return .unknown}
+  let hash=PrivateFiles.hash(data),h=Array(hash.utf8)
   // Compare all configured hashes, without early exit on a matching byte/pair.
   var match:UInt8=0
   for candidate in config.clients.keys{let b=Array(candidate.utf8);var diff:UInt8=UInt8(truncatingIfNeeded:b.count ^ h.count);for i in h.indices{diff |= h[i] ^ (i<b.count ? b[i]:0)};match |= diff==0 ? 1:0}
-  if match != 0{touch(PrivateFiles.hash(data))}
-  return match != 0
+  guard match != 0 else{return .unknown}
+  // A valid token over the session limit is not a revoked one: that client retries, it must not be
+  // told "denied" (a Thermo peer then stays signed out until its app restarts).
+  guard sessions.values.filter(\.authenticated).count<8 else{return .busy}
+  touch(hash);tokenAddress[hash]=address
+  return .accepted
  }
  private func touch(_ hash:String){
   let now=Date().timeIntervalSince1970;seen[hash]=now
@@ -313,12 +325,18 @@ private final class ServerPeer {
    loginPending=true;subscription=r;subscription.username=nil;subscription.password=nil;subscription.label=nil
    hub.login(self,username:username,password:password,label:label);return
   }
-  if !authenticated,!loginPending,r.type=="hello",let token=r.token,Data(base64Encoded:token)?.count==32,!hub.authenticate(token){
-   // A revoked token (password changed, account removed) is not an attack on this address: tell the
-   // client to stop instead of letting its reconnects block every consumer from the same address.
-   reply(ServerMessage(type:"denied",nonce:r.nonce));hub.queue.asyncAfter(deadline:.now()+0.3){[weak self] in self?.close()};return
+  if !authenticated{
+   guard !loginPending,r.type=="hello",let token=r.token,let raw=Data(base64Encoded:token),raw.count==32 else{throw ThermoCore.WireError.invalid}
+   switch hub.authenticate(token,address:ShareHub.address(connection.endpoint)){
+   case .accepted:break
+   case .unknown:
+    // A revoked token (password changed, account removed) is not an attack on this address: tell the
+    // client to stop instead of letting its reconnects block every consumer from the same address.
+    reply(ServerMessage(type:"denied",nonce:r.nonce));hub.queue.asyncAfter(deadline:.now()+0.3){[weak self] in self?.close()};return
+   case .busy:close();return
+   }
+   tokenHash=PrivateFiles.hash(raw);authenticated=true;subscription=r;subscription.token=nil;var ready=ServerMessage(type:"ready",serverContinuous:ContinuousTime.now,nonce:r.nonce);ready.appVersion=AppVersion.current.version;ready.appBuild=AppVersion.current.build;reply(ready);hub.updateSelections();return
   }
-  if !authenticated{guard !loginPending,r.type=="hello",let token=r.token,hub.authenticate(token) else{throw ThermoCore.WireError.invalid};tokenHash=PrivateFiles.hash(Data(base64Encoded:token)!);authenticated=true;subscription=r;subscription.token=nil;var ready=ServerMessage(type:"ready",serverContinuous:ContinuousTime.now,nonce:r.nonce);ready.appVersion=AppVersion.current.version;ready.appBuild=AppVersion.current.build;reply(ready);hub.updateSelections();return}
   guard r.token==nil else{throw ThermoCore.WireError.invalid}
   switch r.type{
   case "subscribe":subscription=r;hub.updateSelections()

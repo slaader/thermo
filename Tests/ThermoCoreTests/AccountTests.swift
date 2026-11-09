@@ -40,6 +40,31 @@ final class AccountTests:XCTestCase {
   XCTAssertNotEqual(record(created:1_800_000_001).stamp,r.stamp)
   XCTAssertNil(AccountRules.parseTag("Párování 7. 11. 2026"));XCTAssertNil(AccountRules.parseTag(UUID().uuidString))
  }
+ // Two Home Hubs sharing account + label must not replace each other's token on every sign-in.
+ func testSignInReplacesOnlyTheSameConsumersTokens(){
+  typealias Use=AccountRules.TokenUse
+  let studio="192.168.50.151",server="192.168.50.64"
+  // Same address: the consumer's own older token goes.
+  XCTAssertEqual(AccountRules.replacedTokens([Use(hash:"a",address:studio,lastSeen:10)],signingInFrom:studio),["a"])
+  // Another machine with the same label keeps its token.
+  XCTAssertEqual(AccountRules.replacedTokens([Use(hash:"a",address:server,lastSeen:10)],signingInFrom:studio),[])
+  // Not used since the app started (address unknown): replaced, as before.
+  XCTAssertEqual(AccountRules.replacedTokens([Use(hash:"old",address:nil,lastSeen:5),Use(hash:"b",address:server,lastSeen:9)],signingInFrom:studio),["old"])
+  // Simulated ping-pong: after one sign-in each, neither replaces the other again.
+  var tokens:[Use]=[]
+  for (round,address) in [studio,server,studio,server,studio].enumerated(){
+   let replaced=AccountRules.replacedTokens(tokens,signingInFrom:address)
+   if round>=2{XCTAssertEqual(replaced.count,1,"round \(round) replaces only its own token")}
+   tokens.removeAll{replaced.contains($0.hash)};tokens.append(Use(hash:"t\(round)",address:address,lastSeen:Double(round)))
+   XCTAssertLessThanOrEqual(tokens.count,2)
+  }
+  XCTAssertEqual(Set(tokens.compactMap(\.address)),[studio,server])
+  // At most four tokens per label: the least recently seen of the other addresses go first.
+  let many=(0..<5).map{Use(hash:"h\($0)",address:"10.0.0.\($0)",lastSeen:Double($0))}
+  XCTAssertEqual(AccountRules.replacedTokens(many,signingInFrom:studio),["h0","h1"])
+  XCTAssertEqual(AccountRules.replacedTokens(many,signingInFrom:"10.0.0.4"),["h4","h0"])
+  XCTAssertEqual(AccountRules.replacedTokens(many,signingInFrom:studio,keep:1),["h0","h1","h2","h3","h4"])
+ }
  func testThrottleBacksOffExponentially(){
   var t=LoginThrottle();let key="u:homehub"
   XCTAssertFalse(t.blocked(key,now:0))

@@ -35,6 +35,25 @@ public enum AccountRules {
  public static func validLabel(_ s:String)->Bool{!s.isEmpty && s.utf8.count<=64 && !s.contains(":") && !s.unicodeScalars.contains{CharacterSet.controlCharacters.contains($0)}}
  // Label stored next to a token hash in ShareConfig.clients.
  public static func tokenTag(_ record:AccountRecord,label:String)->String{"acct:"+record.username+":"+record.stamp+":"+label}
+ /// One token of an account + label: where it was last used from (nil = not since this app started)
+ /// and when (Unix seconds, 0 = never recorded).
+ public struct TokenUse:Sendable {
+  public var hash:String,address:String?,lastSeen:Double
+  public init(hash:String,address:String?,lastSeen:Double){self.hash=hash;self.address=address;self.lastSeen=lastSeen}
+ }
+ public static let tokensPerLabel=4
+ /// The tokens of one account + label that a new sign-in from `address` replaces.
+ /// A consumer signing in again replaces its own older tokens: the ones last used from the same
+ /// address, and the ones this app has not seen in use since it started. Tokens of that label in use
+ /// from other addresses stay (the `keep`-1 most recently seen): two machines may share a label, and
+ /// replacing each other's token makes them sign each other out in a loop, at one PBKDF2 derivation
+ /// and one config write per round.
+ public static func replacedTokens(_ sameLabel:[TokenUse],signingInFrom address:String,keep:Int=tokensPerLabel)->Set<String>{
+  var replaced=Set(sameLabel.filter{$0.address==nil || $0.address==address}.map(\.hash))
+  let others=sameLabel.filter{!replaced.contains($0.hash)}.sorted{$0.lastSeen==$1.lastSeen ? $0.hash<$1.hash:$0.lastSeen>$1.lastSeen}
+  for token in others.dropFirst(max(0,keep-1)){replaced.insert(token.hash)}
+  return replaced
+ }
  public static func parseTag(_ tag:String)->(username:String,stamp:String,label:String)?{
   guard tag.hasPrefix("acct:") else{return nil}
   let parts=tag.dropFirst(5).split(separator:":",maxSplits:2,omittingEmptySubsequences:false)

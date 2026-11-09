@@ -5,6 +5,39 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.12.2] - 2026-11-09 (build 111)
+
+### Fixed
+- **The process breakdown no longer stops under heavy load.** When one core ran more than 256
+  different processes within 250 ms (a build, many short-lived processes), the collector marks its
+  owner table as overflowed, and Thermo then rejected every following frame: "Rozpad přerušen:
+  neplatná data", a reconnect, and the same again a little later (23 times in one hour on the studio).
+  Such frames are valid: the collector books the excess as unattributed time and every core still
+  sums to exactly 250 ms. They are now accepted, and the affected cores show a slightly lower
+  "attributed" share for that moment. Dropped events, discontinuities and ABI errors stop the
+  breakdown as before. `Diagnostics/state.json` gains `trace_overflow_frames` and
+  `trace_failure_counts` (how often each reason stopped the breakdown).
+- **Two consumers with the same account and label no longer sign each other out in a loop.** Each
+  sign-in replaced the label's previous token, so two Home Hubs sharing `homehub` / `home-hub` took
+  turns invalidating each other on every poll. Every round cost a 600,000-iteration PBKDF2
+  derivation and a rewrite of `config.json` on each Mac, every few seconds (about 2.6 % of one core in
+  Thermo on the studio). A sign-in now replaces only the same consumer's older token: the one last
+  used from the same address, or one not used since Thermo started. Up to four devices may share an
+  account and label; beyond that the least recently seen goes. Settings → Users & devices lists each.
+- A valid token that arrived while eight consumers were connected was answered with "denied", the
+  reply for a revoked token: another Thermo then stayed signed out until it was restarted, and Home
+  Hub fell back to its password. The connection is now closed without that reply and the client
+  simply retries.
+
+### Changed
+- The `minutes` pull reads a day file from its end and stops at the caller's cursor, instead of
+  decoding the whole day on every poll: about 11 ms → under 1 ms per poll late in the day. A backfill
+  (cursor older than the file) reads forwards as before. Results are identical.
+- The power stream decoder no longer searches its whole buffer again for every chunk `powermetrics`
+  writes (roughly two thirds of that queue's CPU time).
+- `.build-data/` (the data smoke test's build directory) is ignored by git, so running
+  `Tools/test-data-smoke.py` no longer leaves the tree dirty for a publish.
+
 ## [0.12.1] - 2026-11-09 (build 110)
 
 ### Fixed

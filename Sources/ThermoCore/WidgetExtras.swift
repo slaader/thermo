@@ -37,10 +37,23 @@ public struct PowerReading:Sendable {
 }
 public struct PowerStreamDecoder {
  private var buffer=Data()
+ /// Leading bytes of `buffer` already searched for the NUL that ends a plist. One plist arrives in
+ /// many chunks; searching the whole buffer again on every chunk was most of this decoder's CPU time.
+ private var searched=0
  public init(){}
  public mutating func append(_ data:Data)throws->[PowerReading]{
   guard data.count<=65536,buffer.count+data.count<=327680 else{throw WireError.oversized};buffer.append(data);var result:[PowerReading]=[]
-  while let end=buffer.firstIndex(of:0){let packet=Data(buffer[..<end]);buffer.removeSubrange(...end);if packet.contains(where:{![9,10,13,32].contains($0)}){result.append(try PowerReading(plist:packet))}}
+  while true {
+   let from=searched
+   let end=buffer.withUnsafeBytes{raw->Int? in
+    guard raw.count>from,let base=raw.baseAddress,let hit=memchr(base+from,0,raw.count-from) else{return nil}
+    return base.distance(to:UnsafeRawPointer(hit))
+   }
+   guard let end else{searched=buffer.count;break}
+   let start=buffer.startIndex,packet=buffer.subdata(in:start..<(start+end))
+   buffer.removeSubrange(start...(start+end));searched=0
+   if packet.contains(where:{![9,10,13,32].contains($0)}){result.append(try PowerReading(plist:packet))}
+  }
   guard buffer.count<=262144 else{throw WireError.oversized};return result
  }
 }

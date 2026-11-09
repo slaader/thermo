@@ -48,6 +48,44 @@ final class ReadingTests:XCTestCase {
   XCTAssertEqual(row.cpuMax,90);XCTAssertEqual(row.memUsed,6);XCTAssertEqual(row.memUsedMax,8);XCTAssertEqual(row.memTotal,16)
   XCTAssertNoThrow(try row.validate())
  }
+ // The minutes pull reads a day file from its end; results must equal a full forward read.
+ func testMinuteLinesTailReadMatchesForwardRead()throws{
+  func line(_ t:Double)throws->Data{var row=MinuteRow(t:t,seconds:60);row.cpu=12.5;row.disks=[DiskSpace(name:"SSD",mount:"/",fs:"apfs",total:1000,free:400)];return try JSONEncoder().encode(row)}
+  var file=Data()
+  for i in 1...10{file+=try line(Double(i)*60);file.append(10)}
+  file+=Data("{\"t\":660,\"seconds\":999}\n".utf8)      // invalid row (seconds out of range)
+  file+=Data("not json\n\n".utf8)                        // junk and an empty line
+  file+=try line(720);file.append(10)
+  file+=Data("{\"t\":780,\"seco".utf8)                   // torn last line (a write in progress)
+  func forward(_ after:Double?,_ limit:Int,_ start:[MinuteRow]=[])->([Double],Bool){
+   var result=start,more=false
+   for l in file.split(separator:10){
+    guard let row=try? JSONDecoder().decode(MinuteRow.self,from:l),(try? row.validate()) != nil else{continue}
+    if let after,row.t<=after{continue}
+    if result.count==limit{more=true;break}
+    result.append(row)
+   }
+   return (result.map(\.t),more)
+  }
+  let earlier=[MinuteRow(t:1,seconds:60),MinuteRow(t:2,seconds:60)]
+  for after:Double? in [nil,0,59,60,61,300,599,600,660,719,720,721,10_000]{
+   for limit in [1,2,3,5,11,12,720]{
+    for start in [[],earlier] where start.count<=limit{   // rows of an earlier day file already collected
+     var result=start
+     let more=MinuteLines.collect(from:file,after:after,limit:limit,into:&result)
+     let expected=forward(after,limit,start)
+     XCTAssertEqual(result.map(\.t),expected.0,"after \(String(describing:after)) limit \(limit)")
+     XCTAssertEqual(more,expected.1,"more: after \(String(describing:after)) limit \(limit) start \(start.count)")
+    }
+   }
+  }
+  var none:[MinuteRow]=[];XCTAssertFalse(MinuteLines.collect(from:Data(),after:nil,limit:10,into:&none));XCTAssertTrue(none.isEmpty)
+  var rows:[MinuteRow]=[];XCTAssertFalse(MinuteLines.collect(from:file,after:600,limit:720,into:&rows))
+  XCTAssertEqual(rows.map(\.t),[720]);XCTAssertEqual(rows.first?.disks?.first?.free,400)
+  // A slice of a larger buffer (Data with a non-zero start index) reads the same.
+  let padded=Data(repeating:10,count:7)+file,slice=padded[7...]
+  var sliced:[MinuteRow]=[];_ = MinuteLines.collect(from:slice,after:540,limit:720,into:&sliced);XCTAssertEqual(sliced.map(\.t),[600,720])
+ }
  func testDiskGroupingCountsAPFSContainerOnce(){
   let gb:UInt64=1_000_000_000
   let mounts=[

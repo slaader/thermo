@@ -6,3 +6,4 @@
 Reports/raw/
 
 Build/
+.build-data/

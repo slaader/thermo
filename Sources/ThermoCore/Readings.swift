@@ -201,6 +201,57 @@ public struct MinuteRow:Codable,Sendable,Equatable {
   try disks?.forEach{try $0.validate()}
  }
 }
+/// One day file of minute rows: JSON lines, appended in time order.
+public enum MinuteLines {
+ /// Appends the valid rows strictly newer than `after` to `result`, oldest first, until it holds `limit`
+ /// rows. Returns true when at least one more such row was left out. Invalid or torn lines are skipped.
+ /// A file that starts at or before `after` is read from its end, back to the first row that is not
+ /// newer than `after`: a consumer polling with its last cursor costs one or two decoded rows instead
+ /// of the whole day. A file that is newer throughout (backfill) is read forwards and stops at `limit`.
+ public static func collect(from data:Data,after:Double?,limit:Int,into result:inout [MinuteRow])->Bool{
+  let decoder=JSONDecoder()
+  return data.withUnsafeBytes{(raw:UnsafeRawBufferPointer)->Bool in
+   guard let base=raw.baseAddress else{return false}
+   func row(_ start:Int,_ end:Int)->MinuteRow?{
+    guard end>start,let row=try? decoder.decode(MinuteRow.self,from:Data(bytes:base+start,count:end-start)),(try? row.validate()) != nil else{return nil}
+    return row
+   }
+   // Oldest valid row, and where the line after it starts.
+   var next=0,oldest:MinuteRow?
+   while next<raw.count,oldest==nil {
+    var end=next;while end<raw.count && raw[end] != 10{end+=1}
+    oldest=row(next,end);next=end+1
+   }
+   guard let oldest else{return false}
+   if after.map({oldest.t>$0}) ?? true {
+    if result.count>=limit{return true}
+    result.append(oldest)
+    while next<raw.count {
+     var end=next;while end<raw.count && raw[end] != 10{end+=1}
+     let line=row(next,end);next=end+1
+     guard let line else{continue}
+     if let after,line.t<=after{continue}
+     if result.count>=limit{return true}
+     result.append(line)
+    }
+    return false
+   }
+   guard let after else{return false}
+   var newer:[MinuteRow]=[]   // newest first
+   var end=raw.count
+   while end>0 {
+    var start=end;while start>0 && raw[start-1] != 10{start-=1}
+    let line=row(start,end);end=start>0 ? start-1:0
+    guard let line else{continue}
+    if line.t<=after{break}
+    newer.append(line)
+    if result.count>=limit{return true}   // Only "is there one more row": the newest valid row answers that.
+   }
+   for line in newer.reversed(){if result.count>=limit{return true};result.append(line)}
+   return false
+  }
+ }
+}
 public struct MinuteAggregator:Sendable {
  private var minute:Int64?,seconds=0
  private var cpu=Stat(),gpu=Stat(),cpuTemp=Stat(),gpuTemp=Stat(),power=Stat()

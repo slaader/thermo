@@ -111,15 +111,9 @@ final class MinuteStore {
   let files=((try? FileManager.default.contentsOfDirectory(atPath:Self.directory.path)) ?? []).filter{$0.hasPrefix("minutes-") && $0.hasSuffix(".jsonl")}.sorted()
   let firstDay=after.map{"minutes-"+Self.day.string(from:Date(timeIntervalSince1970:$0))+".jsonl"}
   var result:[MinuteRow]=[],more=false
-  let decoder=JSONDecoder()
-  outer: for name in files where firstDay.map({name>=$0}) ?? true{
-   guard let data=try? Data(contentsOf:Self.directory.appendingPathComponent(name)),data.count<=16_000_000 else{continue}
-   for line in data.split(separator:10){
-    guard let row=try? decoder.decode(MinuteRow.self,from:line),(try? row.validate()) != nil else{continue}
-    if let after,row.t<=after{continue}
-    if result.count==limit{more=true;break outer}
-    result.append(row)
-   }
+  for name in files where firstDay.map({name>=$0}) ?? true{
+   guard let data=try? Data(contentsOf:Self.directory.appendingPathComponent(name),options:.mappedIfSafe),data.count<=16_000_000 else{continue}
+   if MinuteLines.collect(from:data,after:after,limit:limit,into:&result){more=true;break}
   }
   completion(result,more)
  }}

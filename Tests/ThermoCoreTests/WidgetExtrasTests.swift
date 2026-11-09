@@ -13,6 +13,21 @@ final class WidgetExtrasTests:XCTestCase {
   for bytes in [try packet(cpu:-1),try packet(cpu:true),try packet(cpu:3_000_000),try packet(combined:20000),try packet(ns:10_000_000_000)]{XCTAssertThrowsError(try PowerReading(plist:bytes))}
   var large=PowerStreamDecoder();for _ in 0..<4{_ = try large.append(Data(repeating:32,count:65536))};XCTAssertThrowsError(try large.append(Data([32])))
  }
+ // powermetrics writes one plist in many chunks; the terminator search resumes where it stopped.
+ func testPowerStreamSplitAtEveryByte()throws{
+  let first=try packet(),second=try packet(cpu:20000,gpu:1000,ane:500,combined:21500)
+  let stream=Data([10])+first+Data([0,10])+second+Data([0])+first.prefix(30)
+  for chunk in [1,7,64,stream.count]{
+   var decoder=PowerStreamDecoder(),totals:[Double]=[]
+   var offset=0
+   while offset<stream.count{let n=min(chunk,stream.count-offset);totals+=try decoder.append(stream.subdata(in:offset..<(offset+n))).map(\.values.total);offset+=n}
+   XCTAssertEqual(totals,[15,21.5],"chunk \(chunk)")
+   // The unfinished third plist is still buffered and completes later.
+   XCTAssertEqual(try decoder.append(Data(first.dropFirst(30))+Data([0])).map(\.values.total),[15])
+   XCTAssertTrue(try decoder.append(Data([10,0,32,0])).isEmpty)
+  }
+  var bad=PowerStreamDecoder();XCTAssertThrowsError(try bad.append(Data("not a plist".utf8)+Data([0])))
+ }
  func testPowerGapsStalenessAndHistory()throws{
   let r=try PowerReading(plist:packet());var a=PowerAccumulator()
   for end in 10...14{a.ingest(r,end:Double(end))}
