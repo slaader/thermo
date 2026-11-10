@@ -1230,6 +1230,12 @@ final class UpdateMonitor {
    }
   }
  }
+ /// Settings → General (since 0.14). `autoUpdate`, off by default: a newer build found by the periodic
+ /// check is installed without asking. `remoteUpdates`, on by default: another of the user's Macs may
+ /// ask this one to run its own update ("Update all Macs").
+ static let autoKey="autoUpdate",remoteKey="remoteUpdates"
+ static var autoInstall:Bool{UserDefaults.standard.bool(forKey:autoKey)}
+ static var remoteAllowed:Bool{UserDefaults.standard.object(forKey:remoteKey) as? Bool ?? true}
  private var timer:Timer?
  private let queue=DispatchQueue(label:"cz.thermo.updates",qos:.utility)
  private var en:Bool{L.language=="en"}
@@ -1237,8 +1243,38 @@ final class UpdateMonitor {
  func start(){
   queue.async{Updater.recoverOnLaunchIfNeeded()}
   guard configured else{return}
-  DispatchQueue.main.asyncAfter(deadline:.now()+120){[weak self] in self?.check(nil)}
-  timer=Timer.scheduledTimer(withTimeInterval:Self.interval,repeats:true){[weak self] _ in self?.check(nil)}
+  DispatchQueue.main.asyncAfter(deadline:.now()+120){[weak self] in self?.periodic()}
+  timer=Timer.scheduledTimer(withTimeInterval:Self.interval,repeats:true){[weak self] _ in self?.periodic()}
+ }
+ /// The scheduled check; with `autoUpdate` on it also installs what it found. A build that failed its
+ /// health check is quarantined by the updater and no longer comes back as available, so this cannot loop.
+ private func periodic(){
+  check{[weak self] r in guard let self,Self.autoInstall,case .success(let c)=r,c.decision == .available else{return};self.installUnattended(c,why:"automatic")}
+ }
+ /// Installs without the confirmation dialog. The main window comes back only if it is open now.
+ func installUnattended(_ c:Updater.Check,why:String){
+  Updater.log(Updater.Settings(args:CLIArgs()),"gui: unattended install of \(c.offered) (\(why))")
+  install(c,reopen:Self.reopenStore.bool(forKey:Self.mainWindowKey))
+ }
+ /// "Update all Macs" on another Mac. Answers what this Mac does, then does it; the request itself
+ /// carries no version, URL or key, so this is the same check and install as a click here.
+ func remoteRequest(_ done:@escaping(UpdateReply)->Void){
+  let v=AppVersion.current
+  func reply(_ state:UpdateReply.State,offered:String?=nil,message:String?=nil){done(UpdateReply(state:state,installedVersion:v.version,installedBuild:v.build,offered:offered,message:message))}
+  guard Self.remoteAllowed else{reply(.disabled);return}
+  guard configured else{reply(.unconfigured);return}
+  guard !busy else{reply(.busy);return}
+  check{[weak self] r in
+   switch r{
+   case .failure(let e):reply(.failed,message:Self.reason(e))
+   case .success(let c):
+    switch c.decision{
+    case .available:reply(.started,offered:c.offered);self?.installUnattended(c,why:"asked by another Mac")
+    case .upToDate:reply(.upToDate)
+    default:reply(.refused,message:Updater.explain(c))
+    }
+   }
+  }
  }
  private func set(_ s:UpdateUIState){state=s;Updater.log(Updater.Settings(args:CLIArgs()),"gui: update control \(s)");onChange?()}
  static func reason(_ e:Error)->String{
@@ -1292,7 +1328,7 @@ final class UpdateMonitor {
     case .available:
      // Ask first; with no confirm handler (tests, headless) nothing is installed from a click.
      guard let confirm=self.confirm else{self.onMessage?(self.tooltip);return}
-     confirm(c){[weak self] yes in if yes{self?.install(c)}}
+     confirm(c){[weak self] yes in if yes{self?.install(c,reopen:true)}}
     case .upToDate:self.onMessage?((self.en ? "Thermo is up to date":"Thermo je aktuální")+" — \(c.installed.version) (build \(c.installed.build))")
     // Quarantined builds, stale feeds etc. are refused for a reason; never present them as "up to date".
     default:self.onMessage?(Updater.explain(c))
@@ -1302,7 +1338,7 @@ final class UpdateMonitor {
  }
  /// Starts the update coordinator right away. On success the coordinator restarts this
  /// LaunchAgent (ending this process); anything else is shown in the icon and a brief message.
- private func install(_ c:Updater.Check){
+ private func install(_ c:Updater.Check,reopen:Bool){
   set(.updating(c.offered))
   queue.async{[weak self] in
    let s=Updater.Settings(args:CLIArgs())
@@ -1310,7 +1346,7 @@ final class UpdateMonitor {
    do{
     try Updater.probeLock(s)
     var o=Updater.RunOptions();o.mode="install";o.expectBuild=c.manifest.build
-    Self.markReopen(run:o.runID,build:c.manifest.build)
+    if reopen{Self.markReopen(run:o.runID,build:c.manifest.build)}
     try Updater.launchDetached(s,o)
     let r=Updater.waitForRun(s,o.runID,deadline:1800)
     let result=r?["result"] as? String ?? "timeout"
@@ -1318,7 +1354,7 @@ final class UpdateMonitor {
    }catch{failure=Self.reason(error)}
    DispatchQueue.main.async{guard let self else{return}
     self.available=nil
-    if let failure{Self.clearReopen();self.set(.error(failure));self.onMessage?((self.en ? "Update not installed: ":"Aktualizace nebyla nainstalována: ")+failure)}
+    if let failure{if reopen{Self.clearReopen()};self.set(.error(failure));self.onMessage?((self.en ? "Update not installed: ":"Aktualizace nebyla nainstalována: ")+failure)}
     else{self.set(.idle)}
    }
   }

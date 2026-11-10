@@ -125,6 +125,9 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var remoteSnapshots:[String:Snapshot]=[:]
  var remoteStates:[String:String]=[:]
  var remoteAt:[String:Double]=[:]
+ /// Thermo version and build each paired Mac reported when it connected.
+ var remoteVersions:[String:(version:String?,build:Int?)]=[:]
+ var updatingAll=false
  var localLatest=Snapshot()
  var selectedHost=""
  var hostPicker:NSPopUpButton?
@@ -173,7 +176,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   sampleHz=SampleRate.valid(defaults.object(forKey:"sampleHz") as? Int ?? SampleRate.defaultHz)
   measurementActivity=ProcessInfo.processInfo.beginActivity(options:[.userInitiatedAllowingIdleSystemSleep],reason:"Thermo měří využití CPU a teploty (1–4× za sekundu)")
   selectedHost=config.hostID
-  share=ShareHub(config:config);share.onDemand={ [weak self] in self?.telemetry.setShareDemand($0) };share.onSelection={ [weak self] in self?.telemetry.setShareSelections($0) };share.history={ [weak self] core,done in self?.telemetry.coreHistory(core,completion:done) };share.samples={ [weak self] after,limit,done in self?.telemetry.readings(after:after,limit:limit,completion:done) };share.minutes={ [weak self] after,limit,done in self?.telemetry.minuteRows(after:after,limit:limit,completion:done) };share.disks={ [weak self] done in self?.telemetry.disks(completion:done) };share.onStatus={ [weak self] in self?.shareStatus=$0;self?.sharingStatusItem?.title=$0 };share.start()
+  share=ShareHub(config:config);share.onDemand={ [weak self] in self?.telemetry.setShareDemand($0) };share.onSelection={ [weak self] in self?.telemetry.setShareSelections($0) };share.history={ [weak self] core,done in self?.telemetry.coreHistory(core,completion:done) };share.samples={ [weak self] after,limit,done in self?.telemetry.readings(after:after,limit:limit,completion:done) };share.minutes={ [weak self] after,limit,done in self?.telemetry.minuteRows(after:after,limit:limit,completion:done) };share.disks={ [weak self] done in self?.telemetry.disks(completion:done) };share.update={ [weak self] done in DispatchQueue.main.async{guard let self else{return};self.updates.remoteRequest(done)} };share.onStatus={ [weak self] in self?.shareStatus=$0;self?.sharingStatusItem?.title=$0 };share.start()
   telemetry.setSharing(true)
   _ = widgetCache
   telemetry.onShared={ [weak self] value in self?.share.publish(value) }
@@ -310,6 +313,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   appMenu.addItem(withTitle:L.text("Obnovit pozice oken"),action:#selector(resetPositions),keyEquivalent:"").target=self
   appMenu.addItem(withTitle:L.language=="en" ? "Settings…":"Nastavení…",action:#selector(openSettings),keyEquivalent:",").target=self
   let update=appMenu.addItem(withTitle:updates.menuTitle,action:#selector(runUpdate),keyEquivalent:"");update.target=self;updateItem=update
+  appMenu.addItem(withTitle:L.language=="en" ? "Update All Macs…":"Aktualizovat všechny Macy…",action:#selector(updateAllMacs),keyEquivalent:"").target=self
   appMenu.addItem(.separator());appMenu.addItem(withTitle:L.text("Ukončit Thermo"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
   appItem.submenu=appMenu;root.addItem(appItem)
   let windows=NSMenuItem(),menu=NSMenu(title:L.text("Okno"));menu.addItem(withTitle:L.text("Zavřít"),action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w");windows.submenu=menu;root.addItem(windows);NSApp.mainMenu=root

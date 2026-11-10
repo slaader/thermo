@@ -117,6 +117,27 @@ enum ThermoCLI {
    if args.contains("--revoke-legacy-pairings"){var c=PrivateFiles.load();let before=c.clients.count;c.clients=c.clients.filter{AccountRules.parseTag($0.value) != nil};try PrivateFiles.save(c);print("Removed \(before-c.clients.count) legacy pairing token(s)");return true}
    if args.contains("--enable-sharing"){var c=PrivateFiles.load();c.enabled=true;try PrivateFiles.save(c);return true}
    if args.contains("--sharing-info"){let c=PrivateFiles.load();let info:[String:Any]=["host_id":c.hostID,"enabled":c.enabled,"authorized_clients":c.clients.count,"fingerprint":(try? TLSIdentity())?.pin ?? "","accounts":(try? PrivateFiles.loadAccounts())?.accounts.map(\.username).sorted() ?? [],"peers":c.peers.map{["host_id":$0.hostID,"name":$0.name,"hostname":$0.hostname]}];print(String(data:try JSONSerialization.data(withJSONObject:info,options:[.sortedKeys]),encoding:.utf8)!);return true}
+   // Test hook (since 0.14): send the "update" request to one saved host and print what it answered.
+   // This really starts that Mac's update when it has a newer build to install. A host known to be
+   // older than 0.14 is not asked unless --force (an old Thermo drops the connection on the request).
+   if let id=value("--ask-update"){
+    let c=PrivateFiles.load();guard let invite=c.peers.first(where:{$0.hostID==id}) else{throw ThermoCore.WireError.invalid}
+    let peer=RemotePeer(invite),force=args.contains("--force");var asked=false
+    func finish(_ object:[String:Any],_ code:Int32)->Never{print(String(data:(try? JSONSerialization.data(withJSONObject:object,options:[.sortedKeys])) ?? Data(),encoding:.utf8) ?? "{}");exit(code)}
+    peer.onVersion={version,build in
+     guard !asked else{return};asked=true
+     let supported=RemoteUpdate.supported(build:build),host:[String:Any]=["host_version":version ?? NSNull(),"host_build":build ?? NSNull()]
+     guard supported != false || force else{finish(host.merging(["asked":false,"summary":RemoteUpdate.summary(reply:nil,supported:supported,english:true)]){a,_ in a},0)}
+     var r=Subscription();r.type="update";r.cadenceMS=0
+     peer.request(r,timeout:45){m in
+      let u=m?.update
+      finish(host.merging(["asked":true,"answered":u != nil,"state":u?.state ?? NSNull(),"offered":u?.offered ?? NSNull(),"message":u?.message ?? NSNull(),"installed_build":u?.installedBuild ?? NSNull(),"summary":RemoteUpdate.summary(reply:u,supported:force ? nil:supported,english:true)]){a,_ in a},u==nil ? 1:0)
+     }
+    }
+    peer.start();peer.subscribe(selection:nil,active:false,core:nil)
+    DispatchQueue.main.asyncAfter(deadline:.now()+20){if !asked{finish(["asked":false,"summary":"host not reachable"],1)}}
+    dispatchMain()
+   }
    if let id=value("--network-test"){
     let c=PrivateFiles.load();guard var invite=c.peers.first(where:{$0.hostID==id}) else{throw ThermoCore.WireError.invalid}
     if args.contains("--bad-token"){invite.token=try PrivateFiles.random(32).base64EncodedString()}

@@ -5,6 +5,28 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.14.0] - 2026-11-10 (build 113)
+
+### Added
+- **Update All Macs.** A new command in the app menu and in Settings → Hosts asks every paired Mac
+  to run its own update, shows what each one answered (updating to which version, up to date, not
+  reachable, …) and then updates this Mac last. Each Mac checks its own feed and installs only
+  releases signed with a key it trusts, exactly as a click on its own update control would; the
+  request carries no version, address or key. Settings → General → "Let my other Macs start an update
+  here" (on by default) turns answering off on a Mac.
+  A Thermo older than 0.14 does not know the request, so this release still has to be installed on
+  each Mac once the old way (`thermo update` or the update control). Such a Mac is listed as
+  "update it once on that Mac" and is not asked.
+- **Automatic install, opt-in.** Settings → General → "Install new versions automatically" (off by
+  default): the scheduled check (2 minutes after launch, then every 4 hours) installs a newer version
+  without asking. A check you start yourself still asks.
+- Settings → Hosts shows the Thermo version and build of each paired Mac.
+- `Thermo --ask-update <hostID>`: test hook that sends the request to one host and prints its reply.
+
+### Changed
+- An install started without a click (automatic, or asked by another Mac) reopens the main window
+  after the restart only if it was open.
+
 ## [0.13.0] - 2026-11-10 (build 112)
 
 ### Changed

@@ -47,7 +47,7 @@ enum PrivateFiles {
    guard UUID(uuidString:c.hostID) != nil,c.clients.count<=32,(c.tokenSeen?.count ?? 0)<=64,(c.tokenSeen?.values.allSatisfy{$0.isFinite && $0>=0} ?? true),c.peers.count<=15,Set(c.peers.map(\.hostID)).count==c.peers.count,c.clients.allSatisfy({$0.key.count==64 && $0.key.allSatisfy{"abcdef0123456789".contains($0)} && $0.value.utf8.count<=256}) else{throw ThermoCore.WireError.invalid}
    for p in c.peers{try p.validate();guard p.hostID != c.hostID else{throw ThermoCore.WireError.invalid}}
    return c
-  }catch{fputs("Thermo: konfigurace není platná; původní soubor zůstává zachován.\n",stderr);let cli=["--network-test","--export-invite","--import-invite","--enable-sharing","--sharing-info","--login-host","--login-test","--revoke-legacy-pairings"].contains{CommandLine.arguments.contains($0)} || ThermoCLI.active;if !cli{let alert=NSAlert();alert.messageText="Konfiguraci Thermo nelze načíst";alert.informativeText="Původní konfigurace zůstává zachována. Zkontrolujte soubor Library/Application Support/Thermo/Sharing/config.json.";alert.runModal()};exit(2)}
+  }catch{fputs("Thermo: konfigurace není platná; původní soubor zůstává zachován.\n",stderr);let cli=["--network-test","--export-invite","--import-invite","--enable-sharing","--sharing-info","--login-host","--login-test","--revoke-legacy-pairings","--ask-update"].contains{CommandLine.arguments.contains($0)} || ThermoCLI.active;if !cli{let alert=NSAlert();alert.messageText="Konfiguraci Thermo nelze načíst";alert.informativeText="Původní konfigurace zůstává zachována. Zkontrolujte soubor Library/Application Support/Thermo/Sharing/config.json.";alert.runModal()};exit(2)}
  }
  static var computerName:String{(SCDynamicStoreCopyComputerName(nil,nil) as String?) ?? "Mac"}
  static var localHostname:String{((SCDynamicStoreCopyLocalHostName(nil) as String?) ?? "localhost")+".local"}
@@ -130,6 +130,9 @@ final class ShareHub {
  var samples:((ReadingCursor?,Int,@escaping(SamplesReply)->Void)->Void)?
  var minutes:((Double?,Int,@escaping(MinutesReply)->Void)->Void)?
  var disks:((@escaping(DisksReply)->Void)->Void)?
+ /// "update" from an authorised Mac: run this Mac's own update (called on `queue`).
+ var update:((@escaping(UpdateReply)->Void)->Void)?
+ fileprivate var updateThrottle=RemoteUpdate.Throttle()
  var onStatus:((String)->Void)?
  init(config:ShareConfig){self.config=config}
   func start(){queue.async{[self] in
@@ -353,6 +356,12 @@ private final class ServerPeer {
    case "minutes":guard let read=hub.minutes else{throw ThermoCore.WireError.invalid};read(r.afterMinute,min(r.max ?? 720,720)){send(ServerMessage(type:"minutes",nonce:nonce,minutes:$0))}
    default:guard let read=hub.disks else{throw ThermoCore.WireError.invalid};read{send(ServerMessage(type:"disks",nonce:nonce,disks:$0))}
    }
+  case "update":
+   // Another of the user's Macs asks this one to update itself ("Update all Macs", since 0.14). The
+   // request names nothing: UpdateMonitor checks this Mac's own feed with its own keys and rules.
+   let nonce=r.nonce
+   guard let run=hub.update,hub.updateThrottle.allow(now:ContinuousTime.now) else{var m=ServerMessage(type:"update",nonce:nonce);m.update=UpdateReply(state:.busy,installedVersion:AppVersion.current.version,installedBuild:AppVersion.current.build);reply(m);return}
+   run{[weak self] result in guard let self else{return};hub.queue.async{[weak self] in var m=ServerMessage(type:"update",nonce:nonce);m.update=result;self?.reply(m)}}
   case "revoke":hub.revokeOwn(self)
   case "bye":close()
   default:throw ThermoCore.WireError.invalid
@@ -369,6 +378,8 @@ private final class ServerPeer {
 final class RemotePeer {
  let invite:PeerInvite,queue:DispatchQueue
  var onSnapshot:((SharedSnapshot,Double)->Void)?,onHistory:((CoreHistory)->Void)?,onState:((String)->Void)?
+ /// App version and build the host reported when the connection became ready (called on main).
+ var onVersion:((String?,Int?)->Void)?
  private var revokeCompletion:((Bool)->Void)?
  private var pendingRequests:[String:(ServerMessage?)->Void]=[:]
  private let deliveryLock=NSLock()
@@ -383,7 +394,7 @@ final class RemotePeer {
  func start(){queue.async{[self] in stopped=false;connect();let t=DispatchSource.makeTimerSource(queue:queue);t.schedule(deadline:.now()+1,repeating:1);t.setEventHandler{[weak self] in self?.tick()};timer=t;t.resume()}}
  func stop(){queue.async{[self] in failRequests();stopped=true;timer?.cancel();timer=nil;generation+=1;connection?.cancel();connection=nil}}
  func revoke(completion:@escaping(Bool)->Void){queue.async{[self] in guard ready else{DispatchQueue.main.async{completion(false)};return};revokeCompletion=completion;var r=Subscription();r.type="revoke";send(r);queue.asyncAfter(deadline:.now()+3){[weak self] in guard let self,let callback=revokeCompletion else{return};revokeCompletion=nil;DispatchQueue.main.async{callback(false)}}}}
- // One request ("samples", "minutes", "disks"); done(nil) on timeout or disconnect. Called back on main.
+ // One request ("samples", "minutes", "disks", "update"); done(nil) on timeout or disconnect. Called back on main.
  func request(_ request:Subscription,timeout:Double=10,_ done:@escaping(ServerMessage?)->Void){queue.async{[self] in
   guard ready else{DispatchQueue.main.async{done(nil)};return}
   var r=request;let nonce=UUID().uuidString;r.nonce=nonce;pendingRequests[nonce]=done;send(r)
@@ -424,15 +435,16 @@ final class RemotePeer {
   do{if let data{for packet in try codec.append(data,maxLength:FrameCodec.maxFrame){let m=try JSONDecoder().decode(ServerMessage.self,from:packet);guard m.major==1 else{throw ThermoCore.WireError.version}
    switch m.type{
    case "ready","pong":guard let sent=pingSent,m.nonce==sent.0,let remote=m.serverContinuous,remote.isFinite,remote>=0 else{throw ThermoCore.WireError.invalid};let now=ContinuousTime.now,rtt=now-sent.1;if rtt<=bestRTT*1.5 || now-lastClockUpdate>=600{clock=ClockReference(sent:sent.1,received:now,remote:remote);bestRTT=now-lastClockUpdate>=600 ? rtt:min(bestRTT,rtt);lastClockUpdate=now};pingSent=nil;ready=true;retry=1;lastPing=now;status(cadence==250 ? "Živě · průměr 5 s":"Snímek pro widget · průměr 5 s")
+    if m.type=="ready"{let version=m.appVersion,build=m.appBuild;DispatchQueue.main.async{[weak self] in self?.onVersion?(version,build)}}
    case "snapshot":guard ready,let s=m.snapshot,let clock else{throw ThermoCore.WireError.invalid};try s.validate(expectedHost:invite.hostID);try guardSequence.accept(session:s.session,sequence:s.sequence);latest=s;lastArrival=ContinuousTime.now;deliver(s,clock:clock)
    case "denied":
     // Token no longer accepted (password changed or account removed on that Mac). Do not retry.
     stopped=true;ready=false;timer?.cancel();timer=nil;failRequests();connection?.cancel()
     status(L.language=="en" ? "Signed out · add this host again with the current password":"Odhlášeno · přidej hostitele znovu s aktuálním heslem");return
    case "revoked","revoke-failed":let callback=revokeCompletion;revokeCompletion=nil;let success=m.type=="revoked";if success{stopped=true;ready=false;timer?.cancel();timer=nil;connection?.cancel()};DispatchQueue.main.async{callback?(success)}
-   case "samples","minutes","disks","busy":
+   case "samples","minutes","disks","busy","update":
     guard let nonce=m.nonce,let callback=pendingRequests.removeValue(forKey:nonce) else{continue}
-    try m.samples?.validate();try m.minutes?.validate();try m.disks?.validate();DispatchQueue.main.async{callback(m)}
+    try m.samples?.validate();try m.minutes?.validate();try m.disks?.validate();try m.update?.validate();DispatchQueue.main.async{callback(m)}
    case "history":guard let h=m.history else{throw ThermoCore.WireError.invalid};guard let latest else{continue};try h.validate(coreCount:latest.host.cores);DispatchQueue.main.async{[weak self] in self?.onHistory?(h)}
    default:throw ThermoCore.WireError.invalid
    }

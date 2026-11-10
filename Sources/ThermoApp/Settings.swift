@@ -36,6 +36,7 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
  let rate=NSSegmentedControl(labels:SampleRate.allowed.map{"\($0) Hz"},trackingMode:.selectOne,target:nil,action:nil)
  private let language=NSPopUpButton()
  private let traceAlways=NSButton(checkboxWithTitle:"",target:nil,action:nil)
+ private let autoUpdate=NSButton(checkboxWithTitle:"",target:nil,action:nil),remoteUpdates=NSButton(checkboxWithTitle:"",target:nil,action:nil)
  // Hosts
  private let hosts=FlippedPane(),hostTable=NSTableView(),hostEmpty=NSTextField(wrappingLabelWithString:"")
  // Users
@@ -84,7 +85,7 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
  }
  func refresh(){
   switch tab{
-  case .general:rate.selectedSegment=SampleRate.allowed.firstIndex(of:app.sampleHz) ?? 0;language.selectItem(at:L.language=="en" ? 1:0);traceAlways.state=app.traceAlways ? .on:.off
+  case .general:rate.selectedSegment=SampleRate.allowed.firstIndex(of:app.sampleHz) ?? 0;language.selectItem(at:L.language=="en" ? 1:0);traceAlways.state=app.traceAlways ? .on:.off;autoUpdate.state=UpdateMonitor.autoInstall ? .on:.off;remoteUpdates.state=UpdateMonitor.remoteAllowed ? .on:.off
   case .hosts:hostTable.reloadData();hostEmpty.isHidden = !app.config.peers.isEmpty
   case .users:break
   }
@@ -99,7 +100,7 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
   _=text(note,NSRect(x:24,y:46,width:width-48,height:32),view,size:12,color:.secondaryLabelColor)
  }
  private func buildGeneral(){
-  general.frame=NSRect(x:0,y:0,width:width,height:366)
+  general.frame=NSRect(x:0,y:0,width:width,height:522)
   _=text(t("Měření tohoto Macu","Sampling on this Mac"),NSRect(x:24,y:22,width:width-48,height:18),general,size:13,weight:.semibold)
   rate.target=app;rate.action=#selector(AppDelegate.changeRate(_:));rate.frame=NSRect(x:24,y:46,width:180,height:28);general.addSubview(rate)
   _=text(t("Jak často tento Mac měří CPU, GPU, teploty a paměť. Nižší = Thermo bere méně CPU. Rozpad procesů má vždy 4 Hz. Ostatní Macy mají vlastní nastavení; měření vybraného hostitele je vidět v řádku pod horní lištou.","How often this Mac measures CPU, GPU, temperatures and memory. Lower = less CPU for Thermo. The process breakdown always runs at 4 Hz. Other Macs have their own setting; the selected host's rate is shown in the line under the top bar."),NSRect(x:24,y:80,width:width-48,height:48),general,size:11,color:.secondaryLabelColor)
@@ -109,6 +110,11 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
   _=text(t("Rozpad po jádrech","Per-core breakdown"),NSRect(x:24,y:240,width:width-48,height:18),general,size:13,weight:.semibold)
   traceAlways.title=t("Měřit rozpad pořád, i když se nikdo nedívá","Keep measuring the breakdown when nobody is watching");traceAlways.target=app;traceAlways.action=#selector(AppDelegate.changeTraceAlways(_:));traceAlways.frame=NSRect(x:22,y:264,width:width-44,height:22);general.addSubview(traceAlways)
   _=text(t("Vypnuto: rozpad (která aplikace běží na kterém jádru) se měří jen při otevřeném okně Thermo, tady nebo na jiném Macu. Šetří 10–25 % jednoho jádra; historie jader pak nemá rozpad za dobu, kdy bylo okno zavřené. Widget Procesy za 30 s mezitím ukazuje jen tvoje procesy, bez systémových.","Off: the breakdown (which app runs on which core) is measured only while a Thermo window is open, here or on another Mac. That saves 10–25% of one core; the per-core history then has no breakdown for the time the window was closed. Meanwhile the Top processes widget lists only your own processes, not system ones."),NSRect(x:24,y:290,width:width-48,height:62),general,size:11,color:.secondaryLabelColor)
+  _=text(t("Aktualizace","Updates"),NSRect(x:24,y:366,width:width-48,height:18),general,size:13,weight:.semibold)
+  autoUpdate.title=t("Instalovat nové verze automaticky","Install new versions automatically");autoUpdate.target=app;autoUpdate.action=#selector(AppDelegate.changeAutoUpdate(_:));autoUpdate.frame=NSRect(x:22,y:390,width:width-44,height:22);general.addSubview(autoUpdate)
+  _=text(t("Thermo kontroluje novou verzi 2 minuty po spuštění a pak každé 4 hodiny. Zapnuto: novou verzi nainstaluje bez dotazu a na chvíli se restartuje.","Thermo checks for a new version 2 minutes after it starts and then every 4 hours. On: it installs a new version without asking and restarts for a moment."),NSRect(x:24,y:414,width:width-48,height:32),general,size:11,color:.secondaryLabelColor)
+  remoteUpdates.title=t("Moje ostatní Macy tu smí spustit aktualizaci","Let my other Macs start an update here");remoteUpdates.target=app;remoteUpdates.action=#selector(AppDelegate.changeRemoteUpdates(_:));remoteUpdates.frame=NSRect(x:22,y:452,width:width-44,height:22);general.addSubview(remoteUpdates)
+  _=text(t("Pro příkaz Aktualizovat všechny Macy na jiném Macu. Tento Mac i tak instaluje jen podepsané verze ze svého zdroje aktualizací.","For Update All Macs on another Mac. This Mac still installs only signed versions from its own update feed."),NSRect(x:24,y:476,width:width-48,height:32),general,size:11,color:.secondaryLabelColor)
  }
  private func table(_ table:NSTableView,_ columns:[(String,String,CGFloat)],in view:NSView,y:CGFloat,height:CGFloat){
   for (id,title,w) in columns{let c=NSTableColumn(identifier:NSUserInterfaceItemIdentifier(id));c.title=title;c.width=w;c.minWidth=40;table.addTableColumn(c)}
@@ -119,7 +125,8 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
   hosts.frame=NSRect(x:0,y:0,width:width,height:380)
   heading(t("Macy, které tento Mac sleduje","Macs this Mac watches"),t("Přidaný hostitel se objeví ve výběru vlevo nahoře v hlavním okně. Odebráním se u něj, je-li dostupný, odvolá i přístup tohoto Macu.","An added host appears in the picker at the top left of the main window. Removing it also revokes this Mac's access there, if it is reachable."),hosts)
   let add=NSButton(title:t("＋ Přidat hostitele…","＋ Add host…"),target:app,action:#selector(AppDelegate.addHost));add.bezelStyle = .rounded;add.frame=NSRect(x:width-24-170,y:84,width:170,height:28);Glass.style(add);hosts.addSubview(add)
-  table(hostTable,[("name",t("Hostitel","Host"),170),("address",t("Adresa","Address"),210),("state",t("Stav","Status"),180),("actions","",110)],in:hosts,y:120,height:236)
+  let all=NSButton(title:t("Aktualizovat všechny Macy…","Update All Macs…"),target:app,action:#selector(AppDelegate.updateAllMacs));all.bezelStyle = .rounded;all.frame=NSRect(x:24,y:84,width:210,height:28);Glass.style(all);hosts.addSubview(all)
+  table(hostTable,[("name",t("Hostitel","Host"),120),("address",t("Adresa","Address"),195),("version","Thermo",95),("state",t("Stav","Status"),190),("actions","",110)],in:hosts,y:120,height:236)
   hostEmpty.stringValue=t("Zatím žádný hostitel. Přidej jiný Mac s Thermo tlačítkem Přidat hostitele.","No hosts yet. Add another Mac running Thermo with Add host.")
   hostEmpty.frame=NSRect(x:40,y:210,width:width-80,height:40);hostEmpty.alignment = .center;hostEmpty.textColor = .secondaryLabelColor;hostEmpty.font = .systemFont(ofSize:12);hosts.addSubview(hostEmpty)
  }
@@ -143,6 +150,7 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
    switch id{
    case "name":return cell(peer.name,bold:true)
    case "address":return cell(peer.port==49286 ? peer.hostname:"\(peer.hostname):\(peer.port)",.secondaryLabelColor)
+   case "version":let v=app.remoteVersions[peer.hostID];return cell(v?.version.map{$0+(v?.build.map{" (\($0))"} ?? "")} ?? "—",.secondaryLabelColor)
    case "state":
     let live=app.remoteAt[peer.hostID].map{ContinuousTime.now-$0<5} ?? false
     return live ? cell(t("● připojeno","● connected"),.systemGreen) : cell(L.text(app.remoteStates[peer.hostID] ?? "Připojování…"),.secondaryLabelColor)

@@ -16,6 +16,7 @@ identity can authenticate an update. Trust comes from an **Ed25519 release key**
 | **Same-user attacker** (malware running as the logged-in user) | everything the user can do: change `/Applications/Thermo.app` (admin users can write there), the LaunchAgent, `defaults` (feed URL), the update state under `~/Library/Caches`, and run `thermo update`. User-level integrity of Thermo cannot be defended against this attacker, and the updater does not try. | get **root** through the update path. Root only ever runs the root-owned `thermo-update-root`, which accepts nothing but a helper pair from a manifest it verifies itself with **root-owned** keys (build ≥ the highest it installed), or a pair from its **root-owned** store of verified pairs (at most the active one and the three newest). No script or binary from the downloaded bundle, the backup copy or any other user-writable path is executed as root, including in the printed manual command. Even if that attacker may run `sudo -n thermo-update-root`, the worst outcomes are reinstalling a validly signed helper pair or switching back to one of those kept verified pairs (all of them were signed or ran verified), and breaking the collector (denial of service). |
 | Holder of the release private key | sign a release; installed Macs install it, **including its root helpers** (root on every Mac at its next update) | — hence the key lives in the Keychain, with an encrypted offline backup and a rotation procedure ([Signing key](#signing-key)) |
 | Root / the build Mac | anything | out of scope |
+| **A paired Mac or account consumer** (holds a token for this Mac's share server; since 0.14) | ask this Mac to run its own update now (`update` request), at most once per 20 s; learn its installed version and what it answered | choose the version, the feed URL or the keys (the request carries only a nonce); install anything the Mac would not install from a click; downgrade it; get past `remoteUpdates` = off |
 
 Notes:
 
@@ -479,6 +480,40 @@ checks the feed right away:
 Errors (check failed, update not installed) set the error state and show the same kind of brief
 message. Every state change is logged to `~/Library/Logs/Thermo/update.log` as
 `gui: update control <state>`.
+
+### Unattended installs (since 0.14)
+
+Two ways start the same install without the confirmation dialog (`UpdateMonitor.installUnattended`,
+logged as `gui: unattended install of <version> (<why>)`). Both use this Mac's own feed, keys,
+downgrade and quarantine rules; a build that failed its health check is quarantined and is not offered
+again, so neither can loop. The main window is reopened after the restart only if it was open.
+
+- **Automatic install**: Settings → General → "Install new versions automatically" (`autoUpdate`,
+  off by default). The scheduled check (2 minutes after launch, then every 4 hours) installs what it
+  finds. A check started by a click still asks.
+- **Update All Macs** (app menu, Settings → Hosts). The Mac where it is chosen sends the request
+  `update` to every paired Mac over the existing share connection, shows one line per Mac with what
+  it answered, and then updates itself last, because its own restart would end the round. The asked
+  Mac answers with `UpdateReply.state`:
+
+  | state | meaning |
+  | --- | --- |
+  | `started` | a newer build is offered and the install has started (`offered` names it) |
+  | `upToDate` | nothing newer |
+  | `busy` | a check or install is running, or another request came less than 20 s ago |
+  | `refused` | the feed offers something this Mac will not install (`message`: quarantined, stale feed, …) |
+  | `disabled` | "Let my other Macs start an update here" is off (`remoteUpdates`, on by default) |
+  | `unconfigured` | no feed or no trusted key |
+  | `failed` | the check failed (`message`) |
+
+  Every reply also carries `installedVersion` and `installedBuild`. The request is answered for any
+  authenticated session (a paired Mac or an account consumer such as Home Hub). A Thermo older than
+  0.14 (build 113) does not know the request and drops the connection, so a Mac whose `ready` reply
+  reports an older build is not asked and is listed as "update it once on that Mac". The first 0.14
+  therefore has to be installed on each Mac the old way.
+
+  `Thermo --ask-update <hostID> [--force]` sends the request to one saved host and prints the reply as
+  JSON. It is a test hook, and it really starts that Mac's update when one is offered.
 
 ## Building a release
 
