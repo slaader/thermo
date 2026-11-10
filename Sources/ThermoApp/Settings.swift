@@ -35,6 +35,7 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
  private let general=FlippedPane()
  let rate=NSSegmentedControl(labels:SampleRate.allowed.map{"\($0) Hz"},trackingMode:.selectOne,target:nil,action:nil)
  private let language=NSPopUpButton()
+ private let traceAlways=NSButton(checkboxWithTitle:"",target:nil,action:nil)
  // Hosts
  private let hosts=FlippedPane(),hostTable=NSTableView(),hostEmpty=NSTextField(wrappingLabelWithString:"")
  // Users
@@ -83,7 +84,7 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
  }
  func refresh(){
   switch tab{
-  case .general:rate.selectedSegment=SampleRate.allowed.firstIndex(of:app.sampleHz) ?? 0;language.selectItem(at:L.language=="en" ? 1:0)
+  case .general:rate.selectedSegment=SampleRate.allowed.firstIndex(of:app.sampleHz) ?? 0;language.selectItem(at:L.language=="en" ? 1:0);traceAlways.state=app.traceAlways ? .on:.off
   case .hosts:hostTable.reloadData();hostEmpty.isHidden = !app.config.peers.isEmpty
   case .users:break
   }
@@ -98,13 +99,16 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
   _=text(note,NSRect(x:24,y:46,width:width-48,height:32),view,size:12,color:.secondaryLabelColor)
  }
  private func buildGeneral(){
-  general.frame=NSRect(x:0,y:0,width:width,height:252)
+  general.frame=NSRect(x:0,y:0,width:width,height:366)
   _=text(t("Měření tohoto Macu","Sampling on this Mac"),NSRect(x:24,y:22,width:width-48,height:18),general,size:13,weight:.semibold)
   rate.target=app;rate.action=#selector(AppDelegate.changeRate(_:));rate.frame=NSRect(x:24,y:46,width:180,height:28);general.addSubview(rate)
-  _=text(t("Jak často tento Mac měří CPU, GPU, teploty a paměť. Nižší = Thermo bere méně CPU. Rozpad procesů zůstává 4 Hz. Ostatní Macy mají vlastní nastavení; měření vybraného hostitele je vidět v řádku pod horní lištou.","How often this Mac measures CPU, GPU, temperatures and memory. Lower = less CPU for Thermo. The process breakdown stays at 4 Hz. Other Macs have their own setting; the selected host's rate is shown in the line under the top bar."),NSRect(x:24,y:80,width:width-48,height:48),general,size:11,color:.secondaryLabelColor)
+  _=text(t("Jak často tento Mac měří CPU, GPU, teploty a paměť. Nižší = Thermo bere méně CPU. Rozpad procesů má vždy 4 Hz. Ostatní Macy mají vlastní nastavení; měření vybraného hostitele je vidět v řádku pod horní lištou.","How often this Mac measures CPU, GPU, temperatures and memory. Lower = less CPU for Thermo. The process breakdown always runs at 4 Hz. Other Macs have their own setting; the selected host's rate is shown in the line under the top bar."),NSRect(x:24,y:80,width:width-48,height:48),general,size:11,color:.secondaryLabelColor)
   _=text(t("Jazyk","Language"),NSRect(x:24,y:146,width:width-48,height:18),general,size:13,weight:.semibold)
   language.addItems(withTitles:["Čeština","English"]);language.target=app;language.action=#selector(AppDelegate.changeLanguage(_:));language.frame=NSRect(x:22,y:170,width:160,height:28);general.addSubview(language)
   _=text(t("Platí pro okna, menu i widgety.","Applies to windows, the menu and the widgets."),NSRect(x:24,y:204,width:width-48,height:18),general,size:11,color:.secondaryLabelColor)
+  _=text(t("Rozpad po jádrech","Per-core breakdown"),NSRect(x:24,y:240,width:width-48,height:18),general,size:13,weight:.semibold)
+  traceAlways.title=t("Měřit rozpad pořád, i když se nikdo nedívá","Keep measuring the breakdown when nobody is watching");traceAlways.target=app;traceAlways.action=#selector(AppDelegate.changeTraceAlways(_:));traceAlways.frame=NSRect(x:22,y:264,width:width-44,height:22);general.addSubview(traceAlways)
+  _=text(t("Vypnuto: rozpad (která aplikace běží na kterém jádru) se měří jen při otevřeném okně Thermo, tady nebo na jiném Macu. Šetří 10–25 % jednoho jádra; historie jader pak nemá rozpad za dobu, kdy bylo okno zavřené. Widget Procesy za 30 s mezitím ukazuje jen tvoje procesy, bez systémových.","Off: the breakdown (which app runs on which core) is measured only while a Thermo window is open, here or on another Mac. That saves 10–25% of one core; the per-core history then has no breakdown for the time the window was closed. Meanwhile the Top processes widget lists only your own processes, not system ones."),NSRect(x:24,y:290,width:width-48,height:62),general,size:11,color:.secondaryLabelColor)
  }
  private func table(_ table:NSTableView,_ columns:[(String,String,CGFloat)],in view:NSView,y:CGFloat,height:CGFloat){
   for (id,title,w) in columns{let c=NSTableColumn(identifier:NSUserInterfaceItemIdentifier(id));c.title=title;c.width=w;c.minWidth=40;table.addTableColumn(c)}

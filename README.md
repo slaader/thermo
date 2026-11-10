@@ -19,6 +19,8 @@ Nativní monitor pro Mac Studio a Mac mini. CPU, teploty a dostupné GPU číta�
 
 **Měření 4 / 2 / 1 Hz** určuje, jak často tento Mac čte CPU čítače, čidla, GPU a paměť, kreslí okno a menu bar a plní data pro Home Hub. Rozpad plánovače zůstává na 250 ms rámcích, takže přiřazení procesům a jádrům i okna 1/5/10/30 s zůstávají přesná. Data pro Home Hub: sekundové hodnoty jsou vážené časem, průměry se frekvencí nemění; při 2 Hz / 1 Hz jsou sekundová maxima jen z 2 / 1 vzorku (při 1 Hz maximum = průměr sekundy). Minutové průměry se nemění. Home Hub nepotřebuje úpravu.
 
+**Rozpad na vyžádání (od 0.13).** Rozpad plánovače (která aplikace běží na kterém jádru) se měří jen tehdy, když ho někdo vidí: je otevřené a nezakryté okno Thermo s tímto Macem, nebo se na tento Mac živě dívá Thermo na jiném Macu. Sběrač `thermo-trace` stojí 10–25 % jednoho jádra bez ohledu na frekvenci měření, protože mu jádro systému předává každé přepnutí vlákna (na studiu 170–310 tisíc událostí za sekundu); frekvence 4 / 2 / 1 Hz na to nemá vliv. Po zavření okna běží ještě 15 s a pak se zastaví; po otevření naběhne do sekundy a okna 1/5/10/30 s se plní od té chvíle. Důsledky: historie jader nemá rozpad podle aplikací za dobu, kdy se nikdo nedíval (zatížení jader a celkové hodnoty se měří dál z čítačů), a widget **Procesy za 30 s** mezitím čte čítače procesů, které jsou dostupné jen pro procesy přihlášeného uživatele, takže v něm chybí systémové procesy (widget to uvádí). Home Hub rozpad nepoužívá a nic se pro něj nemění. **Nastavení → Obecné → Měřit rozpad pořád** vrátí původní chování; ze skriptu `defaults write cz.sgdovin.Thermo traceAlways -bool true`.
+
 **Disky:** od 3 disků dva sloupce s kompaktními řádky; vejde se 6 disků, další ukáže „+N další“.
 
 ## Ovládání
@@ -64,7 +66,7 @@ Síťová služba používá TLS 1.3, pin certifikátu a klientský token na por
 
 Experimentální soukromé ktrace ABI je ověřené a omezené na **Darwin 27.2.0 a 25.6.0**. Jiné systémy mají čítače bez neověřeného rozpadu. Lokální build má podpis ad hoc, bez Developer ID/notarizace; WidgetKit má pouze čtecí výjimku pro vlastní vyhrazenou cache. Teplota a CPU čas vysvětlují souvislosti, samy neudávají procento produkovaného tepla. Samostatný zdroj příkonu poskytuje odhad wattů CPU/GPU/ANE.
 
-Sběrač vyprazdňuje systémové události po 50 ms, měřené intervaly zůstávají přesně 250 ms. Nepoužívané trasování koprocesorů je vypnuté. Běžná relace je nepřetržitá po dobu připojení aplikace; nemá hodinové obnovení. Chyba zápisu ukončí proud a starší událost nesmí změnit již započítaný čas jádra.
+Sběrač vyprazdňuje systémové události po 50 ms, měřené intervaly zůstávají přesně 250 ms. Nepoužívané trasování koprocesorů je vypnuté. Běžná relace je nepřetržitá po dobu připojení aplikace; nemá hodinové obnovení. Aplikace se připojuje jen na vyžádání (viz Rozpad na vyžádání). Chyba zápisu ukončí proud a starší událost nesmí změnit již započítaný čas jádra.
 
 Po odmítnutí opožděného nebo neplatného rámce se rozpad automaticky znovu připojí s omezeným backoffem. Watchdog odpojí odmlčený zdroj; chybějící čas zůstává nepřiřazený. Aplikace se spouští při přihlášení přes uživatelský LaunchAgent. Rolling zásobník má nejvýše 120 rámců a historie omezené počty vlastníků. Diagnostika 0600 se zapisuje po 30 s. Historie a snímky nejsou dlouhodobým archivem. Dlouhodobý 24hodinový běh a skutečný systémový spánek nebyly součástí tohoto ověření.
 

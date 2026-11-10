@@ -42,7 +42,7 @@ enum L {
   ("Přehled","Overview"),("Zavřít","Close"),("Hotovo","Done"),("Detail GPU","GPU details"),("detail jádra","core details"),("detail GPU","GPU details"),
   ("Otevřít Thermo","Open Thermo"),("Ukončit Thermo","Quit Thermo"),("Obnovit pozice oken","Reset window positions"),("Nativní widgety…","Native widgets…"),("Okno","Window"),
   ("Zapnout / vypnout rozpad tohoto Macu","Toggle this Mac’s attribution"),("Sběrač nelze spustit","Collector cannot start"),("Spouštění rozpadu…","Starting attribution…"),
-  ("Rozpad: události plánovače · experimentální","Attribution: scheduler events · experimental"),("Čekání na aktuální rozpad…","Waiting for current attribution…"),("Rozpad je vypnutý","Attribution is off"),
+  ("Rozpad: události plánovače · experimentální","Attribution: scheduler events · experimental"),("Čekání na aktuální rozpad…","Waiting for current attribution…"),("Rozpad je vypnutý","Attribution is off"),("Rozpad se spustí po otevření okna","Breakdown starts when a window opens"),
   ("Nyní","Live"),("Průměr","Average")
  ]
 }

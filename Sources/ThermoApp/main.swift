@@ -154,6 +154,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var sampleHz=SampleRate.defaultHz
  var freeze:NSButton?
  var smokeDone=false
+ /// Some panel is on screen and not covered: the only time a selected remote host is watched live.
+ var panelsVisible=false
+ /// Settings → General: keep the scheduler trace running all the time (default off since 0.13).
+ var traceAlways=false
  var lifecycleStarted=false
  let defaults=UserDefaults.standard
  func applicationDidFinishLaunching(_ notification:Notification){
@@ -186,6 +190,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   updates.confirm={[weak self] check,answer in self?.confirmUpdate(check,answer)}
   updates.start()
   telemetry.setWindow(seconds:state.seconds);telemetry.setRate(hz:sampleHz)
+  // The self-tests measure the trace itself, so they keep it running whatever is on screen.
+  traceAlways=defaults.bool(forKey:"traceAlways");telemetry.setTraceAlways(traceAlways || Self.traceSelfTest)
   telemetry.onSnapshot={ [weak self] value in self?.update(value) }
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.sleep()}
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.wake()}
@@ -272,6 +278,9 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  @objc func freezeOrder(){state.freeze.toggle();updateControls()}
  @objc func clearProcess(){state.process=nil;processChanged();updateControls()}
  @objc func toggleTrace(){if selectedHost==config.hostID{telemetry.toggleTrace()}}
+ static let traceSelfTest=CommandLine.arguments.contains("--smoke-test") || CommandLine.arguments.contains("--lifecycle-test")
+ @objc func changeTraceAlways(_ sender:NSButton){setTraceAlways(sender.state == .on)}
+ func setTraceAlways(_ value:Bool){traceAlways=value;defaults.set(value,forKey:"traceAlways");telemetry.setTraceAlways(value || Self.traceSelfTest);settingsWindow?.refresh()}
  @objc func addWidget(_ sender:NSMenuItem){if let raw=sender.representedObject as? String,let kind=WidgetKind(rawValue:raw){showWidget(kind,focus:true)}}
  @objc func resetPositions(){
   let screen=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1440,height:900)
@@ -287,6 +296,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  func updateVisibility(){
   let visible=panels.contains{$0.window.isVisible && $0.window.occlusionState.contains(.visible)}
   telemetry.setVisible(selectedHost==config.hostID && visible)
+  // A remote host is watched live (250 ms, which starts its trace) only while a panel shows it.
+  if visible != panelsVisible{panelsVisible=visible;subscribePeer()}
   // Hidden or covered panels drop their two frame rasters (~19 MB each at 2x for the main window).
   for p in panels{if p.window.isVisible && p.window.occlusionState.contains(.visible){p.canvas.needsDisplay=true}else{p.canvas.releaseRasters()}}
   if !visible{purgeLabelCache()}
@@ -347,6 +358,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   if selectedHost==config.hostID{latest=value;for panel in panels{panel.canvas.update(value)}}
   resolveProcessRoute()
   if value.sequence%8==0 {telemetry.setDrawCPU(Double(thermo_thread_cpu_ns()-begin)/1e6+panels.filter{$0.window.occlusionState.contains(.visible)}.reduce(0){$0+$1.canvas.lastCPUms})}
+  // `defaults write cz.sgdovin.Thermo traceAlways -bool …` from a script takes effect within a few seconds.
+  if value.sequence%8==0,defaults.bool(forKey:"traceAlways") != traceAlways{setTraceAlways(!traceAlways)}
   if value.sequence%8==0 {telemetry.setUIState(["main_pinned":state.pinned,"main_level":main?.window.level.rawValue ?? 0,"main_visible":main?.window.isVisible ?? false,"main_hides_on_deactivate":main?.window.hidesOnDeactivate ?? false,"app_active":NSApp.isActive,"widget_count":widgets.count,"widgets":widgets.map { ["kind":$0.key.rawValue,"level":$0.value.window.level.rawValue,"pinned":$0.value.pinned,"visible":$0.value.window.isVisible,"frame":NSStringFromRect($0.value.window.frame)] as [String:Any] },"sort":state.sort.rawValue,"frozen":state.freeze,"selected_pid":state.process?.pid ?? -1])}
   if CommandLine.arguments.contains("--smoke-test"),value.sequence>=80,!smokeDone{smokeDone=true;smokeTest()}
   if CommandLine.arguments.contains("--lifecycle-test"),value.sequence>=40,!lifecycleStarted {

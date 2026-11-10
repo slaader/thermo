@@ -21,6 +21,13 @@ def live_app(s):
  result=subprocess.run(['ps','-p',str(pid),'-o','uid=,args='],capture_output=True,text=True)
  fields=result.stdout.strip().split(maxsplit=1)
  return len(fields)==2 and fields[0]==str(os.getuid()) and fields[1].startswith('/Applications/Thermo.app/Contents/MacOS/Thermo ') and '--network-test' not in fields[1]
+# Since 0.13 the trace runs only on demand; keep it running for the test (the app re-reads this default
+# every 8 samples) and restore the user's setting afterwards.
+DOMAIN='cz.sgdovin.Thermo'
+previous=subprocess.run(['defaults','read',DOMAIN,'traceAlways'],capture_output=True,text=True).stdout.strip()
+subprocess.run(['defaults','write',DOMAIN,'traceAlways','-bool','true'],check=True)
+import atexit
+atexit.register(lambda:subprocess.run(['defaults','write',DOMAIN,'traceAlways','-bool','true' if previous=='1' else 'false']))
 base=wait(lambda s:s['trace_available'] and live_app(s));results={}
 app=base['pid'];before=base['trace_generation'];began=time.time()
 os.kill(app,signal.SIGSTOP)

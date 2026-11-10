@@ -125,7 +125,16 @@ final class Telemetry {
     private var errorBuffer = Data()
     private var lastTrace: UInt64 = 0
     private var stopping = false
-    private var wantsTrace = true
+    /// Effective switch: the user's on/off (`traceEnabled`) and something showing the breakdown (`demand`).
+    private var wantsTrace = false
+    private var traceEnabled = true
+    private var demand = TraceDemand()
+    private var started = false
+    private var traceIdleStops:UInt64 = 0
+    // Counter-based 30 s window for the widget while the trace is not running.
+    private var processCounters = ProcessCounterWindow()
+    private var lastCounterTop:UInt64 = 0
+    static let idleStatus = "Rozpad se spustí po otevření okna", offStatus = "Rozpad je vypnutý"
     private var sleeping = false
     private var lastTraceEnd: UInt64 = 0
     private var requestedStop = false
@@ -174,7 +183,7 @@ final class Telemetry {
             previousTime = thermo_now_ns()
             snapshot.topology = HardwareTopology.detect(count:Int(count))
             configureHost();continuousPrevious=ContinuousTime.now
-            startTrace()
+            started=true;snapshot.traceStatus=Self.idleStatus;applyTraceDemand()
             let source = DispatchSource.makeTimerSource(queue: queue)
             let clock = DispatchTime.now().uptimeNanoseconds
             source.schedule(deadline:DispatchTime(uptimeNanoseconds:(clock/250_000_000+1)*250_000_000),repeating:.milliseconds(250),leeway:.milliseconds(3))
@@ -184,7 +193,7 @@ final class Telemetry {
     }
     /// 4, 2 or 1 samples per second (since 0.9). The trace breakdown keeps its 250 ms frames.
     func setRate(hz:Int){queue.async{[self] in let hz=SampleRate.valid(hz);guard hz != sampleHz else{return};sampleHz=hz;lastSampleTick=0;sensorFullSweep=true;cadence.resetBaseline()}}
-    func setShareDemand(_ fast:Bool){queue.async{[self] in shareFast=fast;lastSharedContinuous=0}}
+    func setShareDemand(_ fast:Bool){queue.async{[self] in shareFast=fast;lastSharedContinuous=0;demand.remote=fast;applyTraceDemand()}}
     func setSharing(_ enabled:Bool){queue.async{[self] in shareEnabled=enabled}}
     func setShareSelections(_ selection:ShareSelection){queue.async{[self] in shareSelections=selection.owners}}
     // Pull API: 1 s readings since a cursor, minute rows from disk, disk space.
@@ -206,23 +215,31 @@ final class Telemetry {
     func setUIState(_ value:[String:Any]) {queue.async{ [self] in uiState=value }}
     func setDrawCPU(_ ms: Double) { queue.async { [self] in drawCPUms = ms } }
     func setSelection(core: Int?) { queue.async { [self] in selectedCore = core } }
-    func setVisible(_ visible: Bool) { queue.async { [self] in dashboardVisible = visible; if !visible { previousProcesses.removeAll(); snapshot.processes = [] } } }
-    func toggleTrace() { queue.async { [self] in
-        wantsTrace.toggle(); previousProcesses.removeAll(); snapshot.processes = []
-        if wantsTrace { startTrace() } else { stopTrace(); snapshot.traceStatus = "Rozpad je vypnutý" }
-    } }
-    func setTrace(enabled: Bool) {
-        queue.async { [self] in
-            wantsTrace = enabled; previousProcesses.removeAll(); snapshot.processes = []
-            if enabled { startTrace() } else { stopTrace(); snapshot.traceStatus = "Rozpad je vypnutý" }
+    func setVisible(_ visible: Bool) { queue.async { [self] in dashboardVisible = visible; if !visible { previousProcesses.removeAll(); snapshot.processes = [] }; demand.visible = visible; applyTraceDemand() } }
+    func toggleTrace() { queue.async { [self] in traceEnabled.toggle(); applyTraceDemand() } }
+    func setTrace(enabled: Bool) { queue.async { [self] in traceEnabled = enabled; applyTraceDemand() } }
+    /// true = the trace runs all the time, as before 0.13 (per-core history without gaps, more CPU).
+    func setTraceAlways(_ always: Bool) { queue.async { [self] in demand.always = always; applyTraceDemand() } }
+    /// Starts or stops the trace when the answer of `TraceDemand` changes. Called on every change of a
+    /// consumer and on every sample, which is what ends the linger after the last consumer left.
+    private func applyTraceDemand() {
+        guard started, !stopping else { return }
+        let want = traceEnabled && demand.wanted(now:ContinuousTime.now)
+        let idle = traceEnabled ? Self.idleStatus : Self.offStatus
+        guard want != wantsTrace else {
+            if !want, [Self.idleStatus,Self.offStatus].contains(snapshot.traceStatus) { snapshot.traceStatus = idle }
+            return
         }
+        wantsTrace = want; previousProcesses.removeAll(); snapshot.processes = []
+        if want { restartPolicy.resetDelay(); startTrace() }
+        else { if traceEnabled { traceIdleStops += 1 }; stopTrace(); snapshot.traceStatus = idle }
     }
     func sleep() { queue.async { [self] in sleeping = true;hardwareGeneration+=1;stopTrace() } }
     func wake() { queue.async { [self] in
         hardwareGeneration+=1;sensorFullSweep=true;sensorMidpoint=0;snapshot.hardware=Snapshot().hardware;memoryCache=[:];lastSampleTick=0;lastProcessScan=0
         sleeping = false; previousTime = thermo_now_ns();gpuProcessWindow=GPUProcessWindow();lastGPURequest=0;lastGPUObservation=0;gpuSourceAvailable=false;historyEngine.resetTrends()
         _ = thermo_read_cpus(&previous, previous.count, &count)
-        previousProcesses.removeAll(); cadence.resetBaseline(); bins.removeAll();top30=nil;lastTop30=0;powerAccumulator=PowerAccumulator();historySummaries.removeAll();dirtyHistory.removeAll();lastPrunedHistory=nil; rolling.reset(); counterWindow=CounterWindow();temperatureWindow=ScalarRolling();continuousPrevious=ContinuousTime.now;session=UUID().uuidString;gpuWindow = ScalarRolling(); snapshot.history = []; lastTraceEnd = 0; previousSensorTime = 0; previousHot = nil; previousGPU = nil; startTrace()
+        previousProcesses.removeAll(); cadence.resetBaseline(); bins.removeAll();top30=nil;lastTop30=0;processCounters.reset();lastCounterTop=0;powerAccumulator=PowerAccumulator();historySummaries.removeAll();dirtyHistory.removeAll();lastPrunedHistory=nil; rolling.reset(); counterWindow=CounterWindow();temperatureWindow=ScalarRolling();continuousPrevious=ContinuousTime.now;session=UUID().uuidString;gpuWindow = ScalarRolling(); snapshot.history = []; lastTraceEnd = 0; previousSensorTime = 0; previousHot = nil; previousGPU = nil; startTrace()
     } }
     func stop() {
         powerSampler.stop()
@@ -270,14 +287,14 @@ final class Telemetry {
             let detail = String(data:self.errorBuffer,encoding:.utf8) ?? ""
             let permanent = [77,78].contains(process.terminationStatus) || (detail.contains("password") || detail.contains("not allowed") || detail.contains("sudoers"))
             if permanent {
-                self.wantsTrace = false
+                self.wantsTrace = false; self.traceEnabled = false
                 self.snapshot.traceStatus = detail.contains("password") ? "Rozpad potřebuje oprávnění správce; základní měření běží" : "Rozpad není na této verzi macOS podporován"
             } else if !self.stopping && self.wantsTrace && !self.sleeping {
                 self.snapshot.traceStatus = "Obnovování rozpadu…"
                 let failed = self.stoppedOnError || (!self.requestedStop && process.terminationStatus != 0)
                 let delay = self.restartPolicy.afterExit(failed:failed)
                 self.queue.asyncAfter(deadline:.now()+delay) { [weak self] in self?.startTrace() }
-            } else { self.snapshot.traceStatus = "Rozpad je vypnutý" }
+            } else { self.snapshot.traceStatus = self.traceEnabled ? Self.idleStatus : Self.offStatus }
 
         } }
         do {
@@ -410,6 +427,7 @@ final class Telemetry {
     private func sample() {
         guard !sleeping else { return }
         let sampleCPUstart = thermo_thread_cpu_ns();defer { sampleCPUms = Double(thermo_thread_cpu_ns()-sampleCPUstart)/1e6 }
+        applyTraceDemand()
         let now = thermo_now_ns(); let dt = now - previousTime
         var current = previous; var n: UInt32 = 0
         let readOK = thermo_read_cpus(&current, current.count, &n) == 0
@@ -462,7 +480,10 @@ final class Telemetry {
         }
         dirtyHistory.removeAll(keepingCapacity:true)
         if snapshot.traceAvailable && !processes.isEmpty && now-lastProcessScan>60_000_000_000 {processes=[]}
-        if !snapshot.traceAvailable && (dashboardVisible || selectedProcess != nil || !shareSelections.isEmpty) && now-lastProcessScan>=900_000_000 {
+        // Without the trace: once a second while a process list is shown or selected, otherwise every 5 s
+        // for the widget's 30 s window (one read per own process, about 3 ms for 850 processes).
+        let listed=dashboardVisible || selectedProcess != nil || !shareSelections.isEmpty
+        if !snapshot.traceAvailable && now-lastProcessScan>=(listed ? 900_000_000:4_900_000_000) {
             // Fallback is process-only; never infer a process-to-core mapping.
             lastProcessScan=now
             if processes.isEmpty {processes=[thermo_process](repeating:thermo_process(),count:16384)}
@@ -470,8 +491,11 @@ final class Telemetry {
             if n > 0 {
                 var next: [Int32:thermo_process] = [:]; var rows: [ProcessRow] = []
                 let wanted=Set(shareSelections.map(OwnerKey.init))
+                let keep=processCounters.due(at:now);var entries:[ProcessCounterWindow.Entry]=[]
+                if keep{entries.reserveCapacity(Int(n))}
                 for i in 0..<Int(n) {
                     var p = processes[i];if next[p.pid] != nil{continue};next[p.pid] = p
+                    if keep{entries.append(ProcessCounterWindow.Entry(pid:p.pid,birth:p.start_sec*1_000_000+p.start_usec,cpuNS:p.cpu_ns,name:withUnsafePointer(to:&p.name) { $0.withMemoryRebound(to:CChar.self,capacity:64) { String(cString:$0) } }))}
                     if let old = previousProcesses[p.pid], old.start_sec == p.start_sec, old.start_usec == p.start_usec, p.cpu_ns >= old.cpu_ns, p.observed_ns > old.observed_ns, p.observed_ns-old.observed_ns < 1_500_000_000 {
                         let load = Double(p.cpu_ns-old.cpu_ns)/Double(p.observed_ns-old.observed_ns)
                         let key=OwnerKey(pid:Int(p.pid),task:p.start_sec*1_000_000+p.start_usec,kind:"application")
@@ -479,6 +503,7 @@ final class Telemetry {
                     }
                 }
                 previousProcesses = next; snapshot.processes = rows.sorted { $0.cores > $1.cores }
+                if keep{processCounters.add(at:now,entries:entries)}
             }
         }
         if snapshot.sequence % (2*sampleHz) == 0 { snapshot.cadenceP95 = cadence.p95 }
@@ -587,7 +612,7 @@ final class Telemetry {
         let processDiagnostics:[[String:Any]]
         if snapshot.traceAvailable {processDiagnostics=snapshot.rolling.processes.sorted{$0.rollingCores>$1.rollingCores}.prefix(10).map{["name":$0.name,"pid":$0.key.pid,"core_equivalents":$0.rollingCores]}}
         else {processDiagnostics=snapshot.processes.prefix(10).map{["name":$0.name,"pid":$0.pid,"core_equivalents":$0.cores]}}
-        let object: [String: Any] = ["trace_source_ends":traceSourceEnds,"trace_overflow_frames":traceOverflowFrames,"trace_failure_counts":traceFailureCounts,"trace_timing":traceTiming,"trace_timing_worst":traceTimingWorst,"trace_publication_max_ms":tracePublicationMax,"trace_receive_max_ms":traceReceiveMax,"trace_queue_max_ms":traceQueueMax,"trace_resolve_max_ms":traceResolveMax,"trace_cache_resets":traceCacheResets,"last_trace_failure":lastTraceFailure,"power":powerSampler.diagnostics(),"shared_validation_errors":sharedErrors,"pid": ProcessInfo.processInfo.processIdentifier, "sequence":snapshot.sequence,"cores":snapshot.cores.count,"cpu_percent":snapshot.cpu,"hottest_core_percent":snapshot.cores.max() ?? -1,"cpu_temp": snapshot.hardware.cpu_temp.isFinite ? snapshot.hardware.cpu_temp : NSNull(),"gpu_temp":snapshot.hardware.gpu_temp.isFinite ? snapshot.hardware.gpu_temp : NSNull(),"gpu_percent":snapshot.hardware.gpu_percent.isFinite ? snapshot.hardware.gpu_percent : NSNull(),"sensor_ms":snapshot.sensorMS,"hardware_missed":hardwareMissed,"hardware_age_seconds":snapshot.hardwareAge.isFinite ? snapshot.hardwareAge : NSNull(),"rolling_seconds":windowSeconds,"sample_hz":sampleHz,"rolling_coverage":snapshot.rolling.coverage,"rolling_retained_frames":rolling.retainedFrames,"rolling_retained_owners":rolling.retainedOwners,"topology":snapshot.topology.groups.map { ["name":$0.name,"ids":$0.cores.map(\.id)] as [String:Any] },"sensor_midpoint_ns":sensorMidpoint,"trace_generation":generation,"session_frames":restartPolicy.sessionFrames,"restart_delay_seconds":restartPolicy.delay,"smc_thread_cpu_ms":snapshot.hardware.smc_cpu_ms,"gpu_process_cpu_ms":gpuSampleCPUms,"gpu_process_wall_ms":snapshot.gpuSampleMS,"gpu_attributed_percent":snapshot.gpuAttributedPercent as Any? ?? NSNull(),"gpu_thread_cpu_ms":snapshot.hardware.gpu_cpu_ms,"system_thread_cpu_ms":snapshot.hardware.system_cpu_ms,"sample_thread_cpu_ms":sampleCPUms,"decode_cpu_ms_total":Double(decodeCPU)/1e6,"ingest_cpu_ms_total":Double(ingestCPU)/1e6,"trace_bytes_total":traceBytes,"draw_cpu_ms":drawCPUms,"cadence_p95_ms":snapshot.cadenceP95,"cadence_max_ms":cadence.maximumMS,"missed":snapshot.missed,"trace_frames":snapshot.traceFrames,"trace_errors":snapshot.traceErrors,"trace_available":snapshot.traceAvailable,"trace_status":snapshot.traceStatus,"history_bins":snapshot.history.count,"attribution_sum_max_error_ns":rolling.accountingErrorNS,"rolling_attribution_coverage":snapshot.rolling.attributionCoverage,"processes":processDiagnostics,"timestamp":Date().timeIntervalSince1970,"ui":uiState]
+        let object: [String: Any] = ["trace_wanted":wantsTrace,"trace_enabled":traceEnabled,"trace_always":demand.always,"trace_demand_visible":demand.visible,"trace_demand_remote":demand.remote,"trace_idle_stops":traceIdleStops,"top30_source":snapshot.topProcesses30.map{$0.source ?? "trace"} ?? "none","trace_source_ends":traceSourceEnds,"trace_overflow_frames":traceOverflowFrames,"trace_failure_counts":traceFailureCounts,"trace_timing":traceTiming,"trace_timing_worst":traceTimingWorst,"trace_publication_max_ms":tracePublicationMax,"trace_receive_max_ms":traceReceiveMax,"trace_queue_max_ms":traceQueueMax,"trace_resolve_max_ms":traceResolveMax,"trace_cache_resets":traceCacheResets,"last_trace_failure":lastTraceFailure,"power":powerSampler.diagnostics(),"shared_validation_errors":sharedErrors,"pid": ProcessInfo.processInfo.processIdentifier, "sequence":snapshot.sequence,"cores":snapshot.cores.count,"cpu_percent":snapshot.cpu,"hottest_core_percent":snapshot.cores.max() ?? -1,"cpu_temp": snapshot.hardware.cpu_temp.isFinite ? snapshot.hardware.cpu_temp : NSNull(),"gpu_temp":snapshot.hardware.gpu_temp.isFinite ? snapshot.hardware.gpu_temp : NSNull(),"gpu_percent":snapshot.hardware.gpu_percent.isFinite ? snapshot.hardware.gpu_percent : NSNull(),"sensor_ms":snapshot.sensorMS,"hardware_missed":hardwareMissed,"hardware_age_seconds":snapshot.hardwareAge.isFinite ? snapshot.hardwareAge : NSNull(),"rolling_seconds":windowSeconds,"sample_hz":sampleHz,"rolling_coverage":snapshot.rolling.coverage,"rolling_retained_frames":rolling.retainedFrames,"rolling_retained_owners":rolling.retainedOwners,"topology":snapshot.topology.groups.map { ["name":$0.name,"ids":$0.cores.map(\.id)] as [String:Any] },"sensor_midpoint_ns":sensorMidpoint,"trace_generation":generation,"session_frames":restartPolicy.sessionFrames,"restart_delay_seconds":restartPolicy.delay,"smc_thread_cpu_ms":snapshot.hardware.smc_cpu_ms,"gpu_process_cpu_ms":gpuSampleCPUms,"gpu_process_wall_ms":snapshot.gpuSampleMS,"gpu_attributed_percent":snapshot.gpuAttributedPercent as Any? ?? NSNull(),"gpu_thread_cpu_ms":snapshot.hardware.gpu_cpu_ms,"system_thread_cpu_ms":snapshot.hardware.system_cpu_ms,"sample_thread_cpu_ms":sampleCPUms,"decode_cpu_ms_total":Double(decodeCPU)/1e6,"ingest_cpu_ms_total":Double(ingestCPU)/1e6,"trace_bytes_total":traceBytes,"draw_cpu_ms":drawCPUms,"cadence_p95_ms":snapshot.cadenceP95,"cadence_max_ms":cadence.maximumMS,"missed":snapshot.missed,"trace_frames":snapshot.traceFrames,"trace_errors":snapshot.traceErrors,"trace_available":snapshot.traceAvailable,"trace_status":snapshot.traceStatus,"history_bins":snapshot.history.count,"attribution_sum_max_error_ns":rolling.accountingErrorNS,"rolling_attribution_coverage":snapshot.rolling.attributionCoverage,"processes":processDiagnostics,"timestamp":Date().timeIntervalSince1970,"ui":uiState]
         if let data = try? JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]) { try? data.write(to:diagnosticURL,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:diagnosticURL.path) }
     }
     /// Footprint of one process, cached for 1 s per process. nil = gone or not readable (another user).
@@ -637,7 +662,25 @@ final class Telemetry {
             }
             var value=ProcessWindow();value.spanNS=window.span;value.coveredNS=window.covered;value.unattributedNS=unknown
             value.rows=totals.sorted{$0.value.1==$1.value.1 ? $0.key.pid<$1.key.pid:$0.value.1>$1.value.1}.prefix(5).map{WidgetProcess(owner:OwnerInfo(identity:$0.key.identity,name:$0.value.0),cpuNS:$0.value.1,color:processColor($0.key,name:$0.value.0))}
-            top30=value;lastTop30=now;top30EndContinuous=now-Double(snapshot.time>=rolling.latestEnd ? snapshot.time-rolling.latestEnd:0)/1e9
+            lastTop30=now
+            // Right after a start on demand the ledger covers a few seconds only: keep the counter window
+            // (under 30 s old) until the trace has a full one.
+            let keepCounters=value.coveredNS<30_000_000_000 && top30?.fromCounters==true && now-top30EndContinuous<30
+            if !keepCounters{top30=value;top30EndContinuous=now-Double(snapshot.time>=rolling.latestEnd ? snapshot.time-rolling.latestEnd:0)/1e9}
+        }
+        if !snapshot.traceAvailable,let latest=processCounters.latestNS,latest != lastCounterTop,let window=processCounters.top(limit:5,cores:Int(count)) {
+            lastCounterTop=latest
+            // The other way round: a trace window under 30 s old beats a counter window that is still filling.
+            let keepTrace=window.spanNS<ProcessCounterWindow.windowNS && top30 != nil && top30?.fromCounters != true && now-top30EndContinuous<30
+            if !keepTrace {
+                var value=ProcessWindow();value.spanNS=window.spanNS;value.coveredNS=window.spanNS;value.source="counters"
+                value.rows=window.rows.map{row in
+                    let key=OwnerKey(pid:Int(row.pid),task:row.birth,kind:"application")
+                    let name=String(String.UnicodeScalarView(row.name.unicodeScalars.filter{!CharacterSet.controlCharacters.contains($0)}))
+                    return WidgetProcess(owner:OwnerInfo(identity:key.identity,name:name),cpuNS:row.cpuNS,color:processColor(key,name:name))
+                }
+                top30=value;top30EndContinuous=now-Double(snapshot.time>=latest ? snapshot.time-latest:0)/1e9
+            }
         }
         if !snapshot.traceAvailable && now-top30EndContinuous>60{top30=nil;snapshot.topProcesses30=nil}
         if var value=top30{value.ageSeconds=min(86400,max(0,now-top30EndContinuous));snapshot.topProcesses30=value}

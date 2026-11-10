@@ -9,6 +9,15 @@ processes as well as existing CPU and GPU rolling values. Memory is an instantan
 sensor reading, disk capacity refreshes every 15 seconds, and trends are independent
 of the selected rolling window.
 
+Since 0.13 the scheduler trace runs on demand (`TraceDemand` in ThermoCore): only while a panel of this
+Mac is visible, a remote viewer holds a 250 ms subscription, or `traceAlways` is set; it stops 15 s after
+the last of them. While it is stopped `traceAvailable` is false, the per-core `shares` are empty and the
+10 s history bins carry no attribution. `topProcesses30` then comes from per-process CPU counters
+(`ProcessCounterWindow`, one scan every 5 s) and carries `source: "counters"`: own-user processes only,
+`unattributedNS` 0. An absent `source` means the scheduler trace, as before. The pull API (`samples`,
+`minutes`, `disks`) never used the trace and is unchanged. Diagnostics: `trace_wanted`, `trace_enabled`,
+`trace_always`, `trace_demand_visible`, `trace_demand_remote`, `trace_idle_stops`, `top30_source`.
+
 | New Snapshot field | Type / unit | Meaning / update |
 | --- | --- | --- |
 | `gpuConsumers` | `[GPUConsumer]` | Positive GPU-time consumers for the selected window, sorted descending. Driver scans nominally 1 Hz, sample-and-hold between scans. |

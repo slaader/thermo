@@ -252,8 +252,10 @@ struct ProcessesWidgetView:View {
    if window.rows.isEmpty{Text(entry.text("Bez procesových dat v intervalu.","No process data in this window.")).font(.caption).foregroundStyle(.secondary)}
    if family == .systemLarge{Spacer(minLength:0);Text(entry.text("1,00 = 100 % jednoho jádra · okno 30 s před snímkem\nGPU≈ = čas front GPU, odhad, může být přes 100 %","1.00 = 100% of one core · 30 s window before the snapshot\nGPU≈ = GPU queue time, estimate, can exceed 100%")).font(.caption2).foregroundStyle(.secondary)}
    else{Text(entry.text("GPU≈ = čas front GPU, odhad (i přes 100 %)","GPU≈ = GPU queue time, estimate (can exceed 100%)")).font(.system(size:9)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)}
-   if window.ageSeconds>3,let date=entry.sample?.updatedAt.addingTimeInterval(-window.ageSeconds){HStack{Text(entry.text("Zdroj","Source"));Text(date,style:.relative)}.font(.caption2).foregroundStyle(.secondary)}
-   if window.knownMinimum{Text(String(format:entry.text("≥ známé minimum · %.1f / 30 s","≥ known minimum · %.1f / 30 s"),Double(window.coveredNS)/1e9)).font(.caption2).foregroundStyle(.secondary)}
+   if window.ageSeconds>(window.fromCounters ? 12:3),let date=entry.sample?.updatedAt.addingTimeInterval(-window.ageSeconds){HStack{Text(entry.text("Zdroj","Source"));Text(date,style:.relative)}.font(.caption2).foregroundStyle(.secondary)}
+   // Without the scheduler trace (on demand since 0.13) the host reads per-process counters: own processes only.
+   if window.fromCounters{Text(entry.text("Čítače CPU · bez systémových procesů","CPU counters · without system processes")).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)}
+   else if window.knownMinimum{Text(String(format:entry.text("≥ známé minimum · %.1f / 30 s","≥ known minimum · %.1f / 30 s"),Double(window.coveredNS)/1e9)).font(.caption2).foregroundStyle(.secondary)}
    SnapshotFooter(entry:entry,date:entry.sample?.updatedAt)
   }else{Spacer();Text(entry.text("Hostitel neposkytuje 30s rozpad.","Host does not provide 30 s attribution.")).font(.caption).foregroundStyle(.secondary);Spacer();SnapshotFooter(entry:entry)}
  }.environment(\.locale,Locale(identifier:entry.language=="en" ? "en_US":"cs_CZ")).containerBackground(.fill.tertiary,for:.widget).widgetURL(ThermoRoute.url(host:entry.host.id))}

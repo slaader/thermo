@@ -94,10 +94,14 @@ public struct ProcessWindow:Codable,Sendable {
  public var spanNS:UInt64=0,coveredNS:UInt64=0,unattributedNS:UInt64=0
  public var ageSeconds=0.0
  public var rows:[WidgetProcess]=[]
+ /// nil = scheduler trace (every process). "counters" = per-process CPU counters while the trace is not
+ /// running (since 0.13): only the user's own processes, system processes are missing.
+ public var source:String?
  public init(){}
+ public var fromCounters:Bool{source=="counters"}
  public var knownMinimum:Bool{coveredNS<30_000_000_000 || unattributedNS>0}
  public func validate(cores:Int)throws {
-  guard (1...64).contains(cores),windowSeconds==30,spanNS<=30_000_000_000,coveredNS<=spanNS,ageSeconds.isFinite,(0...86400).contains(ageSeconds),rows.count<=5,Set(rows.map{ $0.owner.identity }).count==rows.count else{throw WireError.invalid}
+  guard (1...64).contains(cores),windowSeconds==30,(source.map{$0.utf8.count<=16} ?? true),spanNS<=30_000_000_000,coveredNS<=spanNS,ageSeconds.isFinite,(0...86400).contains(ageSeconds),rows.count<=5,Set(rows.map{ $0.owner.identity }).count==rows.count else{throw WireError.invalid}
   var total:UInt64=0;let maximum=UInt64(cores)*coveredNS;guard unattributedNS<=UInt64(cores)*spanNS else{throw WireError.invalid}
   for r in rows{guard r.owner.identity.kind=="application",r.owner.identity.birth>0,(1...Int(Int32.max)).contains(r.owner.identity.pid),r.owner.name.utf8.count<=256,!r.owner.name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains),(0..<8).contains(r.color),r.cpuNS<=maximum,total<=maximum-r.cpuNS else{throw WireError.invalid};total+=r.cpuNS}
   guard total<=UInt64(cores)*spanNS-unattributedNS else{throw WireError.invalid}

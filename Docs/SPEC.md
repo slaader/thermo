@@ -89,6 +89,8 @@ Běžné čítače celkového CPU, jader a procesů se dají odečítat po 250 m
 
 Publikace naměřených podílů zůstává na 4 Hz. Podklad může být událostní: sběrač průběžně účtuje přepnutí vláken a každých 250 ms vydá součet. Takové události nejsou další překreslování UI ani další čtení teplotních čidel.
 
+Od verze 0.13 běží událostní sběrač jen na vyžádání (viditelné okno tohoto Macu nebo živý vzdálený divák) a 15 s poté; důvod a důsledky popisuje README, oddíl „Rozpad na vyžádání“. Čítače CPU, jader, čidla a data pro Home Hub se měří stále.
+
 Pokud je zdrojem statistické profilování, UI označí výsledek jako „Odhad ze vzorků“ a uloží počet vzorků. Pouhé čtyři okamžité snímky za sekundu poskytují v celém desetisekundovém intervalu nanejvýš přibližně 40 pozorování na jádro. Podíly po 2,5 procentního bodu se v takovém případě nesmějí prezentovat jako přesné účtování běhového času. Problém pravidelného vzorkování a výběrového zkreslení musí vyřešit ověřovací etapa.
 
 ## Menu bar

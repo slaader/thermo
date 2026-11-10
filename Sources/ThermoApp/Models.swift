@@ -62,6 +62,8 @@ struct TraceRestartPolicy {
     private(set) var delay: Double = 1
     private(set) var sessionFrames = 0
     mutating func beginSession() { sessionFrames = 0 }
+    /// A start on demand (window opened) is not a retry after a failure: begin with the short delay again.
+    mutating func resetDelay() { delay = 1 }
     mutating func acceptedFrame() { sessionFrames += 1;if sessionFrames==240 { delay = 1 } }
     mutating func afterExit(failed: Bool) -> Double {
         if !failed { return 0.2 }

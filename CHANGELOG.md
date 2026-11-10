@@ -5,6 +5,38 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [Unreleased]
+
+### Changed
+- **The per-core breakdown is measured on demand.** The scheduler trace (`thermo-trace`, which tells
+  which app runs on which core) now runs only while something shows it: a visible Thermo panel of this
+  Mac, or a live viewer on another Mac. It stops 15 s after the last of them and starts within a second
+  when a window opens. Until now it ran all the time and took 10–25 % of one core on the studio,
+  against about 4 % for the app itself. The sampling rate (4 / 2 / 1 Hz) never changed that: the
+  kernel hands the collector every thread switch and interrupt (170,000–310,000 events per second on
+  the studio; about a third are interrupts, three quarters of those core-to-core wake-ups), and that
+  cost follows the number of events, not how often the sums are published.
+  What changes for you:
+  - The per-core history has no breakdown by app for the time nobody was watching. Per-core load,
+    totals and everything Home Hub pulls are measured as before, from counters.
+  - After opening the window the 1 / 5 / 10 / 30 s windows fill from that moment.
+  - A Thermo that shows another Mac now watches it live only while one of its own panels is visible.
+    Before, a remote Mac selected in the host picker was streamed at 4 Hz even with every window
+    closed. A Mac on 0.12 or older still does that and keeps the other Mac's trace running while that
+    host is selected, so update all three.
+  - **Settings → General → Keep measuring the breakdown when nobody is watching** restores the old
+    behaviour (off by default). From a script: `defaults write cz.sgdovin.Thermo traceAlways -bool true`.
+- **The "Top processes · 30 s" widget reads CPU counters while the trace is stopped.** macOS lets an
+  app read CPU time only of the signed-in user's own processes, so system processes (WindowServer,
+  kernel_task, daemons) are missing from the list in that mode; the widget says "CPU counters · without
+  system processes". The listed processes are exact. With the trace running the widget is as before.
+  `topProcesses30` gains an optional `source` (`"counters"`); older Thermo versions ignore it.
+
+### Added
+- `Diagnostics/state.json`: `trace_wanted`, `trace_enabled`, `trace_always`, `trace_demand_visible`,
+  `trace_demand_remote`, `trace_idle_stops`, `top30_source`.
+- `Tools/test-trace-recovery.py` keeps the trace running for the test and restores the setting.
+
 ## [0.12.2] - 2026-11-09 (build 111)
 
 ### Fixed
