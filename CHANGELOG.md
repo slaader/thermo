@@ -5,7 +5,7 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
-## [Unreleased]
+## [0.13.0] - 2026-11-10 (build 112)
 
 ### Changed
 - **The per-core breakdown is measured on demand.** The scheduler trace (`thermo-trace`, which tells
