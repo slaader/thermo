@@ -33,3 +33,31 @@ public struct ProcessFocusTrend:Sendable {
  }
  public var points:[FocusPoint]{bins.keys.sorted().compactMap{k in bins[k].map{b in FocusPoint(t:Double(k)*10,cpu:b.cpu.mean,cpuPeak:b.cpu.max,gpu:b.gpu.mean,memory:b.memory.mean.map{UInt64($0)})}}}
 }
+/// Name of the selected process (since 0.15.2). Once the process exits it is no longer listed anywhere, so
+/// keep the name from the clicked row or the last snapshot that listed it instead of falling back to "PID n".
+public struct FocusName:Sendable {
+ private var owner:OwnerIdentity?,known:String?
+ public init(){}
+ public mutating func set(_ owner:OwnerIdentity?,name:String?){self.owner=owner;known=name.flatMap{$0.isEmpty ? nil:$0}}
+ public mutating func resolve(_ owner:OwnerIdentity,seen:String?)->String{
+  if self.owner != owner{set(owner,name:nil)}
+  if let seen,!seen.isEmpty{known=seen}
+  return known ?? "PID \(owner.pid)"
+ }
+}
+/// Ends a process focus whose process has exited (since 0.15.2). Only a confirmed exit counts: the source
+/// reported the (pid, birth) identity gone in at least two snapshots spanning `grace` seconds, with no other
+/// state between. Unreadable (another user, unverified identity, older host) never ends the focus.
+public struct FocusExit:Sendable {
+ public static let grace=2.0
+ private var owner:OwnerIdentity?,since:Double?,wall:Date?,count=0
+ public init(){}
+ /// `at` is monotonic seconds. Returns the time the process was first seen gone when the focus should end.
+ public mutating func observe(owner:OwnerIdentity,gone:Bool,at:Double,now:Date=Date())->Date?{
+  if self.owner != owner{self.owner=owner;since=nil;wall=nil;count=0}
+  guard gone,at.isFinite else{since=nil;wall=nil;count=0;return nil}
+  if let since,at>=since{count+=1}else{since=at;wall=now;count=1}
+  guard count>=2,let since,at-since>=Self.grace,let wall else{return nil}
+  self.owner=nil;self.since=nil;self.wall=nil;count=0;return wall
+ }
+}

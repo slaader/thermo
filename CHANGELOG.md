@@ -5,6 +5,21 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.15.2] - 2026-11-12 (build 116)
+
+### Fixed
+- **The main window no longer goes blank when the focused process exits.** With a process selected,
+  its exit (for example killed when the Mac ran out of memory) left the CPU, GPU, Memory and Cores
+  cards on "—" and 0 % with "The process is no longer running.", and the banner lost the name
+  ("PID 80980 · PID 80980"). Once the source confirms that exactly this process (PID and start time,
+  so a reused PID is another process) is gone in two snapshots at least 2 s apart, the dashboard
+  returns to the whole Mac and the banner shows for 10 s "Process <name> (PID n) ended at HH:MM —
+  showing the whole Mac." / "Proces <name> (PID n) skončil v HH:MM — zobrazuji celý Mac." The same
+  applies to a process focused on another host. A process whose memory merely cannot be read
+  (another user, unverified identity, older host) stays focused.
+- The focus keeps the process name from the row you clicked, so the banner and cards never fall back
+  to "PID n" once the process has left every list.
+
 ## [0.15.1] - 2026-11-11 (build 115)
 
 ### Fixed

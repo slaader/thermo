@@ -83,11 +83,15 @@ final class ViewState {
  var seconds=10
  var pinned=false
  var process:OwnerKey?
+ /// Name of the selected process as shown when it was clicked (kept after the process exits).
+ var processName:String?
+ /// Transient line in the dashboard banner (for example "process … ended"), until the monotonic time.
+ var notice:(text:String,until:Double)?
  var sort=ProcessSort.rolling
  var ascending=false
  var freeze=false
  var onChange:(()->Void)?
- func select(_ key:OwnerKey?) {process = process==key ? nil : key;onChange?()}
+ func select(_ key:OwnerKey?,name:String?=nil) {process = process==key ? nil : key;processName=process==nil ? nil:name;onChange?()}
 }
 
 final class MonitorCanvas:NSView {
@@ -106,7 +110,7 @@ final class MonitorCanvas:NSView {
  var glass=false{didSet{layer?.isOpaque = !glass;needsDisplay=true}}
  private var order=ProcessOrder()
  private var rows:[ProcessMetric]=[]
- private var rowHits:[(NSRect,OwnerKey)]=[]
+ private var rowHits:[(NSRect,OwnerKey,String)]=[]
  private var coreHits:[(NSRect,Int)]=[]
  private var headerHits:[(NSRect,ProcessSort)]=[]
  private var historyHits:[(NSRect,UInt64)]=[]
@@ -128,7 +132,7 @@ final class MonitorCanvas:NSView {
  func placeAccessories(){for a in tableAccessories{a.view.setFrameOrigin(NSPoint(x:a.view.frame.minX,y:a.y+rowGrow))}}
  private var bubbleClose:NSRect?
  private var bubbleRect:NSRect?,bubbleLive:NSRect?
- private var bubbleRowHits:[(NSRect,OwnerKey)]=[]
+ private var bubbleRowHits:[(NSRect,OwnerKey,String)]=[]
  private var visibleRows=8
  private var selectedColorCache:NSColor?
  var onCoreClose:(()->Void)?
@@ -287,7 +291,7 @@ final class MonitorCanvas:NSView {
     sparkline(row.spark,in:NSRect(x:sparkX,y:y+2,width:pidX-sparkX-14,height:17),color:processPalette[row.color],track:theme.track)
     label("\(row.key.pid)",pidX,y,11,theme.muted,width:60)
    }
-   rowHits.append((hit,row.key))
+   rowHits.append((hit,row.key,row.name))
   }
   if rows.isEmpty {label(snapshot.traceAvailable ? "Sbírám první interval…" : snapshot.traceStatus,nameX,top+12,12,theme.muted,width:r.width-35)}
   label(compact ? "Klikni na proces · kolečko posouvá" : "¹ Jádra: 1,00 = 100 % jednoho jádra · grafy mají vlastní škálu · ≥ = známé minimum · kliknutí zvýrazní proces.",nameX,r.maxY-20,10,theme.muted,width:r.width-30)
@@ -330,7 +334,7 @@ final class MonitorCanvas:NSView {
    label(name+(row.pid>0 ? " · \(row.pid)" : ""),r.minX+16,y,12,theme.ink,width:r.width*0.52)
    meter(p,NSRect(x:r.minX+r.width*0.55,y:y+5,width:r.width*0.25,height:8),color:color)
    label(pct(p),r.maxX-85,y,12,color,.semibold,width:70)
-   if row.kind=="application"{rowHits.append((NSRect(x:r.minX+8,y:y,width:r.width-16,height:24),row.id))}
+   if row.kind=="application"{rowHits.append((NSRect(x:r.minX+8,y:y,width:r.width-16,height:24),row.id,row.name))}
   }
   let bins=snapshot.history,w=(r.width-32-29*3)/30,graph=NSRect(x:r.minX+16,y:r.maxY-58,width:r.width-32,height:32)
   for i in 0..<30 {
@@ -416,7 +420,7 @@ final class MonitorCanvas:NSView {
    if let close=bubbleClose,close.contains(p){closeBubble()}
    else if let live=bubbleLive,live.contains(p){showLive()}
    else if let hit=historyHits.first(where:{$0.0.contains(p)}){selectedHistory=hit.1;needsDisplay=true}
-   else if let hit=bubbleRowHits.first(where:{$0.0.contains(p)}){state.select(hit.1);needsDisplay=true}
+   else if let hit=bubbleRowHits.first(where:{$0.0.contains(p)}){state.select(hit.1,name:hit.2);needsDisplay=true}
    return
   }
   if let hit=coreHits.first(where:{$0.0.contains(p)}) {if kind == .dashboard && coreID==hit.1{closeBubble()}else{if kind == .dashboard{selectedHistory=nil};onCore?(hit.1)}}
@@ -424,7 +428,7 @@ final class MonitorCanvas:NSView {
   else if let hit=headerHits.first(where:{$0.0.contains(p)}) {
    if state.sort==hit.1{state.ascending.toggle()}else{state.sort=hit.1;state.ascending=hit.1 == .name || hit.1 == .pid}
    onSort?(hit.1);state.onChange?();update(snapshot)
-  } else if let hit=rowHits.first(where:{$0.0.contains(p)}) {state.select(hit.1);needsDisplay=true}
+  } else if let hit=rowHits.first(where:{$0.0.contains(p)}) {state.select(hit.1,name:hit.2);needsDisplay=true}
   else if kind != .dashboard {window?.performDrag(with:event)}
  }
  override func scrollWheel(with event:NSEvent) {
@@ -481,7 +485,8 @@ extension MonitorCanvas {
    let text=tr("Zobrazen jen proces ","Showing only process ")+f.name+" · PID \(f.key.pid) · "+tr("klik na řádek znovu nebo „Všechny procesy“ = celý Mac","click the row again or “All processes” = whole Mac")
    box(NSRect(x:20,y:57,width:10,height:10),processPalette[f.color],5)
    label(text,36,55,12,t.ink,.semibold,width:800)
-  }else{label(parts.joined(separator:" · "),20,58,11,t.muted,width:820)}
+  }else if let notice=state.notice,ContinuousTime.now<notice.until{label(notice.text,20,56,12,t.ink,.semibold,width:820)}
+  else{label(parts.joined(separator:" · "),20,58,11,t.muted,width:820)}
   if let age=snapshot.remoteAge{label("\(snapshot.sourceStatus) · \(tr("stáří","age")) \(String(format:"%.1f",age)) s",850,58,11,age>2 ? .systemOrange:t.muted,width:330,alignRight:true)}
   refreshBigNumbers()
   // Resizable window (ZoomView): extra logical height first lets the second row grow until every disk
@@ -850,7 +855,7 @@ extension MonitorCanvas {
    label(row.memoryBytes.map{let (v,u)=memText($0);return v+" "+u} ?? "—",memX,y,12,row.memoryBytes==nil ? t.muted:memTint,.semibold,width:100)
    sparkline(row.spark,in:NSRect(x:sparkX,y:y+2,width:pidX-sparkX-24,height:17),color:processPalette[row.color],track:t.track)
    label("\(row.key.pid)",pidX,y,11,t.muted,width:70,alignRight:true)
-   rowHits.append((hit,row.key))
+   rowHits.append((hit,row.key,row.name))
   }
   if rows.isEmpty{label(snapshot.traceAvailable ? tr("Sbírám první interval…","Collecting the first interval…") : snapshot.traceStatus,x0,top+12,12,t.muted,width:r.width-36)}
   label(tr("¹ jádra: 1,00 = 100 % jednoho jádra · ≥ = známé minimum · ² čas ve frontách GPU (odhad), 100 % = jedna GPU-sekunda za sekundu · ³ fyzická paměť teď, — = cizí proces · klik na řádek zvýrazní proces","¹ cores: 1.00 = 100 % of one core · ≥ = known minimum · ² GPU queue time (estimate), 100 % = one GPU-second per second · ³ physical memory now, — = another user's process · click a row to highlight the process"),x0,r.maxY-22,10,t.muted,width:r.width-36)

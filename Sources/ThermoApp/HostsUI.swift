@@ -6,7 +6,7 @@ extension AppDelegate {
   for invite in config.peers{
    if let old=remotePeers[invite.hostID]{if old.invite.token==invite.token && old.invite.pin==invite.pin && old.invite.hostname==invite.hostname && old.invite.port==invite.port{continue};old.onSnapshot=nil;old.onState=nil;old.onHistory=nil;if old.invite.token != invite.token{old.revoke{_ in old.stop()}}else{old.stop()};remotePeers.removeValue(forKey:invite.hostID);remoteViews.removeValue(forKey:invite.hostID);remoteSnapshots.removeValue(forKey:invite.hostID);remoteAt.removeValue(forKey:invite.hostID);remoteStates.removeValue(forKey:invite.hostID);remoteVersions.removeValue(forKey:invite.hostID)}
    let peer=RemotePeer(invite),presentation=RemotePresentation();remotePeers[invite.hostID]=peer;remoteViews[invite.hostID]=presentation
-   peer.onSnapshot={ [weak self] value,age in guard let self else{return};self.remoteSnapshots[invite.hostID]=presentation.snapshot(value,age:age);self.remoteAt[invite.hostID]=ContinuousTime.now;self.widgetCache.accept(value,sourceAge:age);if self.selectedHost==invite.hostID{self.latest=self.remoteSnapshots[invite.hostID]!;self.panels.forEach{$0.canvas.update(self.latest)};self.resolveProcessRoute()} }
+   peer.onSnapshot={ [weak self] value,age in guard let self else{return};self.remoteSnapshots[invite.hostID]=presentation.snapshot(value,age:age);self.remoteAt[invite.hostID]=ContinuousTime.now;self.widgetCache.accept(value,sourceAge:age);if self.selectedHost==invite.hostID{self.latest=self.remoteSnapshots[invite.hostID]!;self.panels.forEach{$0.canvas.update(self.latest)};self.resolveProcessRoute();self.watchFocus(self.latest)} }
    peer.onHistory={ [weak self] h in presentation.history(h);if self?.selectedHost==invite.hostID{self?.panels.forEach{$0.canvas.needsDisplay=true}} }
    peer.onState={ [weak self] text in self?.remoteStates[invite.hostID]=text }
    peer.onVersion={ [weak self] version,build in self?.remoteVersions[invite.hostID]=(version,build) }
@@ -20,7 +20,16 @@ extension AppDelegate {
  @objc func changeHost(_ sender:NSPopUpButton){guard let id=sender.selectedItem?.representedObject as? String else{return};selectHost(id)}
  func selectHost(_ id:String){guard id==config.hostID || config.peers.contains(where:{$0.hostID==id}) else{return};selectedHost=id;state.process=nil;telemetry.setProcess(nil);core?.window.performClose(nil);telemetry.setSelection(core:nil);for p in remoteViews.values{p.selected=nil;p.selectedCore=nil};state.seconds=id==config.hostID ? ([1,5,10,30].contains(defaults.integer(forKey:"windowSeconds")) ? defaults.integer(forKey:"windowSeconds"):10):5;if id==config.hostID{telemetry.setWindow(seconds:state.seconds)};latest=id==config.hostID ? localLatest:(remoteSnapshots[id] ?? Snapshot());panels.forEach{$0.canvas.update(latest)};refreshHosts();subscribePeer();updateControls();updateVisibility()}
  func subscribePeer(){for (id,peer) in remotePeers{peer.subscribe(selection:id==selectedHost ? state.process?.identity:nil,active:id==selectedHost && panelsVisible,core:id==selectedHost ? remoteViews[id]?.selectedCore:nil)}}
- func processChanged(){if selectedHost==config.hostID{telemetry.setProcess(state.process)}else{remoteViews[selectedHost]?.selected=state.process;subscribePeer()}}
+ func processChanged(){if selectedHost==config.hostID{telemetry.setProcess(state.process,name:state.processName)}else{remoteViews[selectedHost]?.select(state.process,name:state.processName);subscribePeer()}}
+ /// Since 0.15.2: a focused process that has exited (local or remote, confirmed by FocusExit) returns the
+ /// dashboard to the whole Mac with a 10 s note, instead of leaving empty focus cards behind.
+ func watchFocus(_ value:Snapshot){
+  guard let key=state.process,let f=value.focus,f.key==key,
+        let ended=focusExit.observe(owner:key.identity,gone:f.memoryState == .gone,at:ContinuousTime.now) else{return}
+  let clock=DateFormatter();clock.dateFormat="HH:mm";let at=clock.string(from:ended)
+  state.notice=(tr("Proces \(f.name) (PID \(key.pid)) skončil v \(at) — zobrazuji celý Mac.","Process \(f.name) (PID \(key.pid)) ended at \(at) — showing the whole Mac."),ContinuousTime.now+10)
+  state.process=nil;state.processName=nil;processChanged();updateControls();panels.forEach{$0.canvas.needsDisplay=true}
+ }
  /// App menu and Settings → Hosts (since 0.14): asks every paired Mac to run its own update, shows what
  /// each one answered, then updates this Mac last (its restart would end the round).
  @objc func updateAllMacs(){
