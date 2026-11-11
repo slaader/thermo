@@ -1710,6 +1710,161 @@ mod sim {
         Ok(())
     }
 
+    /// The administrator's caller (`status`, or the entry point without SYSTEM), not waited for.
+    fn spawn_caller(env: &Env, r: &Root, via: &str) -> Result<std::process::Child, String> {
+        let mut c = if via == "status" {
+            let mut c = Command::new(env.bin.join("thermo.exe"));
+            c.args(["update", "status", "--simulate", "--prefix"])
+                .arg(&r.root)
+                .env("THERMO_CONFIG_ROOT", r.root.join("User").join("config"));
+            c
+        } else {
+            let mut c = Command::new(r.layout.bin().join("thermo-update-recover.exe"));
+            c.args(["--update-recover", "--update-sim-root"])
+                .arg(&r.root);
+            c
+        };
+        c.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())
+    }
+
+    fn finished(c: &mut std::process::Child, secs: u64, what: &str) -> Result<i32, String> {
+        let end = Instant::now() + Duration::from_secs(secs);
+        loop {
+            if let Some(st) = c.try_wait().map_err(|e| e.to_string())? {
+                return Ok(st.code().unwrap_or(-1));
+            }
+            if Instant::now() > end {
+                let _ = c.kill();
+                return Err(format!("{what}: the caller got no result within {secs} s"));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// The fixture of finding 2/11/14: the downgrade fallback's uninstall interrupted, an app
+    /// session recorded, no product and no service.
+    fn gap_fixture(env: &Env, name: &str) -> Result<Root, String> {
+        let r = new_root(env, name)?;
+        let old = pkg(
+            env,
+            200,
+            Behaviour {
+                refuse_downgrade: true,
+                ..ok()
+            },
+        );
+        base(&r, &old)?;
+        release(env, &r, &old)?;
+        entry(env, &r, &pkg(env, 201, unhealthy()))?;
+        start_app(&r, false)?;
+        crashed_in_gap(env, &r)?;
+        Ok(r)
+    }
+
+    /// The handed run finished: its own result (0), its task and acceptance marker gone, nothing
+    /// pending, the app back once.
+    fn handed_done(r: &Root, id: &str) -> R {
+        let res: thermo_service::update::proto::RunResult =
+            thermo_service::update::fsutil::read_json(&r.layout.run_result(id), 1 << 20)
+                .ok_or(format!("no result for the handed run {id}"))?;
+        ensure!(res.exit_code == 0, "handed run: {res:?}");
+        ensure!(
+            !effects::sim_task_file(&r.layout, &effects::now_task(id))
+                .unwrap()
+                .exists(),
+            "the run's task was not removed"
+        );
+        ensure!(
+            !thermo_service::update::runner::accepted(&r.layout, id).exists(),
+            "the acceptance marker was left"
+        );
+        consistent(r, 200)?;
+        recovered_as_system(r)
+    }
+
+    /// Review phase 3 round 4, finding 15: the handed SYSTEM process dies after accepting (before
+    /// the lock, or during the recovery with the service still absent). Its waiting caller — the
+    /// entry point and `thermo update status` — hands the same run again and gets its result, with
+    /// no other command and no reboot. A live handed run waiting behind another runner's lock
+    /// longer than the 90 s grace is not replaced.
+    fn c_handed_runner_dies(env: &Env) -> R {
+        for via in ["entry point", "status"] {
+            for crash in ["accepted", "undo-quit-apps"] {
+                let r = gap_fixture(env, &format!("handed dies {crash} {via}"))?;
+                let scm = r.layout.sim_dir("scm").unwrap();
+                std::fs::write(scm.join("handed-crash"), crash).map_err(|e| e.to_string())?;
+                let mut c = spawn_caller(env, &r, via)?;
+                let code = finished(&mut c, 240, via)?;
+                ensure!(code == 0, "{via}, crash {crash}: exit {code}");
+                let lg = log(&r);
+                let line = lg
+                    .lines()
+                    .find(|l| l.contains("handing it to SYSTEM again"))
+                    .ok_or(format!(
+                        "{via}, crash {crash}: the dead run was not handed again"
+                    ))?;
+                let id = line
+                    .split("run ")
+                    .nth(1)
+                    .and_then(|x| x.split(':').next())
+                    .ok_or("no run id")?
+                    .to_string();
+                handed_done(&r, &id)?;
+            }
+        }
+        // A live handed run behind another runner's lock for 100 s is not replaced.
+        let r = gap_fixture(env, "handed waits behind a lock")?;
+        let scm = r.layout.sim_dir("scm").unwrap();
+        std::fs::write(scm.join("task-hold"), b"").map_err(|e| e.to_string())?;
+        let mut c = spawn_caller(env, &r, "status")?;
+        let tasks = scm.join("tasks");
+        let mut queued: Option<(String, String)> = None;
+        wait_for("the queued hand-off", 60, || {
+            queued = std::fs::read_dir(&tasks)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .find_map(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    let t: effects::SimTask =
+                        thermo_service::update::fsutil::read_json(&e.path(), 1 << 16)?;
+                    n.starts_with("UpdateRecoveryNow-")
+                        .then(|| (t.name, t.args[2].clone()))
+                });
+            queued.is_some()
+        })?;
+        let (task, id) = queued.unwrap();
+        let lock = thermo_service::update::fsutil::Lock::acquire_within(&r.layout.lock(), 50)
+            .map_err(|e| e.to_string())?
+            .ok_or("cannot take the update lock")?;
+        std::fs::remove_file(scm.join("task-hold")).map_err(|e| e.to_string())?;
+        effects::task_run(&r.layout, &task)?;
+        wait_for("the handed run to accept", 30, || {
+            thermo_service::update::runner::accepted(&r.layout, &id).exists()
+        })?;
+        std::thread::sleep(Duration::from_secs(100));
+        ensure!(
+            c.try_wait().map_err(|e| e.to_string())?.is_none(),
+            "the caller gave up while the handed run waited"
+        );
+        ensure!(
+            thermo_service::update::runner::handed_state(&r.layout, &id)
+                == thermo_service::update::runner::Handed::Alive,
+            "the waiting handed run is not seen as alive"
+        );
+        drop(lock);
+        let code = finished(&mut c, 120, "status behind a lock")?;
+        ensure!(code == 0, "status behind a lock: exit {code}");
+        ensure!(
+            !log(&r).contains("handing it to SYSTEM again"),
+            "a live handed run was replaced"
+        );
+        handed_done(&r, &id)
+    }
+
     /// Review phase 3 round 2, finding 11: when the SYSTEM hand-off cannot be set up, an
     /// administrator's recovery restores the product but cannot restart the app (1314): it stays
     /// pending (16) — never "signed out" — and the restored service's own recovery completes it.
@@ -2299,6 +2454,10 @@ mod sim {
             (
                 "round 3 review 14: a hand-off that finds the recovery finished still answers its caller".into(),
                 Box::new(c_handoff_after_recovery),
+            ),
+            (
+                "round 4 review 15: a handed run that dies is handed again; a live one is left alone".into(),
+                Box::new(c_handed_runner_dies),
             ),
             (
                 "planted junction / hard link in the store are removed, not followed".into(),

@@ -1036,7 +1036,22 @@ mod win {
         let mut last_recover = Instant::now();
         let mut unknown_since: Option<Instant> = None;
         let mut last_err = String::new();
+        let mut retries = 0;
+        let mut last_retry = Instant::now() - Duration::from_secs(60);
         while Instant::now() < end {
+            // A handed run that died before its result is handed again under the same id, with
+            // or without a service (review phase 3 round 4, finding 15).
+            if retries < crate::update::runner::HANDED_RETRIES
+                && last_retry.elapsed() > Duration::from_secs(5)
+                && crate::update::runner::handed_state(&s.layout, run_id)
+                    == crate::update::runner::Handed::Dead
+            {
+                retries += 1;
+                last_retry = Instant::now();
+                if let Err(e) = crate::update::runner::retry_handed(&s.layout, run_id) {
+                    s.log(&format!("run {run_id}: handing it again failed: {e}"));
+                }
+            }
             match connect(s).and_then(|mut c| {
                 c.request(UpdateRequest::Result {
                     run_id: run_id.to_string(),

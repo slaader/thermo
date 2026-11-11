@@ -18,6 +18,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   apps come back; no uninstall without the boot-time backstop. Round 3: app instances are identified by
   registration, pid, session and creation time (a recycled pid cannot quit an unjournaled session); a
   hand-off that finds the recovery already finished still answers its caller.
+- **Updater: phase 3 review round 4 fixed** (`Reports/ports/review-phase3-round4-sol.md`): a handed
+  SYSTEM recovery that dies before its result is detected by its process identity and handed again
+  under the same run id, so its waiting caller still gets an answer; new manual native Task Scheduler
+  check `Tools/check-task-scheduler-windows.ps1` (creates SYSTEM test tasks: approved machines only).
 
 ## [0.15.1] - 2026-11-11 (build 115)
 

@@ -31,6 +31,9 @@ pub struct RunRequest {
     pub expect_from: Option<InstalledVersion>,
     #[serde(default)]
     pub options: RunOptions,
+    /// Handed to the one-off SYSTEM task by an administrator, who waits for this run's result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handed: bool,
 }
 
 impl RunRequest {
@@ -45,8 +48,70 @@ impl RunRequest {
                 timeout: 60,
                 ..Default::default()
             },
+            handed: false,
         }
     }
+}
+
+/// `runs\<id>.accepted`: the handed run's process (pid + creation time) — alive or not is decided by
+/// that identity, never by the file's existence (review phase 3 round 4, finding 15).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accepted {
+    pub pid: u32,
+    pub created: u64,
+    pub at: String,
+}
+
+/// Where a handed run stands, as its waiting caller sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handed {
+    /// Not a handed run (or its request is gone).
+    No,
+    /// Its result is published.
+    Done,
+    /// Its process runs (perhaps waiting behind another runner's lock).
+    Alive,
+    /// Handed less than 90 s ago and not started yet (the task may still launch it).
+    Starting,
+    /// It died (or never started) without a result: the caller hands it again.
+    Dead,
+}
+
+pub fn handed_state(l: &Layout, id: &str) -> Handed {
+    if l.run_result(id).exists() {
+        return Handed::Done;
+    }
+    match read_json::<RunRequest>(&l.run_request(id), 1 << 20) {
+        Some(r) if r.handed => {}
+        _ => return Handed::No,
+    }
+    if let Some(a) = read_json::<Accepted>(&accepted(l, id), 4096) {
+        return if super::effects::alive(a.pid, a.created) {
+            Handed::Alive
+        } else {
+            Handed::Dead
+        };
+    }
+    let young = std::fs::metadata(l.run_request(id))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(90));
+    if young {
+        Handed::Starting
+    } else {
+        Handed::Dead
+    }
+}
+
+/// A dead handed run is handed again under the same id (a fresh request without test hooks, a
+/// fresh task), so its caller still gets that run's own result.
+pub fn retry_handed(l: &Layout, id: &str) -> Result<(), String> {
+    let _ = std::fs::remove_file(accepted(l, id));
+    l.log(&format!(
+        "run {id}: the handed run died without a result; handing it to SYSTEM again"
+    ));
+    recover_as_system(l, id)
 }
 
 fn value(args: &[String], flag: &str) -> Option<String> {
@@ -408,8 +473,22 @@ pub fn recover_entry(args: &[String]) -> i32 {
             && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     });
     if let Some(id) = &handed {
-        // Accepted: the caller now waits for this run's own result, however it ends.
-        let _ = write_json(&accepted(l, id), &now_iso());
+        if l.run_result(id).exists() {
+            // A retried hand-off whose first process finished after all: one result per run.
+            let _ = task_delete(l, &now_task(id));
+            return print_result(read_json::<RunResult>(&l.run_result(id), 1 << 20));
+        }
+        // Accepted: this process (pid + birth) now owes the caller this run's own result.
+        let me = std::process::id();
+        let _ = write_json(
+            &accepted(l, id),
+            &Accepted {
+                pid: me,
+                created: super::effects::creation_time(me).unwrap_or(0),
+                at: now_iso(),
+            },
+        );
+        sim_handed_crash(l, id);
     }
     // A handed run always goes through the locked runner below, which publishes this run's
     // result even when another recovery finished meanwhile (`nothing_to_do`; round 3, finding 14).
@@ -460,8 +539,32 @@ pub fn recover_entry(args: &[String]) -> i32 {
         if let Err(e) = task_delete(l, &now_task(&id)) {
             l.log(&format!("removing {}: {e}", now_task(&id)));
         }
+        if l.run_result(&id).exists() {
+            let _ = std::fs::remove_file(accepted(l, &id));
+        }
     }
     print_result(read_json::<RunResult>(&l.run_result(&id), 1 << 20))
+}
+
+/// Simulation test hook `<sim>\scm\handed-crash` (one-shot, consumed): `accepted` = die right after
+/// accepting, before the lock; any other value = `crash-after:<value>` during the recovery.
+fn sim_handed_crash(l: &Layout, id: &str) {
+    let Some(f) = l.sim_dir("scm").map(|d| d.join("handed-crash")) else {
+        return;
+    };
+    let Ok(v) = std::fs::read_to_string(&f) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&f);
+    let v = v.trim();
+    if v == "accepted" {
+        l.log(&format!("run {id}: test: simulated crash after accepting"));
+        std::process::exit(70);
+    }
+    if let Some(mut r) = read_json::<RunRequest>(&l.run_request(id), 1 << 20) {
+        r.options.test.inject = Some(format!("crash-after:{v}"));
+        let _ = write_json(&l.run_request(id), &r);
+    }
 }
 
 fn print_result(r: Option<RunResult>) -> i32 {
@@ -486,6 +589,9 @@ pub fn recover_as_system(l: &Layout, id: &str) -> Result<(), String> {
     if !entry.is_file() {
         return Err(format!("{} is missing", entry.display()));
     }
+    let mut req = RunRequest::recover(id);
+    req.handed = true;
+    write_json(&l.run_request(id), &req).map_err(|e| e.to_string())?;
     // One task per run: a second hand-off never replaces a queued one (`/F`).
     let task = now_task(id);
     task_create(l, &task, false, &["--update-recover", "--update-run", id])?;
@@ -501,31 +607,35 @@ pub fn accepted(l: &Layout, id: &str) -> std::path::PathBuf {
     l.runs().join(format!("{id}.accepted"))
 }
 
-/// A handed run whose task has started, or was started less than 90 s ago: it publishes its own
-/// result, so nobody needs to start another recovery for it.
+/// A handed run that still owes its result (alive, or about to start): nobody starts another
+/// recovery for it. A dead one is handed again ([`retry_handed`]) by whoever waits for it.
 pub fn handed_in_flight(l: &Layout, id: &str) -> bool {
-    if l.run_result(id).exists() || !l.run_request(id).exists() {
-        return false;
-    }
-    accepted(l, id).exists()
-        || std::fs::metadata(l.run_request(id))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age < std::time::Duration::from_secs(90))
+    matches!(handed_state(l, id), Handed::Alive | Handed::Starting)
 }
 
-/// Waits (≤ 30 min) for the result of handed run `id`; gives up after a minute in which that run
-/// did not start (its task never ran).
+/// At most this many re-hand-offs of one dead run by one waiter.
+pub const HANDED_RETRIES: u32 = 3;
+
+/// Waits (≤ 30 min) for the result of handed run `id`. A run that died without a result (or whose
+/// task never started it) is handed again, at most [`HANDED_RETRIES`] times; a live one waiting
+/// behind another runner is left alone.
 pub fn wait_result(l: &Layout, id: &str) -> Option<RunResult> {
     use std::time::{Duration, Instant};
     let start = Instant::now();
+    let mut retries = 0;
     while start.elapsed() < Duration::from_secs(1800) {
         if let Some(r) = read_json::<RunResult>(&l.run_result(id), 1 << 20) {
             return Some(r);
         }
-        if !accepted(l, id).exists() && start.elapsed() > Duration::from_secs(60) {
-            return None;
+        if handed_state(l, id) == Handed::Dead {
+            if retries == HANDED_RETRIES {
+                return None;
+            }
+            retries += 1;
+            if let Err(e) = retry_handed(l, id) {
+                l.log(&format!("run {id}: handing it again failed: {e}"));
+                return None;
+            }
         }
         std::thread::sleep(Duration::from_millis(250));
     }

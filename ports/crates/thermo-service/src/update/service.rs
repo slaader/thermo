@@ -661,6 +661,7 @@ impl PipeSession {
             to_build: Some(u.manifest.build),
             expect_from: Some(installed),
             options,
+            handed: false,
         };
         let run_id = req.run_id.clone();
         drop(u); // releases the lock: the runner takes it (and re-checks everything under it)
@@ -774,6 +775,7 @@ fn rollback(to: Option<i64>, expect_current: Option<i64>, options: RunOptions) -
         to_build: Some(target),
         expect_from: Some(installed),
         options,
+        handed: false,
     };
     let run_id = req.run_id.clone();
     drop(lock);

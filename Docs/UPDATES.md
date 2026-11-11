@@ -844,17 +844,47 @@ needs SeTcbPrivilege; an administrator gets error 1314). Both the `status` fallb
 point therefore register a one-off task `\Thermo\UpdateRecoveryNow-<id>` (SYSTEM, one per run, so
 a second hand-off never replaces a queued one) running
 `thermo-update-recover.exe --update-recover --update-run <id>`, start it with `schtasks /Run`, and wait
-for that run's own result. The handed run marks itself started (`runs\<id>.accepted`; the caller gives
-up after a minute without it, not judging by anybody else's lock), waits while another runner holds the
-update lock, and always goes through the locked runner, so it publishes a result even when the boot
+for that run's own result. The handed run marks itself started (`runs\<id>.accepted`, holding its
+pid and process creation time), waits while another runner holds the update lock, and always goes through the locked runner, so it publishes a result even when the boot
 task or the restored service finished the transaction meanwhile (`nothing_to_do`, 0). It removes its
 task after publishing; the caller removes it when `/Run` fails. A crash between the two can leave a
 stale one-shot task behind: it never triggers again, and a later run of it only answers `nothing_to_do`.
-While a handed run is in flight, `thermo update status` does not start another one. Only if the task cannot be set
+While a handed run is in flight — its marked process is alive (pid + creation time), or it was handed
+less than 90 s ago — `thermo update status` does not start another one, however long it waits behind
+another runner. A handed run that **died** before its result (the marked process is gone, or it never
+started within 90 s) is handed to SYSTEM again under the same id by its waiting caller (the entry point
+and `status` alike; a fresh request without test hooks, at most 3 times), so the caller still gets that
+run's result without another command or a reboot; a retry that finds the result already published only
+removes its task. After the result the run's task and its marker are removed. Only if the task cannot be set
 up does the administrator recover alone: the product and service are restored, but a stopped app cannot
 be restarted, so the recovery stays pending (`rollback_incomplete`, 16; 1314 is never treated as
 "signed out") until the restored service's own recovery (`thermo update status`, service start) or the
 boot task completes it.
+
+### Manual Task Scheduler check (Windows)
+
+The simulation models Task Scheduler (JSON task records; "SYSTEM" is an environment marker), so it does
+not establish native behaviour. `Tools/check-task-scheduler-windows.ps1` checks that with harmless probe
+tasks in their own folder `\ThermoTaskCheck\` (never `\Thermo\`, the store, the service or an installed
+Thermo), deleting them at the end. It **creates and runs real SYSTEM tasks**: run it only on a
+disposable or explicitly approved machine, elevated, with `-IUnderstandThisCreatesSystemTasks`; it
+refuses where `ThermoCollector` is installed unless `-AllowInstalledThermo` is given too. It covers:
+
+1. the stored action's parsing (an image path with spaces, the updater's `--update-recover --update-run
+   <id>` shape), working-directory independence, LocalSystem (S-1-5-18) with SeTcbPrivilege, and the
+   folder's and task's security descriptors; **manually**, as an ordinary user, `schtasks /Change` of
+   the task and creating a task in `\Thermo\` must be denied;
+2. `/Create` and `/Run` acknowledgement versus the actual start, `/Run` of a task whose image is
+   missing (acknowledged, but nothing starts — the reason the caller judges by the handed run's own
+   marker), the stored one-shot settings (start boundary in the past, battery/idle conditions, time
+   limit, multiple-instances policy), and that an abandoned one-shot does not start again by itself;
+3. two per-run tasks started concurrently, and a second `/Run` of a running task (IgnoreNew: one start);
+4. `/Delete`, `/Query` and `/Delete` of a missing task (the exit codes `task_delete` relies on), and a
+   probe that "accepts" and dies: the scheduler does not restart it (finding 15's precondition).
+
+Not covered by the script: a machine restart (whether an abandoned past one-shot runs after it), the
+ordinary-user denial (manual, printed by the script) and the updater end to end. Results go to
+`<work>\results.csv`; exit 0 = every automatic check passed.
 
 ### Health check (Windows)
 
@@ -948,7 +978,9 @@ recovery with a recorded app session, by `status` and by the entry point, done a
 an administrator's recovery whose SYSTEM hand-off fails (16, pending, then completed by the service);
 round 3: a hand-off queued while the boot task finishes the transaction, by the entry point and by
 `status` (each gets its own result promptly, the app back once, its task removed; test hook
-`scm\task-hold`);
+`scm\task-hold`); round 4: the handed process dying right after accepting and during the recovery
+(hook `scm\handed-crash`), by the entry point and by `status` (handed again, own result, task and
+marker gone), and a live handed run held behind another runner's lock for 100 s (not replaced);
 Task Scheduler failing to start, timing out or refusing, and an entry point that cannot be staged — no
 uninstall, product and service kept — and a registered task checked for SYSTEM, start-up, exact image
 and arguments, and removal). The simulation models identity: only the simulated service and the
