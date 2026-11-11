@@ -165,6 +165,10 @@ mod win {
                 .value("--slack-ms")
                 .unwrap_or(TraceConfig::default().slack_ms),
             kick: !args.flag("--no-kick"),
+            // Its own session (and GUID), so a probe can run while the collector traces.
+            session_name: args
+                .value("--session")
+                .unwrap_or_else(|| "Thermo Probe Trace".to_string()),
             ..Default::default()
         };
         let dump = args.flag("--frames");

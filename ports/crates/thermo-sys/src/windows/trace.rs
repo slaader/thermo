@@ -42,8 +42,45 @@ use windows::Win32::System::Threading::{
     GetProcessIdOfThread, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
 };
 
-/// Thermo's own session GUID (any unique GUID is valid for a system logger).
-const SESSION_GUID: GUID = GUID::from_u128(0x7d3a8a4e_5c1b_4f2e_9b61_2f0c8e9d4a17);
+/// A system logger needs a unique GUID: derived from the session name (round 2, finding 14), so
+/// differently named Thermo sessions coexist and one name always means one GUID.
+fn session_guid(name: &str) -> GUID {
+    GUID::from_u128(crate::trace::session::session_guid(name))
+}
+
+/// Proof that this process owns session `name`: a `Global\` named event that lives exactly as long
+/// as the owning process holds it (the kernel closes it when the process dies). A session of that
+/// name *with* a live token belongs to someone else and is never stopped; one *without* is an
+/// orphan of a crashed run and is recovered.
+/// The handle is held only to keep the named event alive; dropping it releases the name.
+struct OwnerToken(#[allow(dead_code)] super::util::OwnedHandle);
+
+impl OwnerToken {
+    fn acquire(name: &str) -> Result<OwnerToken, String> {
+        use windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED};
+        use windows::Win32::System::Threading::CreateEventW;
+        let token = crate::trace::session::owner_token_name(name);
+        let w = wide(&token);
+        let h = unsafe { CreateEventW(None, true, false, PCWSTR(w.as_ptr())) };
+        let last = unsafe { GetLastError() };
+        match h {
+            Ok(h) => {
+                let h = super::util::OwnedHandle(h);
+                if last == ERROR_ALREADY_EXISTS {
+                    Err(format!(
+                        "ETW session '{name}' is in use by another running Thermo trace (not stopped)"
+                    ))
+                } else {
+                    Ok(OwnerToken(h))
+                }
+            }
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Err(format!(
+                "ETW session '{name}' is in use by another running Thermo trace (not stopped)"
+            )),
+            Err(e) => Err(format!("session ownership token {token}: {e}")),
+        }
+    }
+}
 pub const DEFAULT_SESSION_NAME: &str = "Thermo Scheduler Trace";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -450,6 +487,8 @@ fn kick_cpus(cpu_count: usize, again_after: Option<Duration>) {
 
 pub struct SchedulerTrace {
     name: String,
+    /// Released only after the session is stopped (see [`OwnerToken`]).
+    owner: Option<OwnerToken>,
     control: CONTROLTRACE_HANDLE,
     shared: Arc<Shared>,
     consumer: Option<JoinHandle<()>>,
@@ -545,6 +584,8 @@ fn shutdown(
 /// joins whatever thread was started and unregisters the name (review phase 1, finding 9).
 struct StartGuard {
     name: String,
+    /// Dropped after `Drop::drop` stopped the session: the name is released last.
+    _owner: Option<OwnerToken>,
     control: CONTROLTRACE_HANDLE,
     shared: Arc<Shared>,
     consumer: Option<JoinHandle<()>>,
@@ -566,6 +607,32 @@ impl Drop for StartGuard {
     }
 }
 
+/// Starts the real-time system-logger session `name` with its derived GUID (no ownership token,
+/// no consumer — used by [`SchedulerTrace::start`], and by tests to fabricate an orphan).
+fn start_raw(
+    name: &str,
+    flags: u32,
+    cpu_count: usize,
+    buffer_kb: u32,
+    control: &mut CONTROLTRACE_HANDLE,
+) -> windows::Win32::Foundation::WIN32_ERROR {
+    let wname = wide(name);
+    unsafe {
+        let mut buf = properties(name);
+        let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+        (*p).Wnode.Guid = session_guid(name);
+        (*p).Wnode.ClientContext = 1; // QPC timestamps
+        (*p).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        (*p).LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
+        (*p).BufferSize = buffer_kb.clamp(4, 1024);
+        (*p).MinimumBuffers = (2 * cpu_count as u32).max(16);
+        (*p).MaximumBuffers = (8 * cpu_count as u32).max(64);
+        (*p).FlushTimer = 1;
+        (*p).EnableFlags = EVENT_TRACE_FLAG(flags);
+        StartTraceW(control, PCWSTR(wname.as_ptr()), p)
+    }
+}
+
 impl SchedulerTrace {
     /// Starts the session and the consumer thread; `sink` receives each closed frame (on the
     /// ETW consumer thread — keep it cheap, e.g. push into a channel).
@@ -578,7 +645,8 @@ impl SchedulerTrace {
         let started_ns = super::util::now_ns();
         let cpu_at_start = self_usage().best_cpu_ns();
         let name = config.session_name.clone();
-        let wname = wide(&name);
+        // Before anything else: refuse (without stopping it) a session another live trace owns.
+        let owner = OwnerToken::acquire(&name)?;
 
         // Seed thread → process and process → identity from one snapshot taken just before the start.
         let mut nt = NtReader::new(1);
@@ -607,31 +675,20 @@ impl SchedulerTrace {
             flags |= EVENT_TRACE_FLAG_DPC.0 | EVENT_TRACE_FLAG_INTERRUPT.0;
         }
         let mut control = CONTROLTRACE_HANDLE::default();
-        let start_once = |control: &mut CONTROLTRACE_HANDLE| unsafe {
-            let mut buf = properties(&name);
-            let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
-            (*p).Wnode.Guid = SESSION_GUID;
-            (*p).Wnode.ClientContext = 1; // QPC timestamps
-            (*p).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-            (*p).LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
-            (*p).BufferSize = config.buffer_kb.clamp(4, 1024);
-            (*p).MinimumBuffers = (2 * cpu_count as u32).max(16);
-            (*p).MaximumBuffers = (8 * cpu_count as u32).max(64);
-            (*p).FlushTimer = 1;
-            (*p).EnableFlags = EVENT_TRACE_FLAG(flags);
-            StartTraceW(control, PCWSTR(wname.as_ptr()), p)
-        };
-        let mut r = start_once(&mut control);
+        let mut r = start_raw(&name, flags, cpu_count, config.buffer_kb, &mut control);
         if r == ERROR_ALREADY_EXISTS {
-            // Our own name: a previous run crashed without stopping it.
+            // We hold the ownership token, so a session with this name is an orphan of a
+            // crashed run (its owner's token died with it): stop it by name and start again.
             let _ = stop_session_by_name(&name);
-            r = start_once(&mut control);
+            r = start_raw(&name, flags, cpu_count, config.buffer_kb, &mut control);
         }
         if r != ERROR_SUCCESS {
-            return Err(format!(
-                "StartTraceW({name}) failed: {} (needs administrator / SeSystemProfilePrivilege)",
-                r.0
-            ));
+            let hint = match r.0 {
+                5 => "access denied: needs administrator / SeSystemProfilePrivilege",
+                183 => "a session with this name or GUID still exists and could not be stopped",
+                _ => "see StartTraceW error codes",
+            };
+            return Err(format!("StartTraceW({name}) failed: {} ({hint})", r.0));
         }
         if let Ok(mut a) = ACTIVE.lock() {
             a.push(name.clone());
@@ -640,6 +697,7 @@ impl SchedulerTrace {
         // From here on every early return stops the session (finding 9).
         let mut guard = StartGuard {
             name: name.clone(),
+            _owner: Some(owner),
             control,
             shared: shared.clone(),
             consumer: None,
@@ -776,6 +834,7 @@ impl SchedulerTrace {
         guard.armed = false;
         Ok(SchedulerTrace {
             name,
+            owner: guard._owner.take(),
             control,
             shared,
             consumer: guard.consumer.take(),
@@ -813,6 +872,7 @@ impl SchedulerTrace {
             self.flusher.take(),
             self.consumer.take(),
         );
+        self.owner = None; // the name is free only once the session is gone
         let s = &self.shared;
         let events = s.events.load(Ordering::Relaxed);
         let flushes = s.flushes.load(Ordering::Relaxed);
@@ -961,5 +1021,127 @@ mod tests {
             assert_eq!(summary.invariant_violations, 0);
             assert!(!session_running(&name) && !registered(&name));
         }
+    }
+
+    /// Stops the named test sessions even when an assertion fails.
+    struct Cleanup(Vec<String>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for n in &self.0 {
+                let _ = stop_session_by_name(n);
+            }
+        }
+    }
+
+    type Sink = Box<dyn FnMut(TraceFrame) + Send>;
+
+    fn counting(name: &str) -> (TraceConfig, Arc<AtomicU64>, Sink) {
+        let frames = Arc::new(AtomicU64::new(0));
+        let f = frames.clone();
+        let config = TraceConfig {
+            session_name: name.to_string(),
+            ..Default::default()
+        };
+        (
+            config,
+            frames,
+            Box::new(move |_| {
+                f.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+    }
+
+    fn wait_frames(c: &AtomicU64, more_than: u64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while c.load(Ordering::SeqCst) <= more_than && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        c.load(Ordering::SeqCst) > more_than
+    }
+
+    fn ncpu() -> usize {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(64)
+    }
+
+    /// Round 2, finding 14: two differently named Thermo sessions run at the same time; stopping
+    /// one leaves the other collecting.
+    #[test]
+    fn distinct_sessions_coexist() {
+        let (na, nb) = (
+            format!("Thermo Test Coexist A {}", std::process::id()),
+            format!("Thermo Test Coexist B {}", std::process::id()),
+        );
+        let _cleanup = Cleanup(vec![na.clone(), nb.clone()]);
+        let (ca, fa, sa) = counting(&na);
+        let mut a = match SchedulerTrace::start(ca, ncpu(), sa) {
+            Ok(t) => t,
+            Err(e) if e.contains("failed: 5 ") => return eprintln!("skipped: {e}"),
+            Err(e) => panic!("A: {e}"),
+        };
+        let (cb, fb, sb) = counting(&nb);
+        let mut b = SchedulerTrace::start(cb, ncpu(), sb).expect("B starts while A runs");
+        assert!(wait_frames(&fa, 0) && wait_frames(&fb, 0), "both collect");
+        assert!(session_running(&na) && session_running(&nb));
+        a.stop();
+        assert!(!session_running(&na) && session_running(&nb));
+        let after = fb.load(Ordering::SeqCst);
+        assert!(
+            wait_frames(&fb, after + 2),
+            "B keeps collecting after A stopped"
+        );
+        let s = b.stop();
+        assert_eq!(s.invariant_violations, 0);
+        assert!(!session_running(&nb));
+    }
+
+    /// Finding 14: a second start under the *same* name is refused and never stops the live owner.
+    #[test]
+    fn same_name_contention_keeps_the_live_session() {
+        let n = format!("Thermo Test Contention {}", std::process::id());
+        let _cleanup = Cleanup(vec![n.clone()]);
+        let (c1, f1, s1) = counting(&n);
+        let mut first = match SchedulerTrace::start(c1, ncpu(), s1) {
+            Ok(t) => t,
+            Err(e) if e.contains("failed: 5 ") => return eprintln!("skipped: {e}"),
+            Err(e) => panic!("{e}"),
+        };
+        assert!(wait_frames(&f1, 0));
+        let (c2, _f2, s2) = counting(&n);
+        let err = SchedulerTrace::start(c2, ncpu(), s2)
+            .err()
+            .expect("same-name start must be refused");
+        assert!(err.contains("in use"), "{err}");
+        assert!(session_running(&n), "the live session was stopped");
+        let before = f1.load(Ordering::SeqCst);
+        assert!(
+            wait_frames(&f1, before + 2),
+            "the live session keeps collecting"
+        );
+        first.stop();
+        assert!(!session_running(&n));
+    }
+
+    /// Finding 14: an orphan of a crashed run (same name, nobody holding the ownership token) is
+    /// stopped by name and replaced.
+    #[test]
+    fn same_name_orphan_is_recovered() {
+        let n = format!("Thermo Test Orphan {}", std::process::id());
+        let _cleanup = Cleanup(vec![n.clone()]);
+        let mut control = CONTROLTRACE_HANDLE::default();
+        let flags =
+            EVENT_TRACE_FLAG_PROCESS.0 | EVENT_TRACE_FLAG_THREAD.0 | EVENT_TRACE_FLAG_CSWITCH.0;
+        let r = start_raw(&n, flags, ncpu(), 64, &mut control);
+        if r.0 == 5 {
+            return eprintln!("skipped: not elevated");
+        }
+        assert_eq!(r, ERROR_SUCCESS, "fabricating the orphan");
+        assert!(session_running(&n));
+        let (c, f, sink) = counting(&n);
+        let mut t = SchedulerTrace::start(c, ncpu(), sink).expect("orphan is recovered");
+        assert!(wait_frames(&f, 0));
+        t.stop();
+        assert!(!session_running(&n));
     }
 }

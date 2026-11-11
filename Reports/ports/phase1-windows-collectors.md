@@ -293,9 +293,13 @@ was sent. `logman query -ets` showed no Thermo session at the end; every started
 - `ADL2_New_QueryPMLogData_Get` was used from an elevated SSH (session 0-like, no desktop on the adapter): all
   ADL adapter indices report "inactive" there, so `Active_Get` is not used as a filter. To re-verify from the
   real LocalSystem service in phase 2.
-- All Thermo sessions share one `SESSION_GUID`: a second Thermo session under another name (e.g. `thermo-probe
-  --trace` while the service traces) fails with 183 `ERROR_ALREADY_EXISTS` and stop-by-name cannot clear it
-  (found in review round 1; derive the GUID from the name in phase 2).
+- ~~All Thermo sessions share one `SESSION_GUID`~~ — fixed in review round 2 (finding 14): the GUID is derived
+  from the session name, a `Global\Thermo-ETW-<guid>` ownership token tells a live owner (refused, never stopped)
+  from an orphan (stopped by name and replaced), and `thermo-probe --trace` uses its own session
+  "Thermo Probe Trace" (`--session NAME`), so it runs alongside the collector's "Thermo Scheduler Trace".
+- DPC/ISR overlays: held until the CPU's next non-interval event proves no enclosing interval can follow; hard
+  bound 1 024 per CPU, beyond which the uncertain gap is Unassigned and counted (`overlay_overflows`; round 2,
+  finding 11).
 - After an ETW loss every thread/process is re-verified lazily from the live kernel (one `OpenThread` + one
   `OpenProcess` per distinct thread/process seen next); a thread that exited meanwhile is Unassigned.
 - `TraceSetInformation(TraceSystemTraceEnableFlagsInfo)` is applied in addition to `EnableFlags` (both succeed

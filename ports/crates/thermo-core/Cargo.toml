@@ -25,3 +25,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security_Authorization",
   "Win32_System_Threading",
 ] }
+
+[features]
+# Fail-injection points for tests of dependent crates (private_files::test_hooks).
+test-hooks = []

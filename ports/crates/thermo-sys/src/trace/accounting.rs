@@ -35,9 +35,12 @@ pub const DPC: u32 = 3;
 /// Bound on frames kept open (a CPU running ahead of the closing boundary). 1024 × 250 ms = 256 s;
 /// an event further ahead than that is treated as a bad timestamp and ignored.
 const MAX_OPEN_FRAMES: u64 = 1024;
-/// Bound on remembered DPC/ISR overlays per CPU inside the current thread segment (they only matter
-/// until their enclosing interval arrives, i.e. microseconds; the oldest are dropped first).
-const MAX_OVERLAYS: usize = 64;
+/// Hard bound on remembered DPC/ISR overlays per CPU. Overlays are kept until no enclosing interval
+/// can still refer to them — a later interval never starts before the CPU's newest non-interval
+/// event (`settled`) or the closed-frame horizon — so normally only the completed children of the
+/// DPC in progress are held. Beyond the bound the two oldest are coalesced and the gap between
+/// them becomes Unassigned (counted in `overlay_overflows`), never silently re-claimable.
+const MAX_OVERLAYS: usize = 1024;
 
 #[derive(Debug, Clone, Copy)]
 struct CpuState {
@@ -74,6 +77,10 @@ pub struct AccountingCounters {
     pub unknown_threads: u64,
     pub bad_cpu: u64,
     pub bad_timestamps: u64,
+    /// DPC/ISR overlays coalesced because a CPU exceeded `MAX_OVERLAYS` unresolved nested
+    /// intervals; each made the gap between two coalesced intervals Unassigned.
+    #[serde(default)]
+    pub overlay_overflows: u64,
 }
 
 pub struct Accountant {
@@ -375,6 +382,12 @@ impl Accountant {
             if lo < end {
                 // Claim the gaps between earlier (more deeply nested) overlays; no allocation.
                 let mut ov = std::mem::take(&mut self.overlays[cpu]);
+                // No interval reported from now on starts before `settled` (only DPC/ISR events
+                // are logged inside a running DPC/ISR): ranges ending there are done.
+                let floor = c.settled.max(horizon);
+                if ov.first().is_some_and(|&(_, e)| e <= floor) {
+                    ov.retain(|&(_, e)| e > floor);
+                }
                 let mut at = lo;
                 for &(s, e) in &ov {
                     if e <= at || s >= end {
@@ -392,7 +405,14 @@ impl Accountant {
                 let pos = ov.partition_point(|&(s, _)| s < lo);
                 ov.insert(pos, (lo, end));
                 if ov.len() > MAX_OVERLAYS {
+                    // Coalesce the two oldest: the gap between them may belong to an enclosing
+                    // interval not yet reported or to the thread — unknown, so Unassigned.
+                    let (s0, e0) = ov[0];
+                    let (s1, e1) = ov[1];
+                    self.transfer(cpu, e0, s1, c.seg_owner, UNASSIGNED);
+                    ov[1] = (s0, e1);
                     ov.remove(0);
+                    self.counters.overlay_overflows += 1;
                 }
                 self.overlays[cpu] = ov;
             }
@@ -856,6 +876,122 @@ mod tests {
         assert_eq!(share(f, 0, OwnerKind::Application, 1), P - 35 * MS);
     }
 
+    /// Round 2, finding 11 (executed sequence): 65 one-microsecond ISRs, then their enclosing DPC.
+    /// A bounded overlay list must not forget an inner interval and let the DPC claim it again.
+    #[test]
+    fn sixty_five_nested_isrs_are_not_double_counted() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let p1 = app(&mut a, 1);
+        a.switch(0, 0, u32::MAX, 10, p1);
+        for i in 0..65u64 {
+            a.interval(0, 1_000_000 + i * 2_000, 1_001_000 + i * 2_000, INTERRUPT);
+        }
+        a.interval(0, 1_000_000, 1_200_000, DPC);
+        a.switch(0, P, 10, 10, p1);
+        let f = &a.take_ready()[0];
+        check_frame(f, 1).unwrap();
+        assert_eq!(share(f, 0, OwnerKind::Application, 1), 249_800_000);
+        assert_eq!(share(f, 0, OwnerKind::Interrupt, 0), 65_000);
+        assert_eq!(share(f, 0, OwnerKind::Dpc, 0), 135_000);
+        assert_eq!(share(f, 0, OwnerKind::Unassigned, 0), 0);
+        assert_eq!(a.counters.late_events, 0);
+        assert_eq!(a.counters.overlay_overflows, 0);
+    }
+
+    /// Finding 11 across a frame boundary: 65 ISRs inside a DPC that straddles 250 ms.
+    #[test]
+    fn sixty_five_nested_isrs_across_a_frame_boundary() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let p1 = app(&mut a, 1);
+        a.switch(0, 0, u32::MAX, 10, p1);
+        let d0 = P - 100_000; // DPC [249.9 ms, 250.1 ms)
+        for i in 0..65u64 {
+            a.interval(
+                0,
+                d0 + 20_000 + i * 2_500,
+                d0 + 21_000 + i * 2_500,
+                INTERRUPT,
+            );
+        }
+        assert!(
+            a.take_ready().is_empty(),
+            "only interval events passed the boundary"
+        );
+        a.interval(0, d0, d0 + 200_000, DPC);
+        a.switch(0, 2 * P, 10, 10, p1);
+        let frames = a.take_ready();
+        assert_eq!(frames.len(), 2);
+        for f in &frames {
+            check_frame(f, 1).unwrap();
+        }
+        // ISRs i = 0..=31 end before 250 ms (d0 + 21 000 + 31·2 500 = P − 1 500); i = 32 starts at
+        // P + 0 and the rest follow: 32 µs of ISR in frame 0, 33 µs in frame 1.
+        let isr: Vec<u64> = frames
+            .iter()
+            .map(|f| share(f, 0, OwnerKind::Interrupt, 0))
+            .collect();
+        let dpc: Vec<u64> = frames
+            .iter()
+            .map(|f| share(f, 0, OwnerKind::Dpc, 0))
+            .collect();
+        assert_eq!(isr, [32_000, 33_000]);
+        assert_eq!(dpc, [100_000 - 32_000, 100_000 - 33_000]);
+        assert_eq!(share(&frames[0], 0, OwnerKind::Application, 1), P - 100_000);
+        assert_eq!(share(&frames[1], 0, OwnerKind::Application, 1), P - 100_000);
+        assert_eq!(a.counters.late_events + a.counters.overlay_overflows, 0);
+    }
+
+    /// Beyond the hard per-CPU bound the uncertain gap between the coalesced inner intervals is
+    /// made Unassigned and counted — never claimed twice, never silently given to the DPC.
+    #[test]
+    fn overlay_overflow_is_explicit_and_never_double_counts() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let p1 = app(&mut a, 1);
+        a.switch(0, 0, u32::MAX, 10, p1);
+        let n = MAX_OVERLAYS as u64 + 100;
+        let d0 = 1_000_000;
+        for i in 0..n {
+            a.interval(0, d0 + 1_000 + i * 2_000, d0 + 2_000 + i * 2_000, INTERRUPT);
+        }
+        let d1 = d0 + 1_000 + n * 2_000;
+        a.interval(0, d0, d1, DPC);
+        a.switch(0, P, 10, 10, p1);
+        let f = &a.take_ready()[0];
+        check_frame(f, 1).unwrap();
+        let (isr, dpc, un) = (
+            share(f, 0, OwnerKind::Interrupt, 0),
+            share(f, 0, OwnerKind::Dpc, 0),
+            share(f, 0, OwnerKind::Unassigned, 0),
+        );
+        assert_eq!(isr, n * 1_000, "every ISR charged exactly once");
+        assert_eq!(isr + dpc + un, d1 - d0, "the DPC's span, nothing more");
+        assert!(un > 0 && a.counters.overlay_overflows > 0);
+        assert_eq!(share(f, 0, OwnerKind::Application, 1), P - (d1 - d0));
+    }
+
+    /// Overlays are dropped once a non-interval event proves no enclosing interval can still come,
+    /// so a long thread segment with many separate ISRs keeps the list tiny (no overflow).
+    #[test]
+    fn overlays_are_pruned_once_settled() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let p1 = app(&mut a, 1);
+        a.switch(0, 0, u32::MAX, 10, p1);
+        for i in 0..10_000u64 {
+            let t = 1_000 + i * 20_000;
+            a.interval(0, t, t + 1_000, INTERRUPT);
+            a.observe(0, t + 10_000); // e.g. a thread event in thread context
+            assert!(a.overlays[0].len() <= 1);
+        }
+        a.switch(0, 5 * P, 10, 10, p1);
+        let frames = a.take_ready();
+        let isr: u64 = frames
+            .iter()
+            .map(|f| share(f, 0, OwnerKind::Interrupt, 0))
+            .sum();
+        assert_eq!(isr, 10_000 * 1_000);
+        assert_eq!(a.counters.overlay_overflows, 0);
+    }
+
     /// Review phase 1, finding 4 (executed sequence): a non-switch event after a missed switch does
     /// not prove the old thread kept running, so the uncertain time is Unassigned, never A's.
     #[test]
@@ -926,15 +1062,22 @@ mod tests {
                 tid = new_tid;
                 match next() % 4 {
                     0 => {
-                        // DPC with a nested ISR, possibly straddling a frame boundary.
+                        // DPC with 0–80 nested ISRs (round 2, finding 11: more than the old
+                        // 64-entry overlay bound), possibly straddling a frame boundary.
                         let d0 = t + 1 + next() % 500_000;
-                        let i0 = d0 + 1 + next() % 100_000;
-                        let i1 = i0 + 1 + next() % 50_000;
-                        let d1 = i1 + 1 + next() % 100_000;
-                        stream.push(Ev::Iv(i0, i1, INTERRUPT));
+                        let mut at = d0;
+                        let mut nested = 0;
+                        for _ in 0..next() % 81 {
+                            let i0 = at + 1 + next() % 5_000;
+                            let i1 = i0 + 1 + next() % 2_000;
+                            stream.push(Ev::Iv(i0, i1, INTERRUPT));
+                            isr_total += i1 - i0;
+                            nested += i1 - i0;
+                            at = i1;
+                        }
+                        let d1 = at + 1 + next() % 100_000;
                         stream.push(Ev::Iv(d0, d1, DPC));
-                        isr_total += i1 - i0;
-                        dpc_total += (d1 - d0) - (i1 - i0);
+                        dpc_total += (d1 - d0) - nested;
                         t = d1;
                     }
                     1 => {
