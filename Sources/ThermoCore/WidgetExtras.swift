@@ -14,14 +14,19 @@ public struct PowerBin:Codable,Sendable {
  public init(id:UInt64,values:PowerValues?,coveredSeconds:Double){self.id=id;self.values=values;self.coveredSeconds=coveredSeconds}
 }
 public struct PowerSnapshot:Codable,Sendable {
- public var source="powermetrics",estimated=true
+ /// "powermetrics" (estimated) on a Mac; a Windows or Linux host names its own source and may measure.
+ public var source=PowerSnapshot.appleSource,estimated=true
  public var values:PowerValues?
  public var ageSeconds:Double?
  public var coveredSeconds=0.0
  public var history:[PowerBin]=[]
  public init(){}
+ public static let appleSource="powermetrics"
+ public var isAppleEstimate:Bool{source==Self.appleSource}
+ /// ANE is an Apple Silicon component: shown for a Mac, or when another host reports a nonzero value.
+ public var showsANE:Bool{isAppleEstimate || (values?.ane ?? 0)>0}
  public func validate()throws {
-  guard source=="powermetrics",estimated,ageSeconds.map({$0.isFinite && (0...86400).contains($0)}) ?? true,coveredSeconds.isFinite,(0...5.001).contains(coveredSeconds),history.count<=30,Set(history.map(\.id)).count==history.count else{throw WireError.invalid}
+  guard SourceLabel.valid(source),ageSeconds.map({$0.isFinite && (0...86400).contains($0)}) ?? true,coveredSeconds.isFinite,(0...5.001).contains(coveredSeconds),history.count<=30,Set(history.map(\.id)).count==history.count else{throw WireError.invalid}
   try values?.validate()
   for bin in history{guard bin.coveredSeconds.isFinite,(0...10.001).contains(bin.coveredSeconds) else{throw WireError.invalid};try bin.values?.validate()}
  }

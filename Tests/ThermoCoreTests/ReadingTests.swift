@@ -290,4 +290,22 @@ final class ReadingTests:XCTestCase {
   let decodedRow=try JSONDecoder().decode(MinuteRow.self,from:Data(oldRow.utf8))
   try decodedRow.validate();XCTAssertNil(decodedRow.gpuMemAlloc);XCTAssertNil(decodedRow.gpuMemAllocMax)
  }
+ // 0.15.1: jittered sample weights made a fully busy second average 100.00000000000001. The trend peak
+ // built from it failed the Mac's own SharedSnapshot.validate, so the Mac shared nothing until load dropped.
+ func testFullyBusySecondWithJitteredWeightsStaysAtOneHundred()throws{
+  let weights=[0.272,0.271,0.294,0.242]
+  XCTAssertGreaterThan(weights.reduce(0.0){$0+100*$1}/weights.reduce(0,+),100,"the series must produce the float dust")
+  var a=SecondAggregator(),t=1_800_000_000.0
+  for w in weights{XCTAssertNil(a.add(Sample(unix:t,weight:w,cpu:100,gpu:100,cpuTemp:150,power:2000)));t+=0.25}
+  let r=try XCTUnwrap(a.add(Sample(unix:1_800_000_001,weight:0.25,gpu:0)))
+  XCTAssertEqual(r.gpu,100);XCTAssertEqual(r.cpu,100);XCTAssertEqual(r.cpuTemp,150);XCTAssertEqual(r.power,2000);try r.validate()
+  XCTAssertLessThanOrEqual(r.gpu!,r.gpuMax!)
+  var trends=TrendRing();trends.add(r);let point=try XCTUnwrap(trends.points.first);XCTAssertEqual(point.gpuPeak,100);try point.validate()
+  var s=SharedSnapshot();s.host.id=UUID().uuidString;s.session=UUID().uuidString;s.host.cores=1;s.host.groups=[CoreGroupInfo(name:"CPU",ids:[0])]
+  s.sampleUnix=r.t;s.cores=[CoreReading(id:0,live:100,rolling:100,sampleCoverage:1,shares:[])];s.trends=trends.points;try s.validate()
+  // Minute rows average seconds with fractional weights the same way.
+  var m=MinuteAggregator();var busy=r;busy.covered=0.1
+  for i in 0..<10{busy.t=1_800_000_040+Double(i);XCTAssertNil(m.add(busy))}
+  var next=r;next.t=1_800_000_060;let row=try XCTUnwrap(m.add(next));XCTAssertEqual(row.gpu,100);XCTAssertEqual(row.cpu,100);try row.validate()
+ }
 }

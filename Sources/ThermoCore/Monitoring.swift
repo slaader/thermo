@@ -19,7 +19,7 @@ public struct MemoryBreakdown: Codable, Sendable, Equatable {
  public func validate() throws {
   guard total>0,total<=1<<50,used<=total,[gpuHeld,gpuActive,gpuLimit,compressed,wired,cached,free].allSatisfy({validBytes($0,within:total)}),
         gpuActive.map({$0 <= (gpuHeld ?? total)}) ?? true,validBytes(swapUsed,within:nil),pressure.map(MemoryPressure.levels.contains) ?? true,
-        gpuLimitSource.map({["sysctl","metalRecommended","default75Percent"].contains($0)}) ?? true else{throw WireError.invalid}
+        gpuLimitSource.map(SourceLabel.valid) ?? true else{throw WireError.invalid}
  }
 }
 
