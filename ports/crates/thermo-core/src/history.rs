@@ -539,7 +539,12 @@ mod tests {
     #[test]
     fn gpu_rolling_restarts_on_scan_end_gap_over_two_and_a_half_seconds() {
         const S: u64 = 1_000_000_000;
-        for (gap_ms, restarted) in [(2_400u64, false), (2_500, false), (2_600, true), (3_000, true)] {
+        for (gap_ms, restarted) in [
+            (2_400u64, false),
+            (2_500, false),
+            (2_600, true),
+            (3_000, true),
+        ] {
             for interval_ms in [250u64, 500, 1_000] {
                 let mut h = HistoryBins::new(1);
                 h.add_gpu_interval(49 * S, 50 * S, 100.0);
