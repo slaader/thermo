@@ -770,6 +770,44 @@ impl HostModel {
                 });
             }
         }
+        // Every selected process that is still alive has a row, also with no CPU time in the window
+        // or no trace (Mac `publishShared`: `info != nil || memory.status != -2`). So a viewer that
+        // sees its echoed selection without a row knows the process ended (Mac 0.15.2: the focus
+        // returns to the whole machine), and a quiet live process is never mistaken for an ended one.
+        let live_totals = self.rolling.live_totals();
+        for id in &selections {
+            if s.processes
+                .iter()
+                .any(|p| s.owners[p.owner as usize].identity == *id)
+            {
+                continue;
+            }
+            let Some(p) = self.procs.get(&(id.pid, id.birth)) else {
+                continue;
+            };
+            let owner = match s.owners.iter().position(|o| o.identity == *id) {
+                Some(i) => i as i64,
+                None => {
+                    s.owners.push(OwnerInfo::new(id.clone(), &p.name));
+                    s.owners.len() as i64 - 1
+                }
+            };
+            let live = if trace {
+                live_totals
+                    .get(&OwnerKey::from_identity(id))
+                    .copied()
+                    .unwrap_or(0.0)
+            } else {
+                p.cpu_cores.unwrap_or(0.0)
+            };
+            s.processes.push(ProcessReading {
+                owner,
+                live: live.clamp(0.0, cores),
+                rolling: 0.0,
+                gpu_percent: None,
+                memory_bytes: None,
+            });
+        }
         // GPU per process and windows (Mac: gpuProcessWindow.query at the dashboard window).
         let gpu_fresh = last.gpu.is_ok()
             && self.last_gpu_scan > 0
@@ -1720,5 +1758,65 @@ pub(crate) mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    /// Mac 0.15.2 (focused process ended): a selected process that is alive always has a row —
+    /// quiet (no CPU in the window), without trace, and in the shared snapshot — and an ended one
+    /// has none while its selection is still echoed, which is how a viewer confirms the end.
+    #[test]
+    fn selected_process_row_means_alive() {
+        let (mut m, dir) = model_tagged(4, "focus-gone");
+        let quiet = OwnerIdentity::new(4, 1_761_000_000_000_000, "application"); // "System" row in the scan, no trace time as an app
+        m.trace_running = true;
+        let base = 7_000_000_000_037u64;
+        for i in 0..20u64 {
+            m.ingest_sample(
+                &sample(i, base + i * 250_000_000, 4),
+                100.0 + i as f64 * 0.25,
+            );
+            if i >= 4 {
+                assert!(m.ingest_trace(&trace_frame(i, base + 3_000_017 + (i - 4) * FRAME_NS, 4)));
+            }
+        }
+        for extended in [false, true] {
+            let s = m.shared(std::slice::from_ref(&quiet), extended).unwrap();
+            assert!(s.selections.contains(&quiet));
+            let row = s
+                .processes
+                .iter()
+                .find(|p| s.owners[p.owner as usize].identity == quiet);
+            assert!(row.is_some(), "quiet live selection keeps its row");
+        }
+        // Counters only (trace off): the row is still there.
+        m.trace_stopped();
+        let s = m.shared(std::slice::from_ref(&quiet), false).unwrap();
+        assert!(s
+            .processes
+            .iter()
+            .any(|p| s.owners[p.owner as usize].identity == quiet));
+        // The process ends: next scans do not list it; the selection is echoed without a row.
+        for i in 20..30u64 {
+            let mut x = sample(i, base + i * 250_000_000, 4);
+            if let Avail::Ok(list) = &mut x.processes {
+                list.retain(|p| p.pid != 4);
+            }
+            m.ingest_sample(&x, 100.0 + i as f64 * 0.25);
+        }
+        let s = m.shared(std::slice::from_ref(&quiet), false).unwrap();
+        assert!(s.selections.contains(&quiet));
+        assert!(
+            !s.processes
+                .iter()
+                .any(|p| s.owners[p.owner as usize].identity == quiet),
+            "ended: no row"
+        );
+        let ui = m
+            .snapshot(&view(10, vec![quiet.clone()], true, true))
+            .unwrap();
+        assert!(!ui
+            .processes
+            .iter()
+            .any(|p| ui.owners[p.owner as usize].identity == quiet));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -26,7 +26,9 @@ export interface HistoryBin {
   /** Load of the selected core and its owner breakdown (from CoreHistory). */
   coreLoad?: number; attribution?: BreakdownRow[]; compacted: boolean; traceCovered: number;
 }
-export interface Selected { key: string; pid: number; birth: string }
+/** The focused process. `name` is remembered at focus time, so the banner never degrades to
+ *  "PID n · PID n" once the host stops listing it. */
+export interface Selected { key: string; pid: number; birth: string; name?: string }
 
 export interface View {
   s: SharedSnapshot;
@@ -230,7 +232,7 @@ export class Presentation {
   private focus(s: SharedSnapshot, selected: Selected, metrics: ProcessMetric[], weight: number): Focus {
     const index = s.owners.findIndex((o) => ownerKey(o.identity) === selected.key);
     const row = index >= 0 ? s.processes.find((p) => p.owner === index) : undefined;
-    const name = index >= 0 ? s.owners[index].name : `PID ${selected.pid}`;
+    const name = index >= 0 ? s.owners[index].name : selected.name || `PID ${selected.pid}`;
     const owner = (id: OwnerIdentity): boolean => ownerKey(id) === selected.key;
     const window = s.gpuWindows?.find((w) => w.seconds === s.windowSeconds);
     const gpu = window ? (window.consumers.find((c) => owner(c.owner))?.percent ?? 0) : s.gpuWindowSeconds === s.windowSeconds ? row?.gpuPercent : undefined;

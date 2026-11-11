@@ -5,6 +5,7 @@
 import { Painter, Theme, inside, maxX, maxY, midX, rect, type R } from "./draw";
 import { tr } from "./i18n";
 import type { BreakdownRow, CoreMetric, Focus, ProcessMetric, ProcessSort, Selected, View } from "./model";
+import { activeNote, hostIsMac, type Note } from "./focusgone";
 import { ProcessOrder } from "./model";
 import {
   accent, badTint, blendBlack, bytesTB, cpuTint, finite, gib, gpuTint, loadTint, memText, memTint, niceCeil, okTint, pct,
@@ -62,6 +63,8 @@ export class Dashboard {
   /** New data: re-rank rows (at most every 5 s, never while held). */
   update(view: View): void {
     this.view = view;
+    // A selected history column that aged out of the 30 shown returns the bubble to live.
+    if (this.selectedHistory !== undefined && !view.history.some((h) => h.id === this.selectedHistory)) this.selectedHistory = undefined;
     const effective: ProcessSort = !view.traceAvailable && this.state.sort === "rolling" ? "live" : this.state.sort;
     const frozen = this.state.freeze || this.hover || view.time < this.lastInteraction + 1000;
     this.rows = this.order.rows(view.rolling.processes, effective, this.state.ascending, view.time, frozen);
@@ -94,12 +97,16 @@ export class Dashboard {
     if (v.memoryTotal > 0) parts.push(v.windows ? `${gib(v.memoryTotal)} RAM` : tr(`${gib(v.memoryTotal)} sjednocené paměti`, `${gib(v.memoryTotal)} unified memory`));
     parts.push(tr(`měření ${v.sampleHz} Hz`, `sampling ${v.sampleHz} Hz`));
     const f = this.focus;
+    const mac = hostIsMac(v.s.host.os);
+    const note = activeNote(this.note, performance.now());
     if (f) {
       const textValue = tr("Zobrazen jen proces ", "Showing only process ") + f.name + ` · PID ${f.pid} · ` +
-        tr("klik na řádek znovu nebo „Všechny procesy“ = celé PC", "click the row again or “All processes” = whole PC");
+        (mac ? tr("klik na řádek znovu nebo „Všechny procesy“ = celý Mac", "click the row again or “All processes” = whole Mac")
+          : tr("klik na řádek znovu nebo „Všechny procesy“ = celé PC", "click the row again or “All processes” = whole PC"));
       p.box(rect(20, 57, 10, 10), rgba(processPalette[f.color]), 5);
       p.label(textValue, 36, 55, 12, t.ink, 600, 800);
-    } else p.label(parts.join(" · "), 20, 58, 11, t.muted, 400, 820);
+    } else if (note) p.label(note, 20, 56, 12, t.ink, 600, 820);
+    else p.label(parts.join(" · "), 20, 58, 11, t.muted, 400, 820);
     if (v.selected && !v.selectedReady) p.label(tr("Načítání vybraného procesu…", "Loading selected process…"), 850, 58, 11, t.muted, 400, 330, true);
     else {
       // Mac: "<connection state> · stáří n s" for another host (orange when over 2 s).
@@ -645,6 +652,8 @@ export class Dashboard {
     p.label(this.versionLabel, 700, y + 20, 10, t.muted, 400, 480, true);
   }
   versionLabel = "Thermo";
+  /** "Process … ended at HH:MM — showing the whole PC/Mac." for 10 s after an auto-return. */
+  note?: Note;
   /** Shown instead of a dashboard while the selected host has no data (name · connection state). */
   pending?: string;
   /** Drop the shown host's data (another host was selected). */
@@ -761,7 +770,7 @@ export class Dashboard {
         const hh = this.historyHits.find((h) => inside(h[0], x, y));
         const br = this.bubbleRowHits.find((h) => inside(h[0], x, y));
         if (hh) this.selectedHistory = hh[1];
-        else if (br) this.toggleProcess(br[1].key, br[1].pid, br[1].birth);
+        else if (br) this.toggleProcess(br[1].key, br[1].pid, br[1].birth, br[1].name);
       }
       this.cb.changed();
       return;
@@ -782,11 +791,11 @@ export class Dashboard {
       return;
     }
     const row = this.rowHits.find((h) => inside(h[0], x, y));
-    if (row) { const m = row[1]; this.toggleProcess(m.key, m.pid, m.birth); this.cb.changed(); }
+    if (row) { const m = row[1]; this.toggleProcess(m.key, m.pid, m.birth, m.name); this.cb.changed(); }
   }
-  private toggleProcess(key: string, pid: number, birth: string): void {
+  private toggleProcess(key: string, pid: number, birth: string, name?: string): void {
     const same = this.view?.selected?.key === key;
-    this.cb.select(same ? undefined : { key, pid, birth });
+    this.cb.select(same ? undefined : { key, pid, birth, name });
   }
   wheel(x: number, y: number, deltaY: number, pixels: boolean): boolean {
     if (this.diskScrollMax > 0 && inside(this.disksRect, x, y)) {

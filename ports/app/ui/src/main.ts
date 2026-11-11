@@ -6,6 +6,7 @@ import { DASHBOARD, Dashboard } from "./dashboard";
 import { Painter, Theme } from "./draw";
 import { setLanguage, text, tr } from "./i18n";
 import { Presentation, type Selected } from "./model";
+import { FocusWatch, NOTE_MS, goneNote, hostIsMac } from "./focusgone";
 import { captionButtons, dragRegion, el, icons, segmented, svg } from "./widgets";
 import { ownerKey, parseWire, type CoreHistory, type SharedSnapshot } from "./wire";
 
@@ -194,10 +195,27 @@ interface Pending { pending: true; host: { id: string; name: string }; portStatu
 function showPending(p: Pending): void {
   if (latest) { presentation.select(undefined); selectCore(undefined); presentation.coreHistory = undefined; }
   latest = undefined;
+  dash.note = undefined;
+  focusWatch.reset();
   const state = tr(p.portStatus?.state ?? "", p.portStatus?.stateEn ?? p.portStatus?.state ?? "") || tr("Připojování…", "Connecting…");
   dash.clear(`${p.host.name || tr("Hostitel", "Host")} · ${state}`);
   texts();
   schedule();
+}
+/** Drops a focus whose process ended (confirmed by its identity, after a grace) — see focusgone.ts. */
+const focusWatch = new FocusWatch();
+let noteTimer: number | undefined;
+function watchFocus(s: SharedSnapshot): void {
+  const v = dash.view;
+  const f = v?.focus;
+  const gone = !!f && v?.selectedReady === true && f.memoryState === "gone";
+  const endedAt = focusWatch.observe(presentation.selected?.key, gone, performance.now(), Date.now());
+  if (endedAt === undefined || !f) return;
+  const en = settings.language === "en";
+  dash.note = { text: goneNote(f.name, f.pid, endedAt, hostIsMac(s.host.os), en), until: performance.now() + NOTE_MS };
+  select(undefined);
+  clearTimeout(noteTimer);
+  noteTimer = window.setTimeout(() => schedule(), NOTE_MS + 50);
 }
 function accept(textValue: string): void {
   const raw = parseWire<SharedSnapshot | Pending>(textValue);
@@ -210,6 +228,7 @@ function accept(textValue: string): void {
   if (hostChanged) texts();
   dash.versionLabel = versionLabel();
   dash.update(presentation.view(withSelection(s)));
+  watchFocus(s);
   schedule();
 }
 await api.onSettings((next) => {
@@ -239,7 +258,7 @@ Object.assign(globalThis, {
     select(name: string | null): boolean {
       if (!name) { select(undefined); return true; }
       const owner = latest?.owners.find((o) => o.name === name && o.identity.kind === "application");
-      if (owner) select({ key: ownerKey(owner.identity), pid: owner.identity.pid, birth: owner.identity.birth });
+      if (owner) select({ key: ownerKey(owner.identity), pid: owner.identity.pid, birth: owner.identity.birth, name: owner.name });
       return !!owner;
     },
     core(id: number | null): void {

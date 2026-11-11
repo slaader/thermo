@@ -234,3 +234,41 @@ New-NetFirewallRule -DisplayName "Thermo (TCP 49286)" -Direction Inbound -Protoc
 - Consider `serde_json/float_roundtrip` in thermo-wire so Rust parses doubles exactly like Swift (validator
   parity on the viewer side).
 - Settings → Hosts "Aktualizovat všechny…" (Update all) and the update switches stay disabled until phase 3.
+
+## Focused process ended (mirror of Mac 0.15.2) — 2026-11-12
+
+Bug (Mac and port): focusing a process (click a row) and letting it exit left the main window on the
+dead PID for good — cards "—", banner "PID n · PID n". Now, as on the Mac:
+
+1. **Confirmed end → whole machine + note.** A focus is dropped only when the shown host *confirms*
+   the end by identity: the snapshot echoes the selection `(pid, birth)` in `selections` and no
+   longer lists it (`Focus.memoryState == "gone"`). Not when the process is merely unreadable
+   (protected / another user's: the row stays, memory "—", state `denied`), when its birth is not
+   verifiable (`unverified`), or when the host is too old to echo selections or has no sample rate
+   (`olderHost`). The confirmation must hold for ≥ 2 s **and** ≥ 2 snapshots
+   (`ui/src/focusgone.ts`, `FocusWatch`); then the selection is cleared (also on the source, so a
+   remote host stops following it) and the banner shows for 10 s:
+   CZ "Proces <name> (PID n) skončil v HH:MM — zobrazuji celý počítač." / EN "Process <name> (PID n)
+   ended at HH:MM — showing the whole PC." — "celý Mac" / "the whole Mac" when the shown host is a Mac
+   (HH:MM = when the end was first seen). Works the same for this PC and for a remote host; a host
+   switch clears a pending note.
+2. **Name remembered at focus time.** `Selected.name` is set from the clicked row (process table and
+   core-detail rows); the banner falls back to it, never to "PID n · PID n".
+3. **Other owner-keyed selections.** The core-detail bubble's selected 10 s history column returns to
+   live when the column ages out of the 30 shown; its process rows select with the remembered name like
+   the table. (Cores themselves cannot disappear; a host switch already resets core and process focus.)
+
+Backend (`adapter.rs`): a selected process that is still alive now **always** has a process row —
+also with no CPU in the window, without the trace, and in the shared snapshot (Mac `publishShared`:
+`info != nil || memory.status != -2`). Before, a quiet selected process had no row while the trace ran,
+which a viewer would now have taken for an ended process. An ended selection keeps being echoed
+without a row (unchanged), so Macs and PCs viewing this PC see the end the same way.
+
+Tests: `node --test "ui/test/*.test.ts"` (`npm test`, 5 cases: grace + two snapshots, reappearing /
+unreadable process resets the grace, a single late snapshot never drops, new selection resets, CZ/EN ×
+PC/Mac texts); Rust `selected_process_row_means_alive` (fails without the backend change: a quiet live
+selection had no row). Checks: Mac `cargo test --workspace` 263 passed, clippy clean, `tsc` clean;
+PC `cargo test -p thermo-app`, clippy, `tsc`, `npm test` and `npx tauri build --no-bundle` in
+`D:\thermo-dev\app` (`target\release\Thermo.exe`, not installed — the installed build 117 and its
+ThermoCollector service own the pipe name and port 49286, so no live run was made). Not verified in a
+real window (as before, no desktop session was used).
