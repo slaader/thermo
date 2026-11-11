@@ -21,6 +21,7 @@
 
 pub mod fsutil;
 pub mod layout;
+pub mod policy;
 pub mod proto;
 pub mod sim;
 pub mod store;

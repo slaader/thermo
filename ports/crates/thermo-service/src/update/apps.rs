@@ -49,6 +49,23 @@ pub fn unregister(id: u64) {
     }
 }
 
+/// The connected apps (nothing is sent).
+pub fn list() -> Vec<AppSession> {
+    let Ok(a) = APPS.lock() else {
+        return vec![];
+    };
+    let mut out: Vec<AppSession> = Vec::new();
+    for app in a.iter() {
+        if !out.iter().any(|x| x.pid == app.pid) {
+            out.push(AppSession {
+                pid: app.pid,
+                session: app.session,
+            });
+        }
+    }
+    out
+}
+
 /// Tells every connected app to quit for update `run_id`; returns who was told.
 pub fn quit_all(run_id: &str) -> Vec<AppSession> {
     let m = ServerMessage::UpdateQuit {

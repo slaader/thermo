@@ -283,6 +283,62 @@ pub fn run_bounded(exe: &Path, args: &[&str], timeout: Duration) -> Result<(i32,
     }
 }
 
+/// The boot-time recovery task `\Thermo\UpdateRecovery` (SYSTEM, at start-up) running the protected
+/// entry point: created right before the downgrade fallback removes the product (no service exists
+/// until the reinstall), removed when no transaction is pending. Real installation only.
+pub fn recovery_task(l: &Layout, create: bool) {
+    if l.simulate() {
+        return;
+    }
+    let schtasks = system32().join("schtasks.exe");
+    let entry = l.bin().join(super::layout::RECOVER_EXE);
+    let tr = format!("{} --update-recover", entry.display());
+    let args: Vec<&str> = if create {
+        vec![
+            "/Create",
+            "/F",
+            "/RU",
+            "SYSTEM",
+            "/SC",
+            "ONSTART",
+            "/RL",
+            "HIGHEST",
+            "/TN",
+            r"Thermo\UpdateRecovery",
+            "/TR",
+            &tr,
+        ]
+    } else {
+        vec!["/Delete", "/F", "/TN", r"Thermo\UpdateRecovery"]
+    };
+    let r = run_bounded(&schtasks, &args, Duration::from_secs(30));
+    if create {
+        l.log(&format!("boot-time recovery task: {r:?}"));
+    }
+}
+
+/// The package open with only read sharing: nobody can write, replace or delete it while held.
+fn hold(package: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1)
+        .open(package)
+        .map_err(|e| format!("{}: {e}", package.display()))
+}
+
+/// Which build a journaled package must be.
+fn expected<'a>(package: &Path, j: &'a Journal) -> &'a InstalledVersion {
+    if j.from_package
+        .as_deref()
+        .is_some_and(|p| same_file(Path::new(p), package))
+    {
+        &j.from
+    } else {
+        &j.to
+    }
+}
+
 fn delete_at_reboot(p: &Path) {
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
     let w = wide(&p.display().to_string());
@@ -548,6 +604,9 @@ pub struct WinEffects {
     /// Test hook: seconds to wait before the health check.
     pub health_delay: Option<f64>,
     launched: RefCell<Vec<(u32, u64)>>,
+    /// Sessions whose replacement app could not be started (fails the health check; review
+    /// phase 3, finding 4). A signed-out session is not a failure.
+    launch_failures: RefCell<Vec<String>>,
 }
 
 impl WinEffects {
@@ -557,6 +616,7 @@ impl WinEffects {
             run_id: run_id.to_string(),
             health_delay,
             launched: RefCell::new(vec![]),
+            launch_failures: RefCell::new(vec![]),
         }
     }
     fn sim(&self) -> bool {
@@ -674,18 +734,21 @@ impl WinEffects {
     /// process still runs from them.
     fn discard(&self, moved: &[(PathBuf, PathBuf)]) {
         for (_, aside) in moved {
-            if std::fs::remove_file(aside).is_err() {
-                delete_at_reboot(aside);
-            }
+            self.remove_aside(aside);
+        }
+    }
+
+    /// Deletes a moved-aside copy, or (real installation only) schedules it for the next reboot;
+    /// a simulation leaves it for the next runner's [`Self::repair_moved_aside`].
+    fn remove_aside(&self, aside: &Path) {
+        if std::fs::remove_file(aside).is_err() && !self.sim() {
+            delete_at_reboot(aside);
         }
     }
 
     /// A runner that died between moving a file aside and msiexec: put back what is missing, delete
-    /// stale copies (called at every runner start, real installation only).
+    /// stale copies (called at every runner start).
     pub fn repair_moved_aside(&self) {
-        if self.sim() {
-            return;
-        }
         for dir in [
             self.layout.install_dir.clone(),
             self.layout.install_dir.join("bin"),
@@ -705,9 +768,24 @@ impl WinEffects {
                         "put back {} (moved aside by an interrupted run)",
                         original.display()
                     ));
-                } else if std::fs::remove_file(e.path()).is_err() {
-                    delete_at_reboot(&e.path());
+                } else {
+                    self.remove_aside(&e.path());
                 }
+            }
+        }
+    }
+
+    /// ListApps / QuitApps on the pipe; an unreachable service = no apps known (logged).
+    fn apps_request(&self, r: UpdateRequest) -> Vec<AppSession> {
+        let what = format!("{r:?}");
+        match conn(&self.layout.pipe).and_then(|mut c| match request(&mut c, r)? {
+            UpdateResponse::AppsNotified { apps } => Ok(apps),
+            other => Err(format!("unexpected reply {other:?}")),
+        }) {
+            Ok(a) => a,
+            Err(e) => {
+                self.log(&format!("{what}: {e} (continuing)"));
+                vec![]
             }
         }
     }
@@ -745,10 +823,14 @@ impl WinEffects {
         }
         Ok(())
     }
-    fn launch(&self, session: u32) -> Result<(u32, u64), String> {
+    /// Ok(None) = the session's user is signed out (nothing to restart).
+    fn launch(&self, session: u32) -> Result<Option<(u32, u64)>, String> {
         let image = self.app_image();
         if self.sim() {
             let root = self.layout.sim.as_ref().unwrap();
+            if root.join("User").join("signed-out").exists() {
+                return Ok(None);
+            }
             no_inherit_std();
             let child = Command::new(&image)
                 .args(["update", "_sim-app", "--simulate", "--prefix"])
@@ -761,7 +843,7 @@ impl WinEffects {
                 .spawn()
                 .map_err(|e| e.to_string())?;
             let pid = child.id();
-            return Ok((pid, creation_time(pid).unwrap_or(0)));
+            return Ok(Some((pid, creation_time(pid).unwrap_or(0))));
         }
         launch_in_session(
             session,
@@ -778,7 +860,7 @@ fn launch_in_session(
     exe: &Path,
     args: &[&str],
     cwd: &Path,
-) -> Result<(u32, u64), String> {
+) -> Result<Option<(u32, u64)>, String> {
     use windows_sys::Win32::System::Environment::{
         CreateEnvironmentBlock, DestroyEnvironmentBlock,
     };
@@ -789,6 +871,10 @@ fn launch_in_session(
     unsafe {
         let mut token: HANDLE = std::ptr::null_mut();
         if WTSQueryUserToken(session, &mut token) == 0 {
+            // ERROR_NO_TOKEN: nobody is signed in to that session any more.
+            if std::io::Error::last_os_error().raw_os_error() == Some(1008) {
+                return Ok(None);
+            }
             return Err(format!(
                 "no user token for session {session}: {}",
                 std::io::Error::last_os_error()
@@ -833,7 +919,7 @@ fn launch_in_session(
         CloseHandle(pi.hThread);
         let created = creation_time(pi.dwProcessId).unwrap_or(0);
         CloseHandle(pi.hProcess);
-        Ok((pi.dwProcessId, created))
+        Ok(Some((pi.dwProcessId, created)))
     }
 }
 
@@ -896,28 +982,19 @@ impl Effects for WinEffects {
         true
     }
 
-    fn stop_apps(&self, j: &mut Journal) -> Result<(), String> {
-        let told = conn(&self.layout.pipe).and_then(|mut c| {
-            match request(
-                &mut c,
-                UpdateRequest::QuitApps {
-                    run_id: self.run_id.clone(),
-                },
-            )? {
-                UpdateResponse::AppsNotified { apps } => Ok(apps),
-                other => Err(format!("unexpected reply {other:?}")),
-            }
-        });
-        match told {
-            Ok(apps) => {
-                for a in apps {
-                    if !j.apps.iter().any(|x: &AppSession| x.pid == a.pid) {
-                        j.apps.push(a);
-                    }
-                }
-            }
-            Err(e) => self.log(&format!("asking the apps to quit: {e} (continuing)")),
-        }
+    fn list_apps(&self, _j: &Journal) -> Vec<AppSession> {
+        self.apps_request(UpdateRequest::ListApps {
+            run_id: self.run_id.clone(),
+        })
+    }
+
+    fn quit_apps(&self, _j: &Journal) -> Vec<AppSession> {
+        self.apps_request(UpdateRequest::QuitApps {
+            run_id: self.run_id.clone(),
+        })
+    }
+
+    fn wait_apps(&self, j: &Journal) -> Result<(), String> {
         let image = self.app_image();
         for a in &j.apps {
             if !wait_exit(a.pid, Duration::from_secs(15)) {
@@ -928,33 +1005,92 @@ impl Effects for WinEffects {
                 terminate_verified(a.pid, None, &image)?;
             }
         }
-        // Instances this runner restarted (an undo): the service they talk to may be the broken
-        // build, so they are not necessarily reachable through it.
-        let launched: Vec<(u32, u64)> = self.launched.borrow_mut().drain(..).collect();
+        // Instances this transaction restarted (this runner, or one that crashed: the journal):
+        // the service they talk to may be the broken build or gone, so they are not necessarily
+        // reachable through it. One whose image was already moved aside is left running.
+        let mut launched: Vec<(u32, u64)> = self.launched.borrow_mut().drain(..).collect();
+        launched.extend(j.launched.iter().copied());
+        launched.sort_unstable();
+        launched.dedup();
         for (pid, created) in launched {
             if alive(pid, created) && !wait_exit(pid, Duration::from_secs(5)) {
-                terminate_verified(pid, Some(created), &image)?;
+                self.log(&format!(
+                    "restarted app pid {pid} did not quit in 5 s; terminating it"
+                ));
+                if let Err(e) = terminate_verified(pid, Some(created), &image) {
+                    self.log(&e);
+                }
             }
         }
         Ok(())
     }
 
-    fn start_apps(&self, j: &Journal) {
+    fn start_apps(&self, j: &Journal) -> Vec<(u32, u64)> {
+        let mut started = vec![];
         let mut sessions: Vec<u32> = j.apps.iter().map(|a| a.session).collect();
         sessions.sort_unstable();
         sessions.dedup();
+        self.launch_failures.borrow_mut().clear();
         for s in sessions {
             match self.launch(s) {
-                Ok((pid, created)) => {
+                Ok(Some((pid, created))) => {
                     self.log(&format!("app restarted in session {s} (pid {pid})"));
                     self.launched.borrow_mut().push((pid, created));
+                    started.push((pid, created));
                 }
-                Err(e) => self.log(&format!("restarting the app in session {s}: {e}")),
+                Ok(None) => self.log(&format!(
+                    "session {s}: the user is signed out; the app is not restarted"
+                )),
+                Err(e) => {
+                    self.log(&format!("restarting the app in session {s}: {e}"));
+                    self.launch_failures.borrow_mut().push(format!(
+                        "the app could not be restarted in session {s}: {e}"
+                    ));
+                }
             }
         }
+        started
+    }
+
+    fn verify(&self, package: &Path, want: &InstalledVersion) -> Result<(), String> {
+        let store = Store::new(self.layout.store());
+        let s = store.get(want.build).ok_or_else(|| {
+            format!(
+                "build {} is not in the store (or its metadata is missing)",
+                want.build
+            )
+        })?;
+        if !same_file(&s.package(), package) {
+            return Err(format!(
+                "{} is not the stored package of build {}",
+                package.display(),
+                want.build
+            ));
+        }
+        if s.meta.version != want.version {
+            return Err(format!(
+                "the stored package is {}, not {}",
+                s.meta.version, want.version
+            ));
+        }
+        store.verify_integrity(&s)?;
+        let m = store
+            .stored_manifest(&s)
+            .ok_or("the stored envelope is missing or unreadable")?;
+        if m.build != s.meta.build
+            || m.version != s.meta.version
+            || m.sha256 != s.meta.sha256
+            || m.size != s.meta.size
+        {
+            return Err("the stored envelope and metadata disagree".into());
+        }
+        Ok(())
     }
 
     fn install(&self, package: &Path, j: &Journal, step: &str) -> Result<(), String> {
+        // Writes and deletion stay denied from the check until msiexec has read the package.
+        let _hold = hold(package)?;
+        self.verify(package, expected(package, j))?;
         if !self.sim() {
             let p = package.display().to_string();
             let moved = self.move_aside_in_use();
@@ -986,7 +1122,14 @@ impl Effects for WinEffects {
             package.display()
         ));
         sim_service_stop(&self.layout)?;
-        sim::write_product(&self.layout, &pkg).map_err(|e| e.to_string())?;
+        // An app the service could not reach still runs from the install directory; the
+        // simulated package moves it aside exactly like the real path does.
+        let moved = self.move_aside_in_use();
+        if let Err(e) = sim::write_product(&self.layout, &pkg) {
+            self.put_back(&moved);
+            return Err(e.to_string());
+        }
+        self.discard(&moved);
         // MSI ServiceControl Start="install": the (simulated) service starts with the new product.
         if let Err(e) = sim_service_start(&self.layout) {
             self.log(&format!("simulated service did not start: {e}"));
@@ -994,11 +1137,19 @@ impl Effects for WinEffects {
         Ok(())
     }
 
-    fn uninstall(&self, package: &Path, _j: &Journal, step: &str) -> Result<(), String> {
+    fn uninstall(&self, package: &Path, j: &Journal, step: &str) -> Result<(), String> {
+        let _hold = hold(package)?;
+        self.verify(package, expected(package, j))?;
         if self.sim() {
             self.log(&format!("simulated msiexec /x ({step})"));
             sim_service_stop(&self.layout)?;
-            return sim::remove_product(&self.layout).map_err(|e| e.to_string());
+            let moved = self.move_aside_in_use();
+            if let Err(e) = sim::remove_product(&self.layout) {
+                self.put_back(&moved);
+                return Err(e.to_string());
+            }
+            self.discard(&moved);
+            return Ok(());
         }
         if !self.group_file().exists() {
             match crate::win::group::members() {
@@ -1009,6 +1160,9 @@ impl Effects for WinEffects {
                 Err(e) => self.log(&format!("cannot save the Thermo Users members: {e}")),
             }
         }
+        // From here until the reinstall no service exists: a crash or power loss is recovered at the
+        // next boot by the protected entry point (review phase 3, finding 2).
+        recovery_task(&self.layout, true);
         let code = msi::property(package, "UpgradeCode")?;
         let products = msi::related(&code);
         if products.is_empty() {
@@ -1076,6 +1230,9 @@ impl Effects for WinEffects {
         }
         if let Err(e) = self.service_reports(want) {
             return Some(e);
+        }
+        if let Some(f) = self.launch_failures.borrow().first() {
+            return Some(f.clone());
         }
         for (apid, created) in self.launched.borrow().iter() {
             if !alive(*apid, *created) {

@@ -84,6 +84,10 @@ pub struct Journal {
     /// App instances stopped by this transaction (restarted in their sessions).
     #[serde(default)]
     pub apps: Vec<AppSession>,
+    /// App instances this transaction started, as (pid, creation time): a later runner (an undo
+    /// after a crash) stops them even when the service they talk to is gone.
+    #[serde(default)]
+    pub launched: Vec<(u32, u64)>,
     #[serde(default)]
     pub undo_reason: Option<String>,
     #[serde(default)]
@@ -129,6 +133,7 @@ impl Journal {
             from_keys,
             to_keys,
             apps: vec![],
+            launched: vec![],
             undo_reason: None,
             health_failed: false,
             result: None,
@@ -158,11 +163,22 @@ pub trait Effects {
     fn installer_busy(&self) -> bool {
         false
     }
-    /// Ask running app instances to quit (record them in `j.apps` first), wait for them, terminate
-    /// stragglers.
-    fn stop_apps(&self, j: &mut Journal) -> Result<(), String>;
-    /// Restart the recorded app instances in their sessions (best effort).
-    fn start_apps(&self, j: &Journal);
+    /// The app instances connected now (nothing is told yet). The transaction journals them
+    /// durably before any of them is asked to quit (review phase 3, finding 5).
+    fn list_apps(&self, j: &Journal) -> Vec<AppSession>;
+    /// Ask the running apps to quit; returns who was told.
+    fn quit_apps(&self, j: &Journal) -> Vec<AppSession>;
+    /// Wait for the recorded apps (and any this run restarted) to exit; terminate stragglers.
+    fn wait_apps(&self, j: &Journal) -> Result<(), String>;
+    /// Restart the recorded app instances in their sessions (best effort); returns the instances
+    /// started, as (pid, creation time).
+    fn start_apps(&self, j: &Journal) -> Vec<(u32, u64)>;
+    /// Before any use of a package (install, uninstall), in forward runs, undo and recovery alike:
+    /// it is the retained, verified package of `want` (store metadata, envelope, size, SHA-256).
+    /// Review phase 3, finding 3.
+    fn verify(&self, _package: &Path, _want: &InstalledVersion) -> Result<(), String> {
+        Ok(())
+    }
     /// `msiexec /i <package>`; `step` names the msiexec log. Ok = exit 0 or 3010.
     fn install(&self, package: &Path, j: &Journal, step: &str) -> Result<(), String>;
     /// `msiexec /x <package>` (the undo fallback when a package refuses the downgrade).
@@ -188,6 +204,7 @@ impl Faults {
     /// Every crash point (after the step) of a forward run, the commit and the undo.
     pub const CRASH_POINTS: &'static [&'static str] = &[
         "journal",
+        "quit-apps",
         "stop-apps",
         "install",
         "uninstall",
@@ -195,6 +212,7 @@ impl Faults {
         "start",
         "health",
         "commit",
+        "undo-quit-apps",
         "undo-stop-apps",
         "undo-install",
         "undo-uninstall",
@@ -316,10 +334,7 @@ impl<'a> Transaction<'a> {
 
     fn forward(&mut self) -> Result<Journal, Step> {
         self.fail("stop-apps")?;
-        let mut j = self.journal.clone();
-        let stopped = self.effects.stop_apps(&mut j);
-        self.journal.apps = j.apps;
-        stopped.map_err(Step::Failed)?;
+        self.stop_apps_journaled(false)?;
         self.set_durably(Phase::AppsStopped)?;
         self.after("stop-apps")?;
 
@@ -332,7 +347,7 @@ impl<'a> Transaction<'a> {
         self.effects
             .start_service(&self.journal)
             .map_err(Step::Failed)?;
-        self.effects.start_apps(&self.journal);
+        self.record_launched();
         self.set_durably(Phase::Started)?;
         self.after("start")?;
 
@@ -452,7 +467,11 @@ impl<'a> Transaction<'a> {
             self.set(Phase::Undoing);
         }
         self.effects.log(&format!("undo: {reason}"));
-        self.stop_apps_recorded();
+        match self.stop_apps_journaled(true) {
+            Err(Step::Crash(c)) => return Err(c),
+            Err(Step::Failed(e)) => self.effects.log(&format!("stopping the apps: {e}")),
+            Ok(()) => {}
+        }
         self.after("undo-stop-apps")?;
         let from = self.journal.from.clone();
         if self.effects.installed().as_ref() != Some(&from) {
@@ -485,7 +504,7 @@ impl<'a> Transaction<'a> {
             self.effects
                 .log(&format!("starting the service failed: {e}"));
         }
-        self.effects.start_apps(&self.journal);
+        self.record_launched();
         self.set(Phase::UndoStarted);
         self.after("undo-start")?;
         let keys = self.journal.from_keys.clone();
@@ -516,16 +535,43 @@ impl<'a> Transaction<'a> {
         Ok(self.finish(result, msg))
     }
 
-    /// Stops the apps and records them in the journal (they are restarted in their sessions).
-    fn stop_apps_recorded(&mut self) {
-        let mut j = self.journal.clone();
-        if let Err(e) = self.effects.stop_apps(&mut j) {
-            self.effects.log(&format!("stopping the apps: {e}"));
+    /// Records the connected apps in the journal — durably, before any is told to quit — then asks
+    /// them to quit and waits (they are restarted in their sessions afterwards).
+    fn stop_apps_journaled(&mut self, undo: bool) -> Result<(), Step> {
+        let found = self.effects.list_apps(&self.journal);
+        self.merge_apps(found);
+        if undo {
+            self.persist_soft();
+        } else {
+            self.persist(false)
+                .map_err(|e| Step::Failed(format!("cannot write the journal ({e})")))?;
         }
-        if j.apps != self.journal.apps {
-            self.journal.apps = j.apps;
+        let told = self.effects.quit_apps(&self.journal);
+        if self.merge_apps(told) {
             self.persist_soft();
         }
+        self.after(if undo { "undo-quit-apps" } else { "quit-apps" })?;
+        self.effects.wait_apps(&self.journal).map_err(Step::Failed)
+    }
+
+    /// Restarts the apps and journals the instances started (written with the next phase).
+    fn record_launched(&mut self) {
+        for l in self.effects.start_apps(&self.journal) {
+            if !self.journal.launched.contains(&l) {
+                self.journal.launched.push(l);
+            }
+        }
+    }
+
+    fn merge_apps(&mut self, apps: Vec<AppSession>) -> bool {
+        let mut changed = false;
+        for a in apps {
+            if !self.journal.apps.iter().any(|x| x.pid == a.pid) {
+                self.journal.apps.push(a);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Puts `want` in place from `pkg` (`msiexec /i`). A **downgrade** that the package refuses
@@ -543,6 +589,11 @@ impl<'a> Transaction<'a> {
             (Phase::Installing, Phase::Uninstalling, Phase::Uninstalled)
         };
         let pre = if undo { "undo-" } else { "" };
+        // A package that no longer verifies is never handed to msiexec, and never leads to the
+        // uninstall fallback either (review phase 3, finding 3).
+        self.effects.verify(pkg, want).map_err(|e| {
+            Step::Failed(format!("package of build {} not verified: {e}", want.build))
+        })?;
         self.phase(installing, undo)?;
         let first = if self.faults.fail_at.as_deref() == Some(&format!("{pre}install")) {
             Err("failure injected (test)".to_string())
@@ -574,6 +625,13 @@ impl<'a> Transaction<'a> {
             // Every Thermo package carries the same UpgradeCode: the effect removes whichever
             // Thermo product is installed now.
             let current = PathBuf::from(&self.journal.to_package);
+            let current_build = self.journal.to.clone();
+            self.effects.verify(&current, &current_build).map_err(|e| {
+                Step::Failed(format!(
+                    "package of build {} not verified: {e}",
+                    current_build.build
+                ))
+            })?;
             if let Err(e) =
                 self.effects
                     .uninstall(&current, &self.journal, &format!("{pre}uninstall"))
@@ -787,6 +845,9 @@ mod tests {
         /// Builds that fail their health check.
         unhealthy: RefCell<Vec<i64>>,
         fail_install: RefCell<Vec<i64>>,
+        /// Packages that fail verification; installs counts msiexec /i runs.
+        bad: RefCell<Vec<String>>,
+        installs: RefCell<u32>,
         log: RefCell<Vec<String>>,
     }
 
@@ -804,17 +865,37 @@ mod tests {
         fn installed(&self) -> Option<InstalledVersion> {
             self.installed.borrow().clone()
         }
-        fn stop_apps(&self, j: &mut Journal) -> Result<(), String> {
-            if j.apps.is_empty() && *self.apps_running.borrow() > 0 {
-                j.apps = vec![AppSession { pid: 1, session: 1 }];
+        fn list_apps(&self, _j: &Journal) -> Vec<AppSession> {
+            if *self.apps_running.borrow() > 0 {
+                vec![AppSession { pid: 1, session: 1 }]
+            } else {
+                vec![]
             }
+        }
+        fn quit_apps(&self, j: &Journal) -> Vec<AppSession> {
+            let told = self.list_apps(j);
             *self.apps_running.borrow_mut() = 0;
+            told
+        }
+        fn wait_apps(&self, _j: &Journal) -> Result<(), String> {
             Ok(())
         }
-        fn start_apps(&self, j: &Journal) {
+        fn start_apps(&self, j: &Journal) -> Vec<(u32, u64)> {
             *self.apps_running.borrow_mut() = j.apps.len() as u32;
+            j.apps.iter().map(|a| (a.pid + 1000, 1)).collect()
+        }
+        fn verify(&self, package: &Path, want: &InstalledVersion) -> Result<(), String> {
+            let p = package.display().to_string();
+            if self.bad.borrow().contains(&p) {
+                return Err("SHA-256 differs".into());
+            }
+            match self.packages.borrow().get(&p) {
+                Some((v, _)) if v == want => Ok(()),
+                _ => Err("not the package of that build".into()),
+            }
         }
         fn install(&self, package: &Path, _j: &Journal, _step: &str) -> Result<(), String> {
+            *self.installs.borrow_mut() += 1;
             let (ver, keys) = self
                 .packages
                 .borrow()
@@ -1001,6 +1082,69 @@ mod tests {
         assert_eq!(j.result.as_deref(), Some("rollback_incomplete"));
         assert!(j.pending());
         assert_eq!(exit_code("rollback_incomplete"), 16);
+    }
+
+    /// Review phase 3, finding 3: a retained package that no longer verifies is never installed,
+    /// neither by the automatic undo nor by recovery; the transaction stays pending (16).
+    #[test]
+    fn unverified_old_package_is_never_installed() {
+        let m = machine();
+        m.unhealthy.borrow_mut().push(117);
+        m.refuse_downgrade.borrow_mut().push(116);
+        let d = dir();
+        let path = d.join("state.json");
+        let mut t = Transaction::new(&path, &m, journal(Mode::Install));
+        t.faults = Faults::parse("crash-after:install").unwrap();
+        assert!(matches!(t.run(), Err(RunError::Crash(_))));
+        m.bad.borrow_mut().push("old.msi".into());
+        let installs = *m.installs.borrow();
+        let mut r = Transaction::new(&path, &m, Journal::load(&path).unwrap());
+        let j = r.recover().unwrap();
+        assert_eq!(j.result.as_deref(), Some("rollback_incomplete"), "{j:?}");
+        assert!(j.pending());
+        assert_eq!(
+            *m.installs.borrow(),
+            installs,
+            "msiexec ran on an unverified package"
+        );
+        assert_eq!(m.installed(), Some(v(117)), "nothing uninstalled either");
+        // Once the package verifies again, the next recovery finishes.
+        m.bad.borrow_mut().clear();
+        let mut r = Transaction::new(&path, &m, Journal::load(&path).unwrap());
+        let j = r.recover().unwrap();
+        assert!(!j.pending());
+        coherent(&m, &j);
+    }
+
+    /// Review phase 3, finding 5: the sessions are on disk before any app is told to quit, so a
+    /// crash right after the quit still restarts every app exactly once.
+    #[test]
+    fn app_sessions_are_journaled_before_the_apps_quit() {
+        let m = machine();
+        let d = dir();
+        let path = d.join("state.json");
+        let mut t = Transaction::new(&path, &m, journal(Mode::Install));
+        t.faults = Faults::parse("crash-after:quit-apps").unwrap();
+        assert!(matches!(t.run(), Err(RunError::Crash(_))));
+        assert_eq!(*m.apps_running.borrow(), 0, "the app was told to quit");
+        let disk = Journal::load(&path).unwrap();
+        assert_eq!(disk.apps, vec![AppSession { pid: 1, session: 1 }]);
+        let mut r = Transaction::new(&path, &m, disk);
+        let j = r.recover().unwrap();
+        assert!(!j.pending());
+        assert_eq!(*m.apps_running.borrow(), 1, "restarted exactly once");
+    }
+
+    #[test]
+    fn restarted_app_instances_are_journaled_for_a_later_undo() {
+        let m = machine();
+        let d = dir();
+        let path = d.join("state.json");
+        let mut t = Transaction::new(&path, &m, journal(Mode::Install));
+        t.faults = Faults::parse("crash-after:start").unwrap();
+        assert!(matches!(t.run(), Err(RunError::Crash(_))));
+        let disk = Journal::load(&path).unwrap();
+        assert_eq!(disk.launched, vec![(1001, 1)], "{disk:?}");
     }
 
     #[test]

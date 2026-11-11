@@ -6,6 +6,22 @@ collector, the command line and the update keys. Windows 11 x64; administrator r
 prompt). The MSI is not code-signed yet, so SmartScreen warns on first run (see
 [GITHUB-DISTRIBUTION.md](GITHUB-DISTRIBUTION.md)).
 
+## Prerequisites
+
+* **No Visual C++ redistributable.** `Thermo.exe`, `thermo-service.exe` (also its copy that the updater
+  runs from `Updates\bin`) and `thermo.exe` link the C runtime statically (`ports/.cargo/config.toml`:
+  `+crt-static`; `tauri.conf.json` `build.windows.staticVCRuntime: false`, so Tauri does not switch the
+  app to its hybrid static-VCRuntime/dynamic-UCRT mode). They import only Windows system DLLs; the
+  build checks this with `dumpbin /dependents` and fails on any `VCRUNTIME140*`, `MSVCP140*`,
+  `ucrtbase`, `concrt`, `vccorlib` or `api-ms-win-crt-*` import.
+* **Microsoft Edge WebView2 Runtime** is the only external prerequisite, and only for the app's windows
+  (main window, flyout, settings). It is part of Windows 11 (and of current Windows 10 through Edge). The
+  MSI does not install it (`webviewInstallMode: skip`, the WebView2 loader is linked statically). On a
+  machine without it, installation, the service, the CLI, sharing and the tray icons still work; opening a
+  window fails and `thermo.log` records the WebView2 error. Fix: install the Evergreen WebView2 Runtime
+  from Microsoft (<https://developer.microsoft.com/microsoft-edge/webview2/>), no reinstall of Thermo needed.
+* PawnIO only for CPU temperatures (optional feature below).
+
 ## Install
 
 Double-click the MSI: *Welcome → Features → Install → Finish*. The feature page has one optional item,
@@ -117,6 +133,10 @@ Without a clean, known source the script stops unless `-Dev` is given. Next to t
 `Tools/publish-windows-release.sh` requires `revision` = HEAD, `dirty` = false, the version/build and the
 MSI's SHA-256. `-Dev -Build <n>` makes a local test MSI with another build number (a private copy of
 `Config` via `THERMO_CONFIG_DIR`; the tree is not modified, the receipt says dirty).
+
+The C runtime is linked statically (see Prerequisites); the script refuses to run with `RUSTFLAGS` set
+(it would replace the flags in `ports/.cargo/config.toml`) and checks the imports of the three shipped
+executables before it writes the MSI.
 
 It builds the service and the CLI in `ports\target\installer\cargo` (not `target\release`, where Tauri's
 `Thermo.exe` would overwrite `thermo.exe`), stages the payload, downloads and verifies `PawnIO_setup.exe`

@@ -109,6 +109,10 @@ pub enum UpdateRequest {
     QuitApps {
         run_id: String,
     },
+    /// The connected apps, without telling them anything (journaled before `quit_apps`).
+    ListApps {
+        run_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

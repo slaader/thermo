@@ -267,6 +267,15 @@ it will be released by the next restore or install of it).
 - DNS: the PC resolves through public DNS (8.8.4.4) and cannot resolve `mini-server.home.sgdovin.xyz`;
   with the default feed `thermo update check` there exits 14. Documented in `Docs/UPDATES.md`.
 
+## Review round 1 (Reports/ports/review-phase3-sol.md)
+
+Findings 1–7 and 9 are fixed; each has a simulation case (`review 1` … `review 7`) or a unit test
+(`update::policy` for 9, `txn` for 3 and 5), the source fix and the Windows sections of
+`Docs/UPDATES.md`. Details, failing-before evidence and verification: the review's "## Resolution".
+Also from that round: the instances a transaction restarts are journaled (`launched`) and stopped by a
+later undo, the simulated MSI moves an in-use `bin\thermo.exe` aside like the real one, and a `status`
+that ran a recovery which could not restore a working service exits with the recovery's code (16).
+
 ## Open items
 
 - Real-mode update, rollback and roll-forward: **done** (see Follow-ups); the app relaunch in a user session

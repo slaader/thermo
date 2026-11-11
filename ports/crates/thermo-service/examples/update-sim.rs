@@ -182,6 +182,13 @@ mod sim {
             pf.join("bin").join("thermo.exe"),
         )
         .map_err(|e| format!("copy cli: {e}"))?;
+        // What a simulated package installs (and a simulated uninstall removes).
+        let payload = root.join("payload");
+        std::fs::create_dir_all(&payload).map_err(|e| e.to_string())?;
+        for exe in ["thermo-service.exe", "thermo.exe"] {
+            std::fs::copy(env.bin.join(exe), payload.join(exe))
+                .map_err(|e| format!("payload: {e}"))?;
+        }
         let feed = root.join("feed");
         std::fs::create_dir_all(&feed).map_err(|e| e.to_string())?;
         let feed_url = file_url(&feed) + "/";
@@ -971,6 +978,16 @@ mod sim {
             200
         };
         consistent(&r, want)?;
+        // One app instance, not one per runner: an instance the crashed runner restarted is
+        // journaled and stopped by the recovery even with the service gone.
+        let apps: Vec<_> = sim_processes(&r.root)
+            .into_iter()
+            .filter(|(_, p)| {
+                p.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("thermo.exe"))
+            })
+            .collect();
+        ensure!(apps.len() <= 1, "app instances left running: {apps:?}");
         // The original run has a result (finished by the recovery).
         let res = std::fs::read_to_string(r.layout.run_result(&run)).unwrap_or_default();
         ensure!(!res.is_empty(), "run {run} has no result");
@@ -1417,6 +1434,436 @@ mod sim {
         Ok(())
     }
 
+    /// Review phase 3 finding 1: a junction at `Updates` itself, and a foreign-owned `Updates`
+    /// with a hard-linked `logs\update.log`: nothing outside may be written while deciding.
+    fn c_planted_root(env: &Env) -> R {
+        // (a) Updates is a junction to a directory outside the store.
+        let r = new_root(env, "planted store root junction")?;
+        let outside = r.root.join("outside-store");
+        std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&r.layout.data_dir).map_err(|e| e.to_string())?;
+        let o = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&r.layout.root)
+            .arg(&outside)
+            .output()
+            .map_err(|e| e.to_string())?;
+        ensure!(o.status.success(), "mklink /J failed");
+        base(&r, &pkg(env, 200, ok()))?;
+        let written: Vec<_> = walk(&outside);
+        ensure!(
+            written.is_empty(),
+            "written through the junction: {written:?}"
+        );
+        let m = std::fs::symlink_metadata(&r.layout.root).map_err(|e| e.to_string())?;
+        ensure!(
+            m.is_dir() && !m.file_type().is_symlink(),
+            "Updates is still a link"
+        );
+        drop(r);
+        // (b) Updates owned by somebody else (BUILTIN\Users) with a hard-linked log.
+        let r = new_root(env, "planted store root foreign")?;
+        let logs = r.layout.root.join("logs");
+        std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
+        let victim = r.root.join("victim.txt");
+        std::fs::write(&victim, b"untouched\n").map_err(|e| e.to_string())?;
+        std::fs::hard_link(&victim, logs.join("update.log")).map_err(|e| e.to_string())?;
+        let o = Command::new("icacls")
+            .arg(&r.layout.root)
+            .args(["/setowner", "*S-1-5-32-545"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        ensure!(
+            o.status.success(),
+            "icacls /setowner: {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+        base(&r, &pkg(env, 200, ok()))?;
+        ensure!(
+            std::fs::read(&victim).map_err(|e| e.to_string())? == b"untouched\n",
+            "the hard-linked file outside the store was written"
+        );
+        release(env, &r, &pkg(env, 200, ok()))?;
+        entry(env, &r, &pkg(env, 201, ok()))?;
+        expect(
+            &thermo(env, &r, &["update"]),
+            0,
+            "update after the takeover",
+        )?;
+        consistent(&r, 201)
+    }
+
+    fn walk(d: &Path) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            out.push(e.path());
+            if e.path().is_dir() {
+                out.extend(walk(&e.path()));
+            }
+        }
+        out
+    }
+
+    /// Review phase 3 finding 2: a crash after the downgrade fallback's uninstall leaves no
+    /// service and no installed CLI; `thermo update status` (an administrator, a retained CLI) and
+    /// the protected entry point in the store still recover.
+    fn c_crash_after_uninstall(env: &Env) -> R {
+        for via in ["status", "entry point"] {
+            let r = new_root(env, &format!("crash after downgrade uninstall {via}"))?;
+            let old = pkg(
+                env,
+                200,
+                Behaviour {
+                    refuse_downgrade: true,
+                    ..ok()
+                },
+            );
+            base(&r, &old)?;
+            release(env, &r, &old)?;
+            entry(env, &r, &pkg(env, 201, unhealthy()))?;
+            expect(
+                &thermo(
+                    env,
+                    &r,
+                    &[
+                        "update",
+                        "--no-wait",
+                        "--timeout",
+                        "8",
+                        "--test-inject",
+                        "crash-after:undo-uninstall",
+                    ],
+                ),
+                0,
+                "start",
+            )?;
+            runner_gone(&r)?;
+            ensure!(
+                !r.layout.install_dir.join("thermo-service.exe").exists(),
+                "the simulated uninstall did not remove the service binary"
+            );
+            if via == "status" {
+                let o = thermo(env, &r, &["update", "status", "--json"]);
+                expect(&o, 0, "status with the service uninstalled")?;
+            } else {
+                let exe = r.layout.bin().join("thermo-update-recover.exe");
+                ensure!(
+                    exe.is_file(),
+                    "no protected recovery entry point {}",
+                    exe.display()
+                );
+                let o = Command::new(&exe)
+                    .args(["--update-recover", "--update-sim-root"])
+                    .arg(&r.root)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                ensure!(
+                    o.status.success(),
+                    "entry point: {}",
+                    String::from_utf8_lossy(&o.stderr)
+                );
+            }
+            consistent(&r, 200)?;
+        }
+        Ok(())
+    }
+
+    /// Review phase 3 finding 3: recovery and undo re-verify a retained package before msiexec.
+    fn c_recovery_reverifies(env: &Env) -> R {
+        let corrupt = |r: &Root| -> R {
+            let p = r.layout.store().join("200");
+            let msi = std::fs::read_dir(&p)
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .find(|e| e.file_name().to_string_lossy().ends_with(".msi"))
+                .ok_or("no stored 200")?
+                .path();
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&msi)
+                .map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut f, b"tampered").map_err(|e| e.to_string())
+        };
+        let installs_200 = |r: &Root| log(r).matches("200-windows-x64.msi (undo-install)").count();
+        // The runner crashes after the health check, so the unhealthy 201's start-up recovery
+        // (which finds the runner's lock held) cannot finish the job before the store is touched.
+        let interrupted = |r: &Root| -> R {
+            expect(
+                &thermo(
+                    env,
+                    r,
+                    &[
+                        "update",
+                        "--no-wait",
+                        "--timeout",
+                        "5",
+                        "--test-health-delay",
+                        "8",
+                        "--test-inject",
+                        "crash-after:health",
+                    ],
+                ),
+                0,
+                "start",
+            )?;
+            wait_for("phase started", 60, || {
+                thermo_service::update::txn::Journal::load(&r.layout.journal())
+                    .is_some_and(|j| j.phase.name() == "started")
+            })
+        };
+        // (a) interrupted, then the retained package is modified, then recovery.
+        let r = new_root(env, "recovery reverifies retained package")?;
+        base(&r, &pkg(env, 200, ok()))?;
+        release(env, &r, &pkg(env, 200, ok()))?;
+        entry(env, &r, &pkg(env, 201, unhealthy()))?;
+        interrupted(&r)?;
+        corrupt(&r)?;
+        runner_gone(&r)?;
+        let before = installs_200(&r);
+        let o = thermo(env, &r, &["update", "status", "--json"]);
+        expect(&o, 16, "recovery with a modified retained package")?;
+        ensure!(
+            installs_200(&r) == before,
+            "msiexec ran on the modified package"
+        );
+        ensure!(
+            thermo_service::update::txn::Journal::load(&r.layout.journal())
+                .is_some_and(|j| j.pending()),
+            "not pending"
+        );
+        drop(r);
+        // (b) the retained package's metadata is gone.
+        let r = new_root(env, "recovery reverifies missing metadata")?;
+        base(&r, &pkg(env, 200, ok()))?;
+        release(env, &r, &pkg(env, 200, ok()))?;
+        entry(env, &r, &pkg(env, 201, unhealthy()))?;
+        interrupted(&r)?;
+        std::fs::remove_file(r.layout.store().join("200").join("meta.json"))
+            .map_err(|e| e.to_string())?;
+        runner_gone(&r)?;
+        expect(
+            &thermo(env, &r, &["update", "status"]),
+            16,
+            "recovery without metadata",
+        )?;
+        drop(r);
+        // (c) modified between the forward verification and the automatic undo.
+        let r = new_root(env, "undo reverifies retained package")?;
+        base(&r, &pkg(env, 200, ok()))?;
+        release(env, &r, &pkg(env, 200, ok()))?;
+        entry(env, &r, &pkg(env, 201, unhealthy()))?;
+        expect(
+            &thermo(
+                env,
+                &r,
+                &[
+                    "update",
+                    "--no-wait",
+                    "--timeout",
+                    "5",
+                    "--test-health-delay",
+                    "8",
+                ],
+            ),
+            0,
+            "start",
+        )?;
+        wait_for("phase started", 60, || {
+            thermo_service::update::txn::Journal::load(&r.layout.journal())
+                .is_some_and(|j| j.phase.name() == "started")
+        })?;
+        corrupt(&r)?;
+        runner_gone(&r)?;
+        let j =
+            thermo_service::update::txn::Journal::load(&r.layout.journal()).ok_or("no journal")?;
+        ensure!(
+            j.pending() && j.result.as_deref() == Some("rollback_incomplete"),
+            "undo used the modified package: {:?}",
+            j.result
+        );
+        Ok(())
+    }
+
+    /// Review phase 3 finding 4: an app that cannot be launched fails the health check; a signed-out
+    /// session is skipped.
+    fn c_app_launch_failure(env: &Env) -> R {
+        let r = new_root(env, "app launch failure")?;
+        base(&r, &pkg(env, 200, ok()))?;
+        release(env, &r, &pkg(env, 200, ok()))?;
+        entry(
+            env,
+            &r,
+            &pkg(
+                env,
+                201,
+                Behaviour {
+                    app_missing: true,
+                    ..ok()
+                },
+            ),
+        )?;
+        start_app(&r, false)?;
+        let o = thermo(env, &r, &["update", "--timeout", "8", "--json"]);
+        expect(&o, 13, "a release whose app cannot start")?;
+        consistent(&r, 200)?;
+        ensure!(
+            app_log(&r).matches("start pid=").count() >= 2,
+            "the old app was not restarted"
+        );
+        drop(r);
+        let r = new_root(env, "app launch signed out")?;
+        base(&r, &pkg(env, 200, ok()))?;
+        release(env, &r, &pkg(env, 200, ok()))?;
+        entry(env, &r, &pkg(env, 201, ok()))?;
+        start_app(&r, false)?;
+        std::fs::write(r.root.join("User").join("signed-out"), b"").map_err(|e| e.to_string())?;
+        expect(
+            &thermo(env, &r, &["update"]),
+            0,
+            "update with the user signed out",
+        )?;
+        consistent(&r, 201)?;
+        ensure!(
+            log(&r).contains("signed out"),
+            "the signed-out session was not reported"
+        );
+        Ok(())
+    }
+
+    /// Review phase 3 finding 5: a crash right after the apps were told to quit (before the wait
+    /// returned) still restarts every recorded app exactly once.
+    fn c_crash_after_quit(env: &Env) -> R {
+        let r = new_root(env, "crash after the apps quit")?;
+        base(&r, &pkg(env, 200, ok()))?;
+        release(env, &r, &pkg(env, 200, ok()))?;
+        entry(env, &r, &pkg(env, 201, ok()))?;
+        let app = start_app(&r, false)?;
+        expect(
+            &thermo(
+                env,
+                &r,
+                &[
+                    "update",
+                    "--no-wait",
+                    "--test-inject",
+                    "crash-after:quit-apps",
+                ],
+            ),
+            0,
+            "start",
+        )?;
+        runner_gone(&r)?;
+        let j =
+            thermo_service::update::txn::Journal::load(&r.layout.journal()).ok_or("no journal")?;
+        ensure!(
+            j.apps.iter().any(|a| a.pid == app),
+            "the session was not journaled: {:?}",
+            j.apps
+        );
+        if j.pending() {
+            expect(
+                &thermo(env, &r, &["update", "status"]),
+                0,
+                "status (recovery)",
+            )?;
+        }
+        consistent(&r, 200)?;
+        wait_for("the app restart", 20, || {
+            app_log(&r).matches("start pid=").count() >= 2
+        })?;
+        std::thread::sleep(Duration::from_secs(2));
+        let starts = app_log(&r).matches("start pid=").count();
+        ensure!(
+            starts == 2,
+            "the app was started {} times after the quit (expected once)",
+            starts - 1
+        );
+        ensure!(
+            app_log(&r).contains(&format!("quit pid={app}")),
+            "the app was not told to quit"
+        );
+        Ok(())
+    }
+
+    /// Review phase 3 finding 6: the release the user confirmed is the one installed, or nothing.
+    fn c_confirmed_release(env: &Env) -> R {
+        let r = new_root(env, "confirmed release")?;
+        base(&r, &pkg(env, 200, ok()))?;
+        release(env, &r, &pkg(env, 200, ok()))?;
+        entry(env, &r, &pkg(env, 201, ok()))?;
+        let s = settings(&r, json!({}))?;
+        let shown = client::check(&s, false).map_err(|e| e.message)?;
+        ensure!(
+            shown.info.manifest.build == 201,
+            "offered {}",
+            shown.info.manifest.build
+        );
+        // The entry point changes while the dialog is open.
+        entry(env, &r, &pkg(env, 202, ok()))?;
+        let confirmed = client::ApplyOptions {
+            expect: Some((201, shown.info.manifest.sha256.clone())),
+            ..Default::default()
+        };
+        let e = match client::apply(&s, &confirmed, &mut |_| {}) {
+            Err(e) => e,
+            Ok(_) => return Err("installed something although the offer changed".into()),
+        };
+        ensure!(
+            e.code == 1 && e.message.contains("not the confirmed build 201"),
+            "{e:?}"
+        );
+        consistent(&r, 200)?;
+        let now = client::check(&s, false).map_err(|e| e.message)?;
+        let o = client::ApplyOptions {
+            expect: Some((202, now.info.manifest.sha256.clone())),
+            ..Default::default()
+        };
+        match client::apply(&s, &o, &mut |_| {}).map_err(|e| e.message)? {
+            client::ApplyOutcome::Started { run_id, .. } => {
+                let res =
+                    client::wait(&s, &run_id, Duration::from_secs(300)).map_err(|e| e.message)?;
+                ensure!(res.result == "installed", "{res:?}");
+            }
+            other => return Err(format!("{other:?}")),
+        }
+        consistent(&r, 202)
+    }
+
+    /// Review phase 3 finding 7: `update rollback` recovers an interrupted transaction first.
+    fn c_rollback_recovers_first(env: &Env) -> R {
+        let r = new_root(env, "rollback recovers first")?;
+        base(&r, &pkg(env, 200, ok()))?;
+        release(env, &r, &pkg(env, 200, ok()))?;
+        release(env, &r, &pkg(env, 201, ok()))?;
+        entry(env, &r, &pkg(env, 201, ok()))?;
+        expect(&thermo(env, &r, &["update"]), 0, "update to 201")?;
+        entry(env, &r, &pkg(env, 202, ok()))?;
+        expect(
+            &thermo(
+                env,
+                &r,
+                &[
+                    "update",
+                    "--no-wait",
+                    "--test-inject",
+                    "crash-after:stop-apps",
+                ],
+            ),
+            0,
+            "start 202",
+        )?;
+        runner_gone(&r)?;
+        ensure!(status(&r)?.pending, "not pending");
+        let o = thermo(env, &r, &["update", "rollback", "--yes", "--json"]);
+        expect(&o, 0, "rollback right after the crash")?;
+        ensure!(
+            o.json()["result"] == "restored" && o.json()["to"] == 200,
+            "{}",
+            o.out
+        );
+        consistent(&r, 200)
+    }
+
     fn c_prefix_safety(env: &Env) -> R {
         let r = new_root(env, "prefix safety")?;
         let unmarked = env.work.join("unmarked");
@@ -1528,6 +1975,34 @@ mod sim {
             (
                 "remote update request: started, then throttled; disabled/refused".into(),
                 Box::new(c_remote),
+            ),
+            (
+                "review 1: planted junction at Updates / foreign-owned Updates are not written through".into(),
+                Box::new(c_planted_root),
+            ),
+            (
+                "review 2: crash after the downgrade uninstall is recovered (status, entry point)".into(),
+                Box::new(c_crash_after_uninstall),
+            ),
+            (
+                "review 3: recovery and undo re-verify the retained package".into(),
+                Box::new(c_recovery_reverifies),
+            ),
+            (
+                "review 4: an unlaunchable app fails the health check; signed-out skipped".into(),
+                Box::new(c_app_launch_failure),
+            ),
+            (
+                "review 5: a crash after the apps quit restarts them exactly once".into(),
+                Box::new(c_crash_after_quit),
+            ),
+            (
+                "review 6: only the confirmed release is installed".into(),
+                Box::new(c_confirmed_release),
+            ),
+            (
+                "review 7: update rollback recovers a pending transaction first".into(),
+                Box::new(c_rollback_recovers_first),
             ),
             (
                 "planted junction / hard link in the store are removed, not followed".into(),

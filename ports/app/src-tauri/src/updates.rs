@@ -161,11 +161,15 @@ fn check() -> Result<(client::Checked, Option<String>), String> {
 }
 
 /// Starts the install through the service. The service quits this app before msiexec runs.
-fn install(offered: &str, reopen: bool) -> Result<(), String> {
+/// `confirmed` = the build and SHA-256 that were shown: nothing else is installed (review phase 3,
+/// finding 6).
+fn install(m: &thermo_wire::updates_windows::WindowsManifest, reopen: bool) -> Result<(), String> {
     let s = settings()?;
-    set(UiState::Updating(offered.into()));
+    let offered = m.offered();
+    set(UiState::Updating(offered.clone()));
     let o = ApplyOptions {
         open: reopen,
+        expect: Some((m.build, m.sha256.clone())),
         ..Default::default()
     };
     match client::apply(&s, &o, &mut |l| crate::log(&format!("update: {l}"))) {
@@ -223,11 +227,11 @@ fn periodic() {
         return;
     }
     let auto = s.auto_install();
-    if let Ok((_, Some(offered))) = check() {
+    if let Ok((c, Some(offered))) = check() {
         if auto {
             crate::log(&format!("gui: unattended install of {offered} (automatic)"));
             let reopen = MONITOR.app.get().is_some_and(window_open);
-            let _ = install(&offered, reopen);
+            let _ = install(&c.info.manifest, reopen);
         }
     }
 }
@@ -280,7 +284,7 @@ pub fn user_action() {
                 &format!("A new version {offered} is available.\nInstalled: {installed}.\n\n{}\n\nUpdate now? Thermo restarts.", c.info.manifest.notes),
             );
             if message_box(&q, true) {
-                if let Err(e) = install(&offered, true) {
+                if let Err(e) = install(&c.info.manifest, true) {
                     message_box(
                         &t(
                             &format!("Aktualizace nebyla nainstalována: {e}"),

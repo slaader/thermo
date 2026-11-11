@@ -163,6 +163,11 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     let code = run_locked(&run_id);
+    // The boot-time recovery task exists only while a transaction may be between the downgrade
+    // fallback's uninstall and its install.
+    if pending_journal().is_none() {
+        super::effects::recovery_task(l, false);
+    }
     drop(lock);
     code
 }
@@ -364,5 +369,54 @@ fn transaction(
             std::process::exit(70);
         }
         Err(RunError::Refused(e)) => Err(("failed", e)),
+    }
+}
+
+/// `thermo-update-recover.exe --update-recover [--update-sim-root <dir>]` (the protected copy in the
+/// SYSTEM-only store, review phase 3 finding 2): an administrator (or the boot-time task created
+/// across the downgrade fallback's uninstall/install gap) finishes an interrupted transaction without
+/// any service or installed product. Prints the result; exit code = the result's.
+pub fn recover_entry(args: &[String]) -> i32 {
+    let sim = value(args, "--update-sim-root");
+    if let Some(r) = &sim {
+        match super::layout::simulation_root(r) {
+            Ok(root) => service::configure(Some(root)),
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
+        }
+    } else {
+        service::configure(None);
+    }
+    if let Err(e) = service::prepare() {
+        eprintln!("update store: {e}");
+        return 1;
+    }
+    let l = layout();
+    if pending_journal().is_none() {
+        super::effects::recovery_task(l, false);
+        println!("nothing to recover");
+        return 0;
+    }
+    let id = format!("recover-{}", super::fsutil::new_run_id());
+    if let Err(e) = write_json(&l.run_request(&id), &RunRequest::recover(&id)) {
+        eprintln!("{e}");
+        return 1;
+    }
+    let mut a = vec!["--update-runner".to_string(), "--run".into(), id.clone()];
+    if let Some(r) = sim {
+        a.extend(["--update-sim-root".into(), r]);
+    }
+    main(&a);
+    match read_json::<RunResult>(&l.run_result(&id), 1 << 20) {
+        Some(r) => {
+            println!("{}: {}", r.result, r.message);
+            r.exit_code
+        }
+        None => {
+            eprintln!("no result (another runner holds the lock?)");
+            1
+        }
     }
 }

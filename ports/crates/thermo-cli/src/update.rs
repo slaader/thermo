@@ -94,6 +94,8 @@ fn options(a: &Args) -> Result<client::ApplyOptions, CliError> {
         },
         run_id: String::new(),
         open: a.flag("--open"),
+        // `thermo update` never asks: it installs what the check it makes now offers.
+        expect: None,
     })
 }
 
@@ -297,6 +299,18 @@ mod imp {
         let s = settings(a)?;
         let o = options(a)?;
         let to = target(a)?;
+        // Recover an interrupted transaction first, then choose the target against the restored
+        // installation (review phase 3, finding 7).
+        {
+            let json = a.json();
+            let out = &mut *ctx.out;
+            client::recover_first(&s, &mut |m: &str| {
+                if !json {
+                    let _ = writeln!(out, "{m}");
+                }
+            })
+            .map_err(fail)?;
+        }
         let st = client::status(&s).map_err(fail)?;
         if st.busy {
             return Err(CliError::Failed(
@@ -398,7 +412,9 @@ mod imp {
         let mut recovery: Option<Value> = None;
         let mut st = match client::status(&s) {
             Ok(st) => st,
-            Err(e) if e.code == exit::DEGRADED => {
+            // 17 = installed but not running; 11 = no service at all (the downgrade fallback's
+            // uninstall was interrupted): an administrator recovers either (review phase 3, 2).
+            Err(e) if e.code == exit::DEGRADED || e.code == exit::ROOT_STEP_REQUIRED => {
                 // The service does not run. An interrupted update with a broken new build is
                 // recovered here when this is an administrator (the store is readable).
                 let Some(run) = client::recover_without_service(&s).map_err(fail)? else {
@@ -412,7 +428,25 @@ mod imp {
                     ctx.line(format!("Recovery: {} — {}", r.result, r.message));
                 }
                 recovery = Some(json!({"result": r.result, "message": r.message}));
-                client::status(&s).map_err(fail)?
+                match client::status(&s) {
+                    Ok(st) => st,
+                    // The recovery could not bring a working service back (rollback incomplete):
+                    // its own result is the answer, not the still-missing pipe.
+                    Err(e) => {
+                        let code = thermo_service::update::txn::exit_code(&r.result);
+                        if code == 0 {
+                            return Err(fail(e));
+                        }
+                        if a.json() {
+                            ctx.json(json!({"recovery": recovery, "pending": true, "service": e.message}));
+                            return Ok(code);
+                        }
+                        return Err(fail(ClientError::new(
+                            code,
+                            format!("{} — {}", r.message, e.message),
+                        )));
+                    }
+                }
             }
             Err(e) => return Err(fail(e)),
         };

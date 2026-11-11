@@ -753,7 +753,11 @@ root, also inside the immutable copies.
 
 Service side, `%ProgramData%\Thermo\Updates` (owner Administrators, protected DACL SYSTEM +
 Administrators, taken over and checked without following reparse points like the service log, the
-handle kept open without share-delete; `%ProgramData%\Thermo` gets the log directory's DACL):
+handle kept open without share-delete; `%ProgramData%\Thermo` gets the log directory's DACL). A
+foreign-owned or linked `Updates`, or a planted entry inside it (junction, foreign tree, hard-linked
+file), is removed before use; nothing is written into the store — not even its own log — until the
+store, its directories and the log leaf have been secured and checked (diagnostics of that step go to
+the service log):
 
 ```
 lock  state.json (journal)  policy.json (quarantine, highest seen build)
@@ -779,16 +783,34 @@ idempotent.
 | Phase | Step |
 | --- | --- |
 | `prepared` | journal written: from/to (version, build), both packages in the store, keys each installs |
-| `apps_stopped` | the runner asks the service to tell connected apps to quit (`UpdateQuit`); each saves the reopen mark if its main window is open and exits; stragglers are terminated after 15 s (pid + image path checked). The stopped sessions are journaled |
+| `apps_stopped` | the connected apps are listed and their sessions **journaled durably first**; only then does the runner ask the service to tell them to quit (`UpdateQuit`); each saves the reopen mark if its main window is open and exits; stragglers are terminated after 15 s (pid + image path checked). A crash between the quit and the wait still restarts every recorded session once |
 | `installing` → `installed` | `msiexec /i <store copy> /qn /norestart /l*v <log> THERMO_UPDATE=1 MSIRESTARTMANAGERCONTROL=Disable` (exit 0 or 3010; 1618 = retried for 5 min). The MSI stops `ThermoCollector`, replaces the files, starts it. Restart Manager is off: the runner stops and restarts the apps itself; with it on, the real PC's Windows Installer service terminated during the nested removal of the old product (exit 1601) while RM tried to close a waiting console `thermo`. Executables a user process still runs (`bin\thermo.exe` of the waiting CLI, an app the service cannot reach) are first moved aside (`*.exe.update-<run>.old`, a running image may be renamed), put back if msiexec fails, deleted afterwards or at reboot, and repaired at the next runner start |
-| `uninstalling` → `uninstalled` | only for a **downgrade** the package refuses (see below) |
-| `started` | the service is running (started if the MSI left it stopped); the apps are restarted in their sessions (`WTSQueryUserToken` + `CreateProcessAsUserW`: `Thermo.exe --background --after-update <run>`) |
+| `uninstalling` → `uninstalled` | only for a **downgrade** the package refuses (see below). Right before the uninstall, a boot-time task `\Thermo\UpdateRecovery` (SYSTEM, at start-up) is registered that runs the protected entry point `%ProgramData%\Thermo\Updates\bin\thermo-update-recover.exe --update-recover`: until the reinstall there is no service to recover at boot. It is removed when no transaction is pending |
+| `started` | the service is running (started if the MSI left it stopped); the apps are restarted in their sessions (`WTSQueryUserToken` + `CreateProcessAsUserW`: `Thermo.exe --background --after-update <run>`). The instances started are journaled (`launched`: pid + creation time) with this phase, so an undo by a later runner (after a crash, with the service gone) still stops them: pid, creation time and image are checked before it terminates one, and an instance whose image was already moved aside is left running |
 | `committing` → `done` (`installed`) | the new package becomes the store's active one; at most 3 packages are kept (the active one, the ones of this transaction, the newest others) |
 | `undoing` … `undo_started` → `done` | stop the apps, put `from` back (`undo_installing`, and for a downgrade `undo_uninstalling` → `undo_uninstalled`), start the service and the apps, health-check `from` |
 
+**Every use of a package is verified first** — forward, undo and recovery alike: it must be the
+store's package of exactly the expected build and version, its size and SHA-256 must match the
+recorded metadata, and the stored envelope's manifest must agree with that metadata. The file is held
+with write and delete sharing denied from that check until `msiexec` has read it. A package that does
+not verify is never handed to `msiexec` and never leads to the uninstall fallback: an undo or recovery
+then stays pending as `rollback_incomplete` (exit 16) and is retried by `thermo update status`. When
+that `status` had to start the recovery itself (no service answering) and the recovery could not bring
+a working service back, `status` exits with the recovery's own code (16), not with the missing pipe's 17.
+
+**Health of the apps:** an app session that was stopped must get its app back: a replacement that
+cannot even be started (`CreateProcessAsUserW` fails) fails the health check (forward → rollback,
+undo → `rollback_incomplete`). A session whose user has signed out meanwhile (`WTSQueryUserToken`:
+no token) is skipped.
+
 Results and exit codes are the Mac's: `installed`/`restored` 0, `rolled_back` 13, `aborted` 1,
 `rollback_incomplete` 16 (always pending: `thermo update status` and service start retry it).
-Policy is the Mac's `UpdatePolicy.apply`, applied by the runner after every transaction and again
+Policy (`policy.json`) is changed only under its own cross-process lock (`policy.lock`): a check
+evaluates and raises the stale-feed floor in one locked read-modify-write, so a lower offer saved last
+can never lower it and a finalization cannot drop a quarantine; an unreadable `policy.json` is an
+error (the check fails), never silently replaced by defaults, and a failed write fails the check.
+The rules are the Mac's `UpdatePolicy.apply`, applied by the runner after every transaction and again
 at every start: a build that failed its health check is quarantined; a finished manual rollback
 quarantines the build rolled back from and (unlike the Mac) releases the restored, health-checked
 build, so an explicit roll-forward with `--to` does not leave the installed build quarantined; a
@@ -806,13 +828,17 @@ saves the group's members before the uninstall and re-adds them after the next i
 `REINSTALLMODE=amus` (same-version repair) is not used: the updater never reinstalls the installed
 build.
 
-**Recovery** runs at the start of every `apply`/`rollback`, on `thermo update status`, when the app
+**Recovery** runs at the start of every `apply`/`rollback` (both run the same recover-first step
+before choosing what to install or which build to restore), on `thermo update status`, when the app
 starts (if nobody holds the lock), and when the service starts — as the first thing the service does,
 before anything of the new build can fail, so a build that does not come up and is restarted by the
-SCM recovery actions still recovers. If no service runs at all (a broken build was installed and the
-runner died), an **administrator's** `thermo update status` starts the recovery runner itself, from
-the newest runner copy in the store (the build that started the update) or the installed service
-binary — both admin-only images.
+SCM recovery actions still recovers. If no service runs at all — a broken build was installed and the
+runner died (exit 17), or the downgrade fallback's uninstall removed the product and its service
+(exit 11) — an **administrator's** `thermo update status` (a CLI kept outside the install directory)
+starts the recovery runner itself from the protected entry point, else the newest runner copy, else
+the installed service binary; all admin-only images. With no CLI left at all, an administrator runs
+`%ProgramData%\Thermo\Updates\bin\thermo-update-recover.exe --update-recover` directly, and the
+boot-time task does the same at the next start-up.
 
 ### Health check (Windows)
 
@@ -824,7 +850,10 @@ pid still runs and still answers; restarted apps are still alive. Any failure �
 ### App (Windows)
 
 Tray menu **Zkontrolovat aktualizace… / Aktualizovat na …** and Settings → Updates → the same
-button: check now; a newer build is installed only after **Ano** in a confirmation box; otherwise a
+button: check now; a newer build is installed only after **Ano** in a confirmation box, and only
+the build (and SHA-256) that box showed: if the feed offers another one by then, nothing is installed
+and the user is told to check again (the scheduled and remote installs likewise install exactly the
+build their own check found); otherwise a
 brief message (up to date / the refusal reason). Settings → Updates also has "Instalovat nové verze
 automaticky" (`autoUpdate`, off; the scheduled check 2 minutes after start and every 4 hours then
 installs without asking, `gui: unattended install of … (automatic)`), "Moje ostatní počítače tu smí
@@ -894,6 +923,13 @@ after every journal step (forward and undo) recovered by `thermo update status` 
 itself; recovery at service start; the runner killed during the health check; the rollback command
 (both MSI paths, roll-forward rules, a crash inside the downgrade fallback); busy (exit 5); no
 rollback package; unattended installs; the remote `update` request through a real share server
-(started, then throttled); prefix safety. The unit tests of `update::txn` crash after every step in
+(started, then throttled); prefix safety; and the phase 3 review cases (a junction at `Updates` and a foreign-owned `Updates`
+with a hard-linked log, a crash after the downgrade uninstall recovered by `status` and by the protected
+entry point, recovery/undo with a modified or unregistered retained package, an app that cannot be
+launched and a signed-out session, a crash right after the apps were told to quit, a confirmed offer
+replaced while the dialog is open, `rollback` right after a crash). A simulated uninstall removes the
+service and CLI binaries and the service registration (`scm\not-installed`, exit 11) as the real MSI
+does; a simulated install puts them back from `<dir>\payload`, and both move aside a still-running
+`bin\thermo.exe` exactly like the real path (an app the crashed runner restarted and nobody could stop). The unit tests of `update::txn` crash after every step in
 both modes, with and without an unhealthy build and a refused downgrade, also inside recovery, and
 inject failures at every step including journal writes.

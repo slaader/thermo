@@ -88,8 +88,10 @@ pub fn prepare() -> Result<(), String> {
                 })
             };
             if planted(&l.root, true) {
-                l.log(&format!(
-                    "removing a foreign {} before creating the update store",
+                // Not the store's own log: it lies inside the tree being rejected (review phase 3,
+                // finding 1). The service log (or stderr) is outside it.
+                crate::win::server::log(format!(
+                    "updater: removing a foreign {} before creating the update store",
                     l.root.display()
                 ));
                 remove_planted(&l.root)?;
@@ -105,7 +107,13 @@ pub fn prepare() -> Result<(), String> {
                 }
                 std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
             }
-            for f in [l.log_file(), l.journal(), l.policy(), l.lock()] {
+            for f in [
+                l.log_file(),
+                l.journal(),
+                l.policy(),
+                l.policy_lock(),
+                l.lock(),
+            ] {
                 if planted(&f, false) {
                     remove_planted(&f)?;
                 }
@@ -180,28 +188,32 @@ pub fn os_version() -> (i64, i64, i64) {
     (v.major as i64, v.minor as i64, v.build as i64)
 }
 
+/// The policy for display (status); an unreadable file shows as defaults here only.
 pub fn load_policy() -> UpdatePolicy {
-    read_json(&layout().policy(), 1 << 20).unwrap_or_default()
-}
-
-pub fn save_policy(p: &UpdatePolicy) {
-    let _ = write_json(&layout().policy(), p);
+    super::policy::load(&layout().policy()).unwrap_or_default()
 }
 
 /// Terminal policy of the last journal, again (idempotent; covers a crash between the journal and
-/// policy.json).
+/// policy.json). Under the policy lock (review phase 3, finding 9).
 pub fn finalize(j: &Journal) {
-    let mut p = load_policy();
-    let before = p.clone();
-    apply_policy(&mut p, j);
-    if p != before {
-        save_policy(&p);
-        layout().log(&format!(
+    let l = layout();
+    let r = super::policy::update(&l.policy(), &l.policy_lock(), |p| {
+        let before = p.clone();
+        apply_policy(p, j);
+        *p != before
+    });
+    match r {
+        Ok((true, p)) => l.log(&format!(
             "policy after transaction {}: quarantine {:?}, highest seen {}",
             j.id,
             p.quarantine.iter().map(|q| q.build).collect::<Vec<_>>(),
             p.highest_seen_build
-        ));
+        )),
+        Ok((false, _)) => {}
+        Err(e) => l.log(&format!(
+            "policy after transaction {}: NOT saved: {e}",
+            j.id
+        )),
     }
 }
 
@@ -266,9 +278,14 @@ pub fn spawn_runner(l: &Layout, exe: &std::path::Path, req: RunRequest) -> Resul
         .bin()
         .join(format!("thermo-update-runner-{}.exe", req.run_id));
     std::fs::copy(exe, &copy).map_err(|e| format!("copy the runner: {e}"))?;
+    // The protected recovery entry point (kept current; in use = the running copy stays).
+    let entry = l.bin().join(super::layout::RECOVER_EXE);
+    if exe != entry {
+        let _ = std::fs::copy(exe, &entry);
+    }
     // Older runner copies (a running one cannot be deleted, which is fine).
     for e in std::fs::read_dir(l.bin()).into_iter().flatten().flatten() {
-        if e.path() != copy {
+        if e.path() != copy && e.path() != entry {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -346,12 +363,18 @@ fn evaluate(
     let keys = trusted_keys().map_err(|(c, m)| Box::new(err(c, m)))?;
     let m = open_windows(&envelope, &keys).map_err(|e| Box::new(err(12, e.to_string())))?;
     let installed = installed_now().ok_or_else(|| Box::new(err(1, "Thermo is not installed")))?;
-    let mut policy = load_policy();
-    let d = m.evaluate(&installed, &policy, os_version(), allow_q);
-    if !matches!(d, UpdateDecision::StaleFeed(_)) {
-        policy.see(m.build);
-        save_policy(&policy);
-    }
+    // Evaluate and raise the floor in one locked read-modify-write; an offer whose floor could
+    // not be saved is not answered (review phase 3, finding 9).
+    let l = layout();
+    let os = os_version();
+    let (d, _) = super::policy::update(&l.policy(), &l.policy_lock(), |p| {
+        let d = m.evaluate(&installed, p, os, allow_q);
+        if !matches!(d, UpdateDecision::StaleFeed(_)) {
+            p.see(m.build);
+        }
+        d
+    })
+    .map_err(|e| Box::new(err(1, format!("the update policy cannot be updated: {e}"))))?;
     let floor = match d {
         UpdateDecision::StaleFeed(b) => Some(b),
         _ => None,
@@ -437,6 +460,15 @@ impl PipeSession {
             } => rollback(to, expect_current, options),
             UpdateRequest::Recover => recover(),
             UpdateRequest::Result { run_id } => result(&run_id),
+            UpdateRequest::ListApps { run_id: _ } => {
+                if !Lock::held(&l.lock()) {
+                    err(1, "no update is running")
+                } else {
+                    UpdateResponse::AppsNotified {
+                        apps: super::apps::list(),
+                    }
+                }
+            }
             UpdateRequest::QuitApps { run_id } => {
                 if !Lock::held(&l.lock()) {
                     err(1, "no update is running")

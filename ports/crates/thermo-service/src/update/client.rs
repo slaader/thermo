@@ -210,6 +210,9 @@ pub struct ApplyOptions {
     pub run_id: String,
     /// Mark the restarted app to open its main window (`--open`).
     pub open: bool,
+    /// The release the user (or the scheduled check) confirmed: install exactly this build with
+    /// this SHA-256, or nothing (review phase 3, finding 6).
+    pub expect: Option<(i64, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -357,6 +360,9 @@ mod nowin {
     pub fn recover(_: &Settings) -> Result<Option<String>, ClientError> {
         Err(na())
     }
+    pub fn recover_first(_: &Settings, _: &mut dyn FnMut(&str)) -> Result<(), ClientError> {
+        Err(na())
+    }
     pub fn recover_without_service(_: &Settings) -> Result<Option<String>, ClientError> {
         Ok(None)
     }
@@ -416,6 +422,12 @@ mod win {
             );
         }
         if s.layout.simulate() {
+            if crate::update::sim::not_installed_marker(&s.layout).is_some_and(|m| m.exists()) {
+                return ClientError::new(
+                    11,
+                    "the simulated ThermoCollector service is not installed".to_string(),
+                );
+            }
             return ClientError::new(
                 17,
                 format!("the simulated collector service is not running ({e})"),
@@ -586,12 +598,19 @@ mod win {
         use crate::update::fsutil::Lock;
         use crate::update::txn::Journal;
         let l = &s.layout;
+        // Only an administrator can read the SYSTEM-only journal; anybody else stops here.
         let Some(j) = Journal::load(&l.journal()).filter(|j| j.pending()) else {
             return Ok(None);
         };
+        // Secure (or take over) the store exactly as the service would before using it.
+        crate::update::service::configure(l.sim.clone());
+        crate::update::service::prepare().map_err(|e| ClientError::new(1, e))?;
         if !matches!(Lock::try_acquire(&l.lock()), Ok(Some(_))) {
             return Ok(None);
         }
+        // The protected entry point survives `msiexec /x` (review phase 3, finding 2); else the
+        // newest runner copy; else the installed service binary.
+        let entry = l.bin().join(crate::update::layout::RECOVER_EXE);
         let newest = std::fs::read_dir(l.bin())
             .into_iter()
             .flatten()
@@ -604,9 +623,12 @@ mod win {
             .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
             .max()
             .map(|(_, p)| p);
-        let exe = newest.unwrap_or_else(|| l.install_dir.join(crate::update::layout::SERVICE_EXE));
+        let exe = Some(entry)
+            .filter(|p| p.is_file())
+            .or(newest)
+            .unwrap_or_else(|| l.install_dir.join(crate::update::layout::SERVICE_EXE));
         let id = format!("recover-{}", crate::update::fsutil::new_run_id());
-        l.log(&format!(
+        s.log(&format!(
             "the service is not running; recovering transaction {} with {} (run {id})",
             j.id,
             exe.display()
@@ -760,24 +782,20 @@ mod win {
         o: &ApplyOptions,
         say: &mut dyn FnMut(&str),
     ) -> Result<ApplyOutcome, ClientError> {
-        let st = status(s)?;
-        if st.busy {
-            return Err(ClientError::new(
-                5,
-                "another update, rollback or recovery is in progress (see 'thermo update status')",
-            ));
-        }
-        if st.pending {
-            say("An interrupted update is recovered first.");
-            if let Some(run) = recover(s)? {
-                let r = wait(s, &run, Duration::from_secs(1800))?;
-                say(&format!("Recovered: {} — {}", r.result, r.message));
-                if r.pending || r.exit_code == 16 {
-                    return Err(ClientError::new(r.exit_code, r.message));
-                }
+        recover_first(s, say)?;
+        let c = check(s, o.allow_quarantined)?;
+        if let Some((build, sha)) = &o.expect {
+            let m = &c.info.manifest;
+            if m.build != *build || m.sha256 != *sha {
+                return Err(ClientError::new(
+                    1,
+                    format!(
+                        "the feed now offers {}, not the confirmed build {build}; nothing was installed — check again",
+                        m.offered()
+                    ),
+                ));
             }
         }
-        let c = check(s, o.allow_quarantined)?;
         if c.info.status != "available" {
             return Ok(ApplyOutcome::Nothing(Box::new(c.info)));
         }
@@ -838,6 +856,30 @@ mod win {
         }
     }
 
+    /// Every apply and rollback recovers an interrupted transaction first (Mac rule; review phase 3,
+    /// finding 7): busy (a runner holds the lock) = exit 5; a recovery that stays incomplete = its
+    /// code (16).
+    pub fn recover_first(s: &Settings, say: &mut dyn FnMut(&str)) -> Result<(), ClientError> {
+        let st = status(s)?;
+        if st.busy {
+            return Err(ClientError::new(
+                5,
+                "another update, rollback or recovery is in progress (see 'thermo update status')",
+            ));
+        }
+        if st.pending {
+            say("An interrupted update is recovered first.");
+            if let Some(run) = recover(s)? {
+                let r = wait(s, &run, Duration::from_secs(1800))?;
+                say(&format!("Recovered: {} — {}", r.result, r.message));
+                if r.pending || r.exit_code == 16 {
+                    return Err(ClientError::new(r.exit_code, r.message));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Starts a rollback (target rules are the service's: see Docs/UPDATES.md).
     pub fn rollback(
         s: &Settings,
@@ -881,7 +923,11 @@ mod win {
             "gui: unattended install of {} ({why})",
             c.info.manifest.offered()
         ));
-        match apply(s, &ApplyOptions::default(), &mut |_| {})? {
+        let o = ApplyOptions {
+            expect: Some((c.info.manifest.build, c.info.manifest.sha256.clone())),
+            ..Default::default()
+        };
+        match apply(s, &o, &mut |_| {})? {
             ApplyOutcome::Started { run_id, .. } => Ok(Some(run_id)),
             ApplyOutcome::Nothing(_) => Ok(None),
         }
@@ -931,8 +977,12 @@ mod win {
                     "gui: unattended install of {offered} (asked by another host)"
                 ));
                 let s2 = s.clone();
+                let o = ApplyOptions {
+                    expect: Some((c.info.manifest.build, c.info.manifest.sha256.clone())),
+                    ..Default::default()
+                };
                 let job: Box<dyn FnOnce() + Send> = Box::new(move || {
-                    if let Err(e) = apply(&s2, &ApplyOptions::default(), &mut |_| {}) {
+                    if let Err(e) = apply(&s2, &o, &mut |_| {}) {
                         s2.log(&format!("remote update not installed: {}", e.message));
                     }
                 });
@@ -995,7 +1045,11 @@ mod win {
                     if let Some(r) = result_file(s, run_id) {
                         return Ok(r);
                     }
-                    if e.code == 17 && last_recover.elapsed() > Duration::from_secs(20) {
+                    // 17 = installed but not running; 11 = not installed at all (the downgrade
+                    // fallback's uninstall) — both may hide an interrupted transaction.
+                    if (e.code == 17 || e.code == 11)
+                        && last_recover.elapsed() > Duration::from_secs(20)
+                    {
                         last_recover = Instant::now();
                         if let Ok(Some(id)) = recover_without_service(s) {
                             s.log(&format!(

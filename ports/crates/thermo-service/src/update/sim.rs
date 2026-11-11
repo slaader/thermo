@@ -33,6 +33,10 @@ pub struct Behaviour {
     /// The package installs these keys instead of the manifest's (a broken key file).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys_override: Option<Vec<String>>,
+    /// The package does not install the app (`bin\thermo.exe`, the simulated app's image): a release
+    /// whose app cannot even be started.
+    #[serde(default)]
+    pub app_missing: bool,
 }
 
 fn yes() -> bool {
@@ -94,8 +98,55 @@ pub fn installed(l: &Layout) -> Option<InstalledVersion> {
 
 /// "Install" a simulated package (the product files only; the caller stops and starts the
 /// simulated service around it, as MSI ServiceControl would).
+/// `<sim>\payload\`: what a simulated package installs besides `version.json` and the keys —
+/// `thermo-service.exe` and `thermo.exe` (the CLI and simulated app, `bin\thermo.exe`), as an MSI
+/// installs its files (the harness fills it).
+pub fn payload_dir(l: &Layout) -> Option<std::path::PathBuf> {
+    l.sim_dir("payload")
+}
+
+/// `<sim>\scm\not-installed`: the simulated service is not registered (after an uninstall).
+pub fn not_installed_marker(l: &Layout) -> Option<std::path::PathBuf> {
+    l.sim_dir("scm").map(|d| d.join("not-installed"))
+}
+
+fn copy_if(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    if !src.is_file() {
+        return Ok(());
+    }
+    if let Some(d) = dst.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::copy(src, dst).map(|_| ())
+}
+
+fn remove_if(p: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn write_product(l: &Layout, pkg: &SimPackage) -> std::io::Result<()> {
     std::fs::create_dir_all(l.install_dir.join("keys"))?;
+    if let Some(p) = payload_dir(l) {
+        copy_if(
+            &p.join("thermo-service.exe"),
+            &l.install_dir.join(super::layout::SERVICE_EXE),
+        )?;
+        if pkg.behaviour.app_missing {
+            remove_if(&l.install_dir.join(super::layout::CLI_EXE))?;
+        } else {
+            copy_if(
+                &p.join("thermo.exe"),
+                &l.install_dir.join(super::layout::CLI_EXE),
+            )?;
+        }
+    }
+    if let Some(m) = not_installed_marker(l) {
+        remove_if(&m)?;
+    }
     let keys = pkg
         .behaviour
         .keys_override
@@ -113,13 +164,22 @@ pub fn write_product(l: &Layout, pkg: &SimPackage) -> std::io::Result<()> {
     )
 }
 
+/// A simulated `msiexec /x`: the product files, the binaries (service and CLI/app) and the service
+/// registration go, as with the real MSI.
 pub fn remove_product(l: &Layout) -> std::io::Result<()> {
-    for p in [product_file(l), l.keys_file()] {
-        match std::fs::remove_file(&p) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+    for p in [
+        product_file(l),
+        l.keys_file(),
+        l.install_dir.join(super::layout::SERVICE_EXE),
+        l.install_dir.join(super::layout::CLI_EXE),
+    ] {
+        remove_if(&p)?;
+    }
+    if let Some(m) = not_installed_marker(l) {
+        if let Some(d) = m.parent() {
+            std::fs::create_dir_all(d)?;
         }
+        std::fs::write(m, b"")?;
     }
     Ok(())
 }

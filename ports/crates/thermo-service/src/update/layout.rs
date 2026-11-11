@@ -22,6 +22,9 @@ pub const SERVICE_NAME: &str = "ThermoCollector";
 pub const APP_EXE: &str = "Thermo.exe";
 pub const SERVICE_EXE: &str = "thermo-service.exe";
 pub const CLI_EXE: &str = "bin\\thermo.exe";
+/// The protected recovery entry point in the store's `bin\` (a copy of the service binary that
+/// survives `msiexec /x`): `thermo-update-recover.exe --update-recover`, administrators only.
+pub const RECOVER_EXE: &str = "thermo-update-recover.exe";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
@@ -77,6 +80,9 @@ impl Layout {
     }
     pub fn policy(&self) -> PathBuf {
         self.root.join("policy.json")
+    }
+    pub fn policy_lock(&self) -> PathBuf {
+        self.root.join("policy.lock")
     }
     pub fn runs(&self) -> PathBuf {
         self.root.join("runs")

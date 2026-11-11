@@ -46,6 +46,29 @@ function Invoke-Checked([string]$what, [scriptblock]$block) {
     if ($LASTEXITCODE -ne 0) { throw "$what failed with exit code $LASTEXITCODE" }
 }
 
+# The C runtime is linked statically (ports/.cargo/config.toml, +crt-static), so the MSI ships no
+# Visual C++ redistributable. A RUSTFLAGS variable would replace those flags: refuse to build with one.
+if ($env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS) {
+    throw 'RUSTFLAGS/CARGO_ENCODED_RUSTFLAGS is set; it would drop +crt-static from ports/.cargo/config.toml. Unset it.'
+}
+
+# Fails when a shipped binary imports the dynamic C/C++ runtime (normal or delay-load imports).
+function Assert-StaticCrt([string[]]$paths) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $dumpbin = $null
+    if (Test-Path $vswhere) {
+        $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+    }
+    if (-not $dumpbin -or -not (Test-Path $dumpbin)) { throw 'dumpbin.exe not found (VS Build Tools C++ workload); cannot check the CRT imports' }
+    foreach ($p in $paths) {
+        $deps = & $dumpbin /nologo /dependents $p | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '\.dll$' }
+        if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents $p failed" }
+        $crt = @($deps | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|concrt|vccorlib|api-ms-win-crt-)' })
+        if ($crt.Count -gt 0) { throw "$p imports the dynamic C runtime: $($crt -join ', ') (static CRT expected, see ports/.cargo/config.toml)" }
+        Write-Host ("static CRT ok: {0} imports {1}" -f (Split-Path -Leaf $p), (($deps | Sort-Object -Unique) -join ' '))
+    }
+}
+
 $ports = Split-Path -Parent $PSScriptRoot
 $repo = Split-Path -Parent $ports
 $version = (Get-Content -Raw (Join-Path $repo 'Config\Version.txt')).Trim()
@@ -219,6 +242,9 @@ try {
     Pop-Location
     Remove-Item Env:TAURI_THERMO_PAYLOAD, Env:TAURI_THERMO_VERSION, Env:TAURI_THERMO_BUILD -ErrorAction SilentlyContinue
 }
+
+# The three shipped executables must not need the Visual C++ runtime (no redistributable in the MSI).
+Assert-StaticCrt @((Join-Path $payload 'thermo-service.exe'), (Join-Path $payload 'bin\thermo.exe'), (Join-Path $release 'Thermo.exe'))
 
 $built = Join-Path $release "bundle\msi\Thermo_${version}_x64_cs-CZ.msi"
 if (-not (Test-Path $built)) { throw "tauri build did not produce $built" }

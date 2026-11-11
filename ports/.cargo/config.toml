@@ -1,0 +1,7 @@
+# Link the C runtime statically into every Windows binary (Thermo.exe, thermo-service.exe and its
+# relocated update-runner copy, thermo.exe), so the MSI needs no Visual C++ redistributable
+# (review phase 3, finding 8). ports/installer/build-msi.ps1 checks the shipped binaries' imports and
+# refuses a build that still depends on VCRUNTIME140*.dll / MSVCP140*.dll / ucrtbase / api-ms-win-crt-*.
+# Note: a RUSTFLAGS environment variable replaces these flags; the build script clears it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
