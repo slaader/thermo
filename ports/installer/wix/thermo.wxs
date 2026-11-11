@@ -22,6 +22,9 @@
 
   Properties:
     INSTALLPAWNIO=1  select the PawnIO feature (same as ADDLOCAL=MainProgram,PawnIO); default off.
+    THERMO_UPDATE=1 / THERMO_KEEP_GROUP=1   set by the updater's msiexec: an uninstall keeps the group,
+              its members, the firewall rule, login items and logs (the downgrade fallback reinstalls
+              right after); a failed install during an update does not delete them in rollback.
     PURGE=1   uninstall also deletes %ProgramData%\Thermo\Logs and the uninstalling user's
               %APPDATA%\Thermo, %APPDATA%\cz.sgdovin.Thermo, %LOCALAPPDATA%\Thermo,
               %LOCALAPPDATA%\cz.sgdovin.Thermo. Default: they are kept.
@@ -79,6 +82,8 @@
         </ComponentGroup>
 
         <Property Id="PURGE" Secure="yes"/>
+        <Property Id="THERMO_UPDATE" Secure="yes"/>
+        <Property Id="THERMO_KEEP_GROUP" Secure="yes"/>
         <Property Id="INSTALLPAWNIO" Secure="yes"/>
         <!-- INSTALLPAWNIO=1 on an upgrade or an installed product: feature-state migration would keep
              PawnIO absent (the feature Condition only applies to a first install), so a silent run
@@ -102,10 +107,17 @@
 
         <!-- uninstall (not the removal of the old product during an upgrade): firewall rule, the group
              if the installer created it, login items pointing at this Thermo.exe; PURGE=1 also logs. -->
+        <!-- An uninstall that is one step of an update: the updater's runner (phase 3b) runs
+             msiexec /x … THERMO_UPDATE=1 THERMO_KEEP_GROUP=1 for its downgrade fallback (uninstall,
+             then install the older build). Public properties on the msiexec command line reach the
+             execute sequence (Secure, so also from a UI client); the SetProperty below turns them into
+             the hook's keep-shared flag, which keeps the group, the rule, login items and logs. -->
         <SetProperty Action="SetThermoHookUninstallKeep" Id="ThermoHookUninstall" Sequence="execute" Before="ThermoHookUninstall"
-                     Value="&quot;[#ServiceExe]&quot; msi-hook uninstall --app-exe &quot;[#Path]&quot;">NOT (PURGE="1")</SetProperty>
+                     Value="&quot;[#ServiceExe]&quot; msi-hook uninstall --app-exe &quot;[#Path]&quot;">NOT (PURGE="1") AND NOT THERMO_UPDATE AND NOT THERMO_KEEP_GROUP</SetProperty>
         <SetProperty Action="SetThermoHookUninstallPurge" Id="ThermoHookUninstall" Sequence="execute" Before="ThermoHookUninstall"
-                     Value="&quot;[#ServiceExe]&quot; msi-hook uninstall --purge-logs --app-exe &quot;[#Path]&quot;">PURGE="1"</SetProperty>
+                     Value="&quot;[#ServiceExe]&quot; msi-hook uninstall --purge-logs --app-exe &quot;[#Path]&quot;">PURGE="1" AND NOT THERMO_UPDATE AND NOT THERMO_KEEP_GROUP</SetProperty>
+        <SetProperty Action="SetThermoHookUninstallUpdate" Id="ThermoHookUninstall" Sequence="execute" Before="ThermoHookUninstall"
+                     Value="&quot;[#ServiceExe]&quot; msi-hook uninstall --keep-shared --app-exe &quot;[#Path]&quot;">THERMO_UPDATE OR THERMO_KEEP_GROUP</SetProperty>
         <CustomAction Id="ThermoHookUninstall" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore"/>
 
         <!-- PURGE=1: the uninstalling user's data, as that user (never a SYSTEM delete in a
@@ -123,11 +135,11 @@
         <CustomAction Id="ThermoHookPawnIO" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore"/>
 
         <InstallExecuteSequence>
-            <Custom Action="ThermoHookRollback" After="InstallServices">NOT (REMOVE="ALL") AND NOT WIX_UPGRADE_DETECTED AND NOT Installed</Custom>
+            <Custom Action="ThermoHookRollback" After="InstallServices">NOT (REMOVE="ALL") AND NOT WIX_UPGRADE_DETECTED AND NOT Installed AND NOT THERMO_UPDATE</Custom>
             <Custom Action="ThermoHookInstall" After="ThermoHookRollback">NOT (REMOVE="ALL")</Custom>
             <Custom Action="ThermoHookPawnIO" After="ThermoHookInstall">(&amp;PawnIO=3) AND NOT (REMOVE="ALL")</Custom>
             <Custom Action="ThermoHookUninstall" After="DeleteServices">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
-            <Custom Action="ThermoHookPurgeUser" After="ThermoHookUninstall">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND PURGE="1"</Custom>
+            <Custom Action="ThermoHookPurgeUser" After="ThermoHookUninstall">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND PURGE="1" AND NOT THERMO_UPDATE AND NOT THERMO_KEEP_GROUP</Custom>
         </InstallExecuteSequence>
     </Fragment>
 

@@ -113,6 +113,7 @@ pub fn status(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     let firewall = sys.firewall();
     let launcher = sys.cli_on_path();
     let group = sys.group();
+    let update = sys.update();
     let mutex = sys.app_instance_present();
     let locked = instance_locked(ctx);
     let (config_path, cfg) = config(ctx);
@@ -140,7 +141,7 @@ pub fn status(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
             "sharing": {"enabled": enabled, "host_id": host_id, "peers": peers, "accounts": accounts, "config": config_path,
                         "valid": !matches!(cfg, Config::Invalid(_))},
             "firewall": {"port": PORT, "present": !firewall.rules.is_empty(), "rules": firewall.rules, "blocking": firewall.blocking, "error": firewall.error},
-            "update": {"configured": false, "feed": null, "trusted_keys": 0, "last_check": null, "last_result": null, "pending_recovery": false},
+            "update": update,
             "launcher": launcher,
         });
         ctx.json(o);
@@ -215,10 +216,7 @@ pub fn status(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         ],
         vec!["Sharing".into(), sharing],
         vec!["Firewall".into(), fw],
-        vec![
-            "Updates".into(),
-            "not configured (Windows updater: later phase)".into(),
-        ],
+        vec!["Updates".into(), update.line()],
         vec![
             "CLI".into(),
             launcher.unwrap_or_else(|| "thermo.exe not on PATH".into()),
@@ -378,12 +376,37 @@ pub fn doctor(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
             fix,
         ),
     }
-    c.add(
-        "update feed",
-        None,
-        "not configured (the Windows updater arrives in a later phase; thermo update exits 15)",
-        "Install new builds with the installer for now",
-    );
+    let u = sys.update();
+    let incomplete =
+        u.last_result.as_ref().and_then(|j| j["result"].as_str()) == Some("rollback_incomplete");
+    let (result, detail, fix) = if u.pending_recovery && incomplete {
+        (
+            Some(false),
+            format!(
+                "an update could not be rolled back completely: {}",
+                u.line()
+            ),
+            "Run thermo update status (as administrator if the service does not start)",
+        )
+    } else if !u.service_reachable {
+        (
+            None,
+            format!(
+                "cannot ask the collector service ({})",
+                u.error.as_deref().unwrap_or("?")
+            ),
+            "Start ThermoCollector; updates are installed by the service",
+        )
+    } else if !u.configured {
+        (
+            None,
+            u.line(),
+            "Set the feed in Settings → Updates (or thermo update --feed <url>); the keys come with the installer",
+        )
+    } else {
+        (Some(true), u.line(), "")
+    };
+    c.add("update feed", result, detail, fix);
     let launcher = sys.cli_on_path();
     c.add(
         "thermo on PATH",

@@ -67,8 +67,17 @@ pub fn run(args: &[String]) -> i32 {
             );
         }
         Hook::Uninstall {
+            keep_shared: true, ..
+        } => step(
+            "update step",
+            Ok(format!(
+                "THERMO_UPDATE/THERMO_KEEP_GROUP set: kept \"{GROUP_NAME}\" and its members, \"{FIREWALL_RULE_NAME}\", login items and logs"
+            )),
+        ),
+        Hook::Uninstall {
             purge_logs,
             app_exe,
+            keep_shared: false,
         } => {
             step("firewall", with_com(remove_firewall_rules));
             step("group", remove_group_if_created());

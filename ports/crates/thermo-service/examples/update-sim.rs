@@ -1112,6 +1112,10 @@ mod sim {
             );
             expect(&o, 0, "explicit roll forward")?;
             consistent(&r, 201)?;
+            ensure!(
+                !quarantined(&r, 201)? && quarantined(&r, 200)?,
+                "after the roll-forward: 201 released, 200 quarantined"
+            );
             if refuse {
                 ensure!(
                     log(&r).contains("uninstalling first"),

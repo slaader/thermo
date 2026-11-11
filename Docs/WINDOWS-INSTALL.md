@@ -20,6 +20,7 @@ app. Properties:
 | `INSTALLPAWNIO=1` | also select the PawnIO feature (first install, upgrade, or an installed product) |
 | `ADDLOCAL=PawnIO` | the same in plain MSI terms; `REMOVE=PawnIO` deselects it (PawnIO itself stays) |
 | `PURGE=1` | with `/x`: also delete logs and the uninstalling user's data (below) |
+| `THERMO_UPDATE=1`, `THERMO_KEEP_GROUP=1` | set by the updater's msiexec (phase 3b). With `/x` (its downgrade fallback: uninstall, then install the older build) the group and its members, the firewall rule, login items and logs are **kept** and `PURGE` is ignored; a failed install during an update does not delete them in rollback. A plain uninstall removes them as listed below |
 | `WIXUI_EXITDIALOGOPTIONALCHECKBOX=0` | interactive install: *Spustit Thermo* unticked |
 
 ## What the installer changes
@@ -99,8 +100,23 @@ delete logs and your data). See the table above for what goes and what stays.
 On the Windows build machine (Rust MSVC, Node, VS Build Tools):
 
 ```bat
-powershell -NoProfile -ExecutionPolicy Bypass -File ports\installer\build-msi.ps1 [-SkipNpmInstall] [-SkipIce]
+powershell -NoProfile -ExecutionPolicy Bypass -File ports\installer\build-msi.ps1 [-SkipNpmInstall] [-SkipIce] [-Dev [-Build <n>]]
 ```
+
+**Source and receipt.** Release MSIs come from a clean tree: in a git checkout the script takes
+`git rev-parse HEAD` and refuses a dirty `git status --porcelain`; on the PC (no checkout) copy a commit
+with its stamp, e.g.
+
+```sh
+git archive HEAD ports Config Docs Tools | ssh windows "… tar -xf - -C D:\thermo-dev\rel"
+printf '{"revision":"%s","dirty":false}\n' "$(git rev-parse HEAD)" | ssh windows "… > D:\thermo-dev\rel\.thermo-source.json"
+```
+
+Without a clean, known source the script stops unless `-Dev` is given. Next to the MSI it writes
+`<msi>.receipt.json` = `{"schema":1,"revision","dirty","version","build","msiVersion","sha256","builtAt"}`;
+`Tools/publish-windows-release.sh` requires `revision` = HEAD, `dirty` = false, the version/build and the
+MSI's SHA-256. `-Dev -Build <n>` makes a local test MSI with another build number (a private copy of
+`Config` via `THERMO_CONFIG_DIR`; the tree is not modified, the receipt says dirty).
 
 It builds the service and the CLI in `ports\target\installer\cargo` (not `target\release`, where Tauri's
 `Thermo.exe` would overwrite `thermo.exe`), stages the payload, downloads and verifies `PawnIO_setup.exe`

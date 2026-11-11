@@ -3,7 +3,7 @@
 #
 #   Tools/publish-windows-release.sh --msi <Thermo.msi> [--out <feed dir>] [--dry-run]
 #                                    [--keychain[:<account>] | --key-file <file>]… [--base-url <url>]
-#                                    [--minimum-os <major.minor.build>]
+#                                    [--minimum-os <major.minor.build>] [--config-keys]
 #
 # The MSI is built on the PC (ports/installer/build-msi.ps1, later CI) from the same commit; this
 # script never builds it. It writes the Windows half of the static feed (default <out> = Build/Feed):
@@ -29,19 +29,23 @@
 # Without --dry-run it then creates the annotated tag v<version> locally if it does not exist yet.
 # Default key: --keychain (login Keychain, account ed25519), the same mechanism as publish-release.sh
 # (Tools/release-key.swift). --dry-run accepts throwaway --key-file keys and a missing receipt.
+# --config-keys (dry run only, end-to-end tests against an installed build that temporarily trusts a
+# throwaway key): the manifest lists Config/UpdatePublicKeys.txt — what the MSI installs — although the
+# envelope is signed with the throwaway key; validation then uses the signing keys.
 set -eu
 cd "${0:A:h:h}"
-OUT= DRY=0 MSI= BASE_URL= MIN_OS=10.0.19041
+OUT= DRY=0 MSI= BASE_URL= MIN_OS=10.0.19041 CONFIG_KEYS=0
 KEYS=()
 while (( $# ));do
  case $1 in
   --out) OUT=$2;shift 2;; --dry-run) DRY=1;shift;; --msi) MSI=$2;shift 2;; --base-url) BASE_URL=${2%/};shift 2;;
-  --minimum-os) MIN_OS=$2;shift 2;;
+  --minimum-os) MIN_OS=$2;shift 2;; --config-keys) CONFIG_KEYS=1;shift;;
   --key-file) KEYS+=(--key-file "${2:A}");shift 2;; --keychain|--keychain:*) KEYS+=($1);shift;;
   *) print -u2 "publish-windows-release: unknown argument $1";exit 2;;
  esac
 done
 die(){ print -u2 "publish-windows-release: $*";exit 1; }
+(( ! CONFIG_KEYS || DRY )) || die "--config-keys is for --dry-run end-to-end tests only"
 [[ -n $MSI ]] || die "--msi <Thermo.msi> is required (built on the PC from this commit)"
 [[ -f $MSI ]] || die "$MSI does not exist"
 MSI=${MSI:A}
@@ -118,9 +122,12 @@ SHA=$(shasum -a 256 "$MSI" | cut -d' ' -f1)
 RECEIPT="$MSI.receipt.json"
 if [[ -f $RECEIPT ]];then
  rj(){ python3 -I -c 'import json,sys;v=json.load(open(sys.argv[1]))[sys.argv[2]];print(str(v).lower() if isinstance(v,bool) else v)' "$RECEIPT" "$1"; }
- [[ $(rj revision) == $HEAD ]] || die "$MSI was built from $(rj revision), not HEAD $HEAD (stale package?)"
- [[ $(rj dirty) == false ]] || die "$MSI was built from a dirty tree"
- [[ $(rj version) == $VERSION && $(rj build) == $BUILD ]] || die "$MSI is $(rj version) (build $(rj build)), not $VERSION (build $BUILD)"
+ # Provenance: strict for a real release; a dry run (throwaway keys, local test MSIs built with
+ # build-msi.ps1 -Dev) only warns. The SHA-256 must always match.
+ prov(){ if (( DRY ));then print -u2 "publish-windows-release: warning (dry run): $*";else die "$*";fi; }
+ [[ $(rj revision) == $HEAD ]] || prov "$MSI was built from $(rj revision), not HEAD $HEAD (stale package?)"
+ [[ $(rj dirty) == false ]] || prov "$MSI was built from a dirty tree"
+ [[ $(rj version) == $VERSION && $(rj build) == $BUILD ]] || prov "$MSI is $(rj version) (build $(rj build)), not $VERSION (build $BUILD)"
  [[ $(rj sha256) == $SHA ]] || die "$MSI no longer matches its receipt (SHA-256)"
 elif (( DRY ));then
  print -u2 "publish-windows-release: warning: no receipt $RECEIPT (accepted with --dry-run only)"
@@ -137,7 +144,11 @@ for ((i=1;i<=${#KEYS};i++));do
  else ACC=${KEYS[i]#--keychain};ACC=${ACC#:};SIGNERS+=("$(swift Tools/release-key.swift pubkey --keychain --account "${ACC:-ed25519}")");fi
 done
 EMBEDS=0;for k in $SIGNERS;do (( ${CONFIG[(Ie)$k]} )) && EMBEDS=1;done
-if (( ! EMBEDS ));then
+VALIDATE_KEYS=()
+if (( ! EMBEDS && CONFIG_KEYS ));then
+ print -u2 "publish-windows-release: dry run (--config-keys): manifest keys = Config/UpdatePublicKeys.txt, signed with throwaway key(s)"
+ MANIFEST_KEYS=($CONFIG);VALIDATE_KEYS=($SIGNERS)
+elif (( ! EMBEDS ));then
  (( DRY )) || die "no signing key (${(j:, :)SIGNERS}) is in Config/UpdatePublicKeys.txt"
  print -u2 "publish-windows-release: dry run: the manifest names the throwaway signing key(s) instead of Config/UpdatePublicKeys.txt"
  MANIFEST_KEYS=($SIGNERS)
@@ -174,7 +185,8 @@ print -u2 "Building the Rust client for validation (cargo, this Mac)…"
 cargo build -q --manifest-path ports/Cargo.toml -p thermo-cli --bin thermo || die "cannot build the Rust client (thermo) for validation"
 CLIENT=ports/target/debug/thermo
 VALIDATE=("$CLIENT" update _validate-feed --envelope "$STAGE/stable.json" --archive "$STAGE/$NAME" --expect-build "$BUILD")
-"${VALIDATE[@]}" --keys "$STAGE/keys-manifest.txt" >/dev/null || die "the Windows client rejects this release (see above); nothing was published"
+if (( ${#VALIDATE_KEYS} ));then print -l -- "${VALIDATE_KEYS[@]}" > "$STAGE/keys-validate.txt";else cp "$STAGE/keys-manifest.txt" "$STAGE/keys-validate.txt";fi
+"${VALIDATE[@]}" --keys "$STAGE/keys-validate.txt" >/dev/null || die "the Windows client rejects this release (see above); nothing was published"
 if (( ${#PREV_KEYS} ));then
  print -l -- "${PREV_KEYS[@]}" > "$STAGE/keys-prev.txt"
  "${VALIDATE[@]}" --keys "$STAGE/keys-prev.txt" >/dev/null || die "the release does not verify with the previous Windows release's keys; nothing was published"

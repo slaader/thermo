@@ -223,3 +223,42 @@ coordinator / 3b to align:
 * Sharing **off**, 0 accounts, 0 authorized clients, 0 paired hosts (the temp account and its token are
   gone). The Mac's temporary `CFFIXED_USER_HOME` was deleted; the Mac's own Thermo was not touched.
 * Processes I started are all stopped. Other agents' processes (`D:\thermo-dev\upd\simwork\…`) were left alone.
+
+## Follow-up after the phase-3 commit (6b5a1c0, main merged 87ba2f5: 0.15.1 / 115)
+
+1. **Uninstall as an update step.** The runner passes `THERMO_UPDATE=1` on every msiexec and
+   `THERMO_KEEP_GROUP=1` on its `/x` (downgrade fallback). They are public MSI properties, declared
+   `Secure`, so they reach the execute sequence; a third `SetProperty` variant (`THERMO_UPDATE OR
+   THERMO_KEEP_GROUP`) gives the deferred uninstall hook `--keep-shared`, which keeps the group and its
+   members, the firewall rule, login items and logs and ignores `PURGE`. The impersonated purge and the
+   first-install rollback are also skipped during an update. A plain uninstall is unchanged (conditions
+   checked in the built MSI's tables). Unit test: `install::tests::hooks_parse_strictly` (`--keep-shared`
+   wins over `--purge-logs`). On the PC: `msiexec /x Thermo_0.15.1_116_x64.msi THERMO_UPDATE=1
+   THERMO_KEEP_GROUP=1 /qn` → hook logged "kept …"; afterwards group with `sgdov`, the rule, `Run\Thermo`,
+   `LoginItemDecided`, the `CreatedGroup` marker and the log were all still there; reinstalling with
+   `THERMO_UPDATE=1` found the group and recreated the rule. I did not repeat a plain uninstall on the PC
+   at the end, because the user was running the app on the console by then.
+2. **Build receipt + dirty refusal.** `build-msi.ps1` writes `<msi>.receipt.json` =
+   `{schema, revision, dirty, version, build, msiVersion, sha256, builtAt}` (the fields
+   `Tools/publish-windows-release.sh` reads: revision, dirty, version, build, sha256). Source: git HEAD +
+   `git status --porcelain` in a checkout, else `<repo>\.thermo-source.json` written next to a `git
+   archive HEAD` copy. Dirty or unknown → refused unless `-Dev`. `-Dev -Build <n>` builds another build
+   number through a private Config copy (`THERMO_CONFIG_DIR`, the tree stays untouched) and marks the
+   receipt dirty. Verified: the e2e copy (HEAD + these follow-ups, stamp dirty) is refused without `-Dev`.
+   Note for 3b: the publish tool checks a present receipt even with `--dry-run`, so the e2e MSIs (dirty)
+   need `--dry-run` without their receipt, or a relaxed check there.
+3. **CLI:** `mapping::cpu_temperature_note` — a reason that already names the service is not extended
+   (unit test).
+
+E2E MSIs (same source: 87ba2f5 + these follow-ups, dev builds, never to be published), in
+`D:\thermo-dev\inst\e2e\`:
+
+| File | Build | SHA-256 |
+| --- | --- | --- |
+| `Thermo_0.15.1_116_x64.msi` (+ `.receipt.json`) | 116 (MSI 0.15.116) | `656cf3e4653a71f36de64bce343f2feeefd8b3cbec96c9965f5ea1a8a534fbf4` |
+| `Thermo_0.15.1_117_x64.msi` (+ `.receipt.json`) | 117 (MSI 0.15.117) | `ca493a6eb3814ef3645a1b256007cbc0f11123de9952079de80b31d76fdf558c` |
+
+PC now: **0.15.1 build 116** installed with the PawnIO feature, service running, `thermo doctor` green
+except the update-feed placeholder, group = `sgdov`, firewall rule present, sharing off, no accounts.
+A user-started `Thermo.exe` (pid 30704, console session 1, started 20:26) is running on the desktop. It
+was not touched, but it predates the 116 install and still runs the image it started with.

@@ -780,7 +780,7 @@ idempotent.
 | --- | --- |
 | `prepared` | journal written: from/to (version, build), both packages in the store, keys each installs |
 | `apps_stopped` | the runner asks the service to tell connected apps to quit (`UpdateQuit`); each saves the reopen mark if its main window is open and exits; stragglers are terminated after 15 s (pid + image path checked). The stopped sessions are journaled |
-| `installing` → `installed` | `msiexec /i <store copy> /qn /norestart /l*v <log> THERMO_UPDATE=1` (exit 0 or 3010; 1618 = retried for 5 min). The MSI stops `ThermoCollector`, replaces the files, starts it |
+| `installing` → `installed` | `msiexec /i <store copy> /qn /norestart /l*v <log> THERMO_UPDATE=1 MSIRESTARTMANAGERCONTROL=Disable` (exit 0 or 3010; 1618 = retried for 5 min). The MSI stops `ThermoCollector`, replaces the files, starts it. Restart Manager is off: the runner stops and restarts the apps itself; with it on, the real PC's Windows Installer service terminated during the nested removal of the old product (exit 1601) while RM tried to close a waiting console `thermo`. Executables a user process still runs (`bin\thermo.exe` of the waiting CLI, an app the service cannot reach) are first moved aside (`*.exe.update-<run>.old`, a running image may be renamed), put back if msiexec fails, deleted afterwards or at reboot, and repaired at the next runner start |
 | `uninstalling` → `uninstalled` | only for a **downgrade** the package refuses (see below) |
 | `started` | the service is running (started if the MSI left it stopped); the apps are restarted in their sessions (`WTSQueryUserToken` + `CreateProcessAsUserW`: `Thermo.exe --background --after-update <run>`) |
 | `committing` → `done` (`installed`) | the new package becomes the store's active one; at most 3 packages are kept (the active one, the ones of this transaction, the newest others) |
@@ -790,7 +790,9 @@ Results and exit codes are the Mac's: `installed`/`restored` 0, `rolled_back` 13
 `rollback_incomplete` 16 (always pending: `thermo update status` and service start retry it).
 Policy is the Mac's `UpdatePolicy.apply`, applied by the runner after every transaction and again
 at every start: a build that failed its health check is quarantined; a finished manual rollback
-quarantines the build rolled back from; a finished install releases it and raises the floor.
+quarantines the build rolled back from and (unlike the Mac) releases the restored, health-checked
+build, so an explicit roll-forward with `--to` does not leave the installed build quarantined; a
+finished install releases it and raises the floor.
 
 **MSI downgrades.** The phase 3a package (`ports/installer/wix/main.wxs`) has
 `MajorUpgrade DowngradeErrorMessage=…` and no `AllowDowngrades`, so `msiexec /i <older.msi>` over a
@@ -849,7 +851,18 @@ in `Config/UpdatePublicKeys.txt` or not trusted by the previous Windows release.
 `keys` are `Config/UpdatePublicKeys.txt`. Before writing anything it validates the staged release
 with the Rust client's own code (`thermo update _validate-feed`, built from this tree), with the new
 keys and the previous release's keys. It never uploads; it prints the rsync lines for
-`mini_server:local-ai/runtime/thermo-updates/windows/`.
+`mini_server:local-ai/runtime/thermo-updates/windows/`. `--config-keys` (dry run only) is for an end-to-end
+test against a real installed build that temporarily trusts a throwaway key: the manifest then lists
+`Config/UpdatePublicKeys.txt` (what the MSI installs, so the health check's key comparison passes)
+while the envelope is signed with the throwaway key.
+
+`thermo status` shows the update state in one line (feed, keys, last check, pending recovery,
+quarantine; `--json`: `update`), `thermo doctor` checks it: an incomplete rollback fails, a service
+that does not answer or a missing feed or key warns.
+
+Note (2026-11): the test PC resolves names through public DNS and cannot resolve
+`mini-server.home.sgdovin.xyz`, so the default feed there exits 14 until its DNS or `updateFeedURL`
+changes.
 
 ### Testing without touching the installation (Windows)
 

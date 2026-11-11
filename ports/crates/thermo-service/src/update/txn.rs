@@ -728,7 +728,8 @@ impl<'a> Transaction<'a> {
 /// at every later start:
 /// - a build that failed its health check is quarantined as soon as that is known (also while the
 ///   rollback is still incomplete);
-/// - a finished manual rollback quarantines the build rolled back from;
+/// - a finished manual rollback quarantines the build rolled back from (and releases the restored,
+///   health-checked build);
 /// - a finished install releases the build from quarantine and raises the stale-feed floor.
 pub fn apply_policy(p: &mut UpdatePolicy, j: &Journal) {
     match j.mode {
@@ -743,6 +744,10 @@ pub fn apply_policy(p: &mut UpdatePolicy, j: &Journal) {
         Mode::Rollback => {
             if !j.pending() && j.result.as_deref() == Some("restored") {
                 p.quarantine(j.from.build, "rolled back manually", &j.started_at);
+                // Windows: the restored build passed its health check here and is installed, so
+                // it is no longer quarantined (an explicit roll-forward to a build rolled back
+                // before; the Mac keeps it quarantined).
+                p.release(j.to.build);
             }
         }
     }
@@ -1010,8 +1015,10 @@ mod tests {
         assert_eq!(m.installed(), Some(v(116)));
         assert_eq!(m.active_build(), Some(116));
         let mut p = UpdatePolicy::default();
+        p.quarantine(116, "rolled back manually", "t");
         apply_policy(&mut p, &j);
         assert!(p.is_quarantined(117));
+        assert!(!p.is_quarantined(116), "the restored build is released");
     }
 
     #[test]

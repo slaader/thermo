@@ -11,7 +11,16 @@
   Steps: cargo build --release (service + CLI) -> stage the payload in ports\target\installer\payload
   -> check that the staged binaries report the same version/build -> tauri build with the custom WiX
   template and fragment (ports\installer\wix) -> ICE validation with smoke.exe -> copy to
-  ports\target\installer\Thermo_<version>_x64.msi and print its SHA-256.
+  ports\target\installer\Thermo_<version>_x64.msi, write <msi>.receipt.json and print the SHA-256.
+
+  Source provenance, as the Mac build receipt (Tools/build-app.sh, Tools/build-receipt.py): in a git
+  checkout the revision is HEAD and dirty = `git status --porcelain` is not empty. A copied tree (the
+  PC has no checkout) needs <repo>\.thermo-source.json = {"revision": "<40 hex>", "dirty": false}, as
+  written by `git archive HEAD` copies (Docs/WINDOWS-INSTALL.md, "Build"). A dirty or unknown source
+  is refused unless -Dev; the receipt then says dirty = true, which publish-windows-release.sh refuses.
+
+  Receipt (<msi>.receipt.json, read by Tools/publish-windows-release.sh):
+    {"schema": 1, "revision", "dirty", "version", "build", "sha256", "msiVersion", "builtAt"}
 
   Run from any directory on the Windows build machine (Rust MSVC, Node, VS Build Tools):
     powershell -NoProfile -ExecutionPolicy Bypass -File ports\installer\build-msi.ps1
@@ -21,7 +30,12 @@ param(
     # Skip `npm ci` when node_modules is already installed.
     [switch]$SkipNpmInstall,
     # Skip the ICE validation pass (light already runs the ICEs; this lists them in one place).
-    [switch]$SkipIce
+    [switch]$SkipIce,
+    # Development build: a dirty or unknown source tree is allowed (the receipt records dirty = true).
+    [switch]$Dev,
+    # Development only: build number instead of Config/BuildNumber.txt (local test MSIs such as
+    # 116/117 that are never published). Implies a dirty receipt.
+    [int]$Build = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,6 +50,10 @@ $ports = Split-Path -Parent $PSScriptRoot
 $repo = Split-Path -Parent $ports
 $version = (Get-Content -Raw (Join-Path $repo 'Config\Version.txt')).Trim()
 $buildText = (Get-Content -Raw (Join-Path $repo 'Config\BuildNumber.txt')).Trim()
+if ($Build -ne 0) {
+    if (-not $Dev) { throw '-Build overrides Config/BuildNumber.txt: development builds only (add -Dev)' }
+    $buildText = "$Build"
+}
 
 if ($version -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "Config/Version.txt is not final semver x.y.z: '$version'" }
 $major = [int]$Matches[1]; $minor = [int]$Matches[2]
@@ -46,6 +64,22 @@ if ($build -lt 1 -or $build -gt 65535) { throw "MSI allows a build field of 1..6
 $msiVersion = "$major.$minor.$build"
 Write-Host "Thermo $version (build $build) -> MSI ProductVersion $msiVersion"
 
+# Source revision and cleanliness (see the header).
+$revision = $null; $dirty = $true
+if ((Test-Path (Join-Path $repo '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $revision = (git -C $repo rev-parse HEAD).Trim()
+    $dirty = [bool](git -C $repo status --porcelain)
+} elseif (Test-Path (Join-Path $repo '.thermo-source.json')) {
+    $stamp = Get-Content -Raw (Join-Path $repo '.thermo-source.json') | ConvertFrom-Json
+    $revision = "$($stamp.revision)"; $dirty = [bool]$stamp.dirty
+}
+if ($revision -notmatch '^[0-9a-f]{40}$') { $revision = $null; $dirty = $true }
+if ($Build -ne 0) { $dirty = $true } # not reproducible from the revision's Config
+if ($dirty -and -not $Dev) {
+    throw "source tree is dirty or unknown (revision: $revision); commit and copy a clean tree, or use -Dev for a local build"
+}
+Write-Host ("source {0}{1}" -f $(if ($revision) { $revision } else { '(unknown)' }), $(if ($dirty) { ' (dirty: development build)' } else { '' }))
+
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $ports 'target' }
 $release = Join-Path $target 'release'
 $out = Join-Path $target 'installer'
@@ -54,6 +88,17 @@ $payload = Join-Path $out 'payload'
 # 1. Service and CLI, in their own target directory: tauri build renames the app to Thermo.exe in
 #    target\release, which on a case-insensitive file system is the same file as the CLI's thermo.exe.
 $cliTarget = Join-Path $out 'cargo'
+# The version/build the Rust crates embed (thermo-version reads THERMO_CONFIG_DIR): with -Build a
+# private copy of Config with that build number, so the source tree itself stays unmodified.
+if ($Build -ne 0) {
+    $cfg = Join-Path $out 'config-override'
+    New-Item -ItemType Directory -Force -Path $cfg | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $cfg 'Version.txt'), "$version`n")
+    [System.IO.File]::WriteAllText((Join-Path $cfg 'BuildNumber.txt'), "$build`n")
+    $env:THERMO_CONFIG_DIR = $cfg
+} else {
+    Remove-Item Env:THERMO_CONFIG_DIR -ErrorAction SilentlyContinue
+}
 Push-Location $ports
 try {
     Invoke-Checked 'cargo build' { cargo build --release --locked -p thermo-service -p thermo-cli --target-dir $cliTarget }
@@ -199,6 +244,19 @@ if (-not $SkipIce) {
 }
 
 $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
+$receipt = [ordered]@{
+    schema     = 1
+    revision   = $(if ($revision) { $revision } else { '' })
+    dirty      = $dirty
+    version    = $version
+    build      = $build
+    msiVersion = $msiVersion
+    sha256     = $hash
+    builtAt    = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+}
+[System.IO.File]::WriteAllText("$msi.receipt.json", ($receipt | ConvertTo-Json) + "`n", (New-Object System.Text.UTF8Encoding($false)))
+Remove-Item Env:THERMO_CONFIG_DIR -ErrorAction SilentlyContinue
 Write-Host "MSI: $msi"
+Write-Host "receipt: $msi.receipt.json (revision $($receipt.revision), dirty $dirty)"
 Write-Host "SHA-256: $hash"
 Write-Host "Size: $((Get-Item $msi).Length) bytes"

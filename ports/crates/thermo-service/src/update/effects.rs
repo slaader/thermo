@@ -283,6 +283,14 @@ pub fn run_bounded(exe: &Path, args: &[&str], timeout: Duration) -> Result<(i32,
     }
 }
 
+fn delete_at_reboot(p: &Path) {
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+    let w = wide(&p.display().to_string());
+    unsafe {
+        MoveFileExW(w.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+}
+
 fn system32() -> PathBuf {
     let mut buf = vec![0u16; 260];
     let n = unsafe {
@@ -584,7 +592,18 @@ impl WinEffects {
         let log = self.msi_log(step);
         let log_s = log.display().to_string();
         let mut full: Vec<&str> = args.to_vec();
-        full.extend(["/qn", "/norestart", "/l*v", &log_s, "THERMO_UPDATE=1"]);
+        // Restart Manager off: the runner stops and restarts the apps itself and the package's
+        // ServiceControl stops the service. With it on, RM tried to shut down a console `thermo`
+        // waiting for the result and other sessions' apps, and on the test PC the Windows Installer
+        // service terminated during the nested removal of the old product (msiexec 1601).
+        full.extend([
+            "/qn",
+            "/norestart",
+            "/l*v",
+            &log_s,
+            "THERMO_UPDATE=1",
+            "MSIRESTARTMANAGERCONTROL=Disable",
+        ]);
         let end = Instant::now() + Duration::from_secs(300);
         loop {
             self.log(&format!("msiexec {}", full.join(" ")));
@@ -605,6 +624,94 @@ impl WinEffects {
             }
         }
     }
+    /// Executables a user process may still run from the install directory: the `thermo` CLI that
+    /// waits for this very update, an app the service could not reach. Windows lets a running image
+    /// be renamed, so they are moved aside (`<name>.update-<run>.old`) and the package installs into
+    /// free paths instead of scheduling a reboot replacement.
+    fn move_aside_in_use(&self) -> Vec<(PathBuf, PathBuf)> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut moved = vec![];
+        for rel in [super::layout::CLI_EXE, super::layout::APP_EXE] {
+            let path = self.layout.install_dir.join(rel);
+            let in_use = matches!(
+                std::fs::OpenOptions::new().write(true).share_mode(0).open(&path),
+                Err(e) if e.raw_os_error() == Some(32)
+            );
+            if !in_use {
+                continue;
+            }
+            let aside = path.with_extension(format!("exe.update-{}.old", self.run_id));
+            match std::fs::rename(&path, &aside) {
+                Ok(()) => {
+                    self.log(&format!(
+                        "{} is in use; moved aside to {}",
+                        path.display(),
+                        aside.display()
+                    ));
+                    moved.push((path, aside));
+                }
+                Err(e) => self.log(&format!(
+                    "{} is in use and cannot be moved aside: {e}",
+                    path.display()
+                )),
+            }
+        }
+        moved
+    }
+
+    /// msiexec failed: the files moved aside go back where the old product expects them.
+    fn put_back(&self, moved: &[(PathBuf, PathBuf)]) {
+        for (path, aside) in moved {
+            if !path.exists() {
+                if let Err(e) = std::fs::rename(aside, path) {
+                    self.log(&format!("cannot put {} back: {e}", path.display()));
+                }
+            }
+        }
+    }
+
+    /// The new files are in place: delete the moved copies now, or at the next reboot while a
+    /// process still runs from them.
+    fn discard(&self, moved: &[(PathBuf, PathBuf)]) {
+        for (_, aside) in moved {
+            if std::fs::remove_file(aside).is_err() {
+                delete_at_reboot(aside);
+            }
+        }
+    }
+
+    /// A runner that died between moving a file aside and msiexec: put back what is missing, delete
+    /// stale copies (called at every runner start, real installation only).
+    pub fn repair_moved_aside(&self) {
+        if self.sim() {
+            return;
+        }
+        for dir in [
+            self.layout.install_dir.clone(),
+            self.layout.install_dir.join("bin"),
+        ] {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let Some(i) = name.find(".exe.update-") else {
+                    continue;
+                };
+                if !name.ends_with(".old") {
+                    continue;
+                }
+                let original = dir.join(&name[..i + 4]);
+                if !original.exists() {
+                    let _ = std::fs::rename(e.path(), &original);
+                    self.log(&format!(
+                        "put back {} (moved aside by an interrupted run)",
+                        original.display()
+                    ));
+                } else if std::fs::remove_file(e.path()).is_err() {
+                    delete_at_reboot(&e.path());
+                }
+            }
+        }
+    }
+
     fn restore_group(&self) {
         let Some(members) = super::fsutil::read_json::<Vec<String>>(&self.group_file(), 1 << 20)
         else {
@@ -850,7 +957,14 @@ impl Effects for WinEffects {
     fn install(&self, package: &Path, j: &Journal, step: &str) -> Result<(), String> {
         if !self.sim() {
             let p = package.display().to_string();
-            self.msiexec(&["/i", &p], step)?;
+            let moved = self.move_aside_in_use();
+            let r = self.msiexec(&["/i", &p], step);
+            if r.is_err() {
+                self.put_back(&moved);
+            } else {
+                self.discard(&moved);
+            }
+            r?;
             self.restore_group();
             return Ok(());
         }
@@ -900,9 +1014,14 @@ impl Effects for WinEffects {
         if products.is_empty() {
             return Ok(());
         }
+        let moved = self.move_aside_in_use();
         for p in products {
-            self.msiexec(&["/x", &p, "THERMO_KEEP_GROUP=1"], step)?;
+            if let Err(e) = self.msiexec(&["/x", &p, "THERMO_KEEP_GROUP=1"], step) {
+                self.put_back(&moved);
+                return Err(e);
+            }
         }
+        self.discard(&moved);
         Ok(())
     }
 

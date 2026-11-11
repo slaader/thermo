@@ -159,10 +159,14 @@ pub enum Hook {
     Install { add_user: Option<String> },
     /// Uninstall that is not part of an upgrade, after the service is deleted (as SYSTEM): firewall
     /// rule, the group if the installer created it, login items pointing at `exe` in loaded user
-    /// hives; with `purge_logs` also `%ProgramData%\Thermo\Logs`.
+    /// hives; with `purge_logs` also `%ProgramData%\Thermo\Logs`. `keep_shared` (`--keep-shared`, the
+    /// MSI passes it when the updater's msiexec sets `THERMO_UPDATE` or `THERMO_KEEP_GROUP`): an
+    /// uninstall that is one step of an update (the downgrade fallback = uninstall, then install) —
+    /// the group, its members, the firewall rule, the login items and the logs all stay.
     Uninstall {
         purge_logs: bool,
         app_exe: Option<PathBuf>,
+        keep_shared: bool,
     },
     /// Rollback of a failed first install: as `Uninstall` without the purge.
     Rollback,
@@ -189,7 +193,11 @@ pub fn parse_hook(args: &[String]) -> Result<Hook, String> {
             if !allowed.contains(&a) {
                 return Err(format!("msi-hook {}: unknown argument {a}", args[0]));
             }
-            i += if a == "--purge-logs" { 1 } else { 2 };
+            i += if a == "--purge-logs" || a == "--keep-shared" {
+                1
+            } else {
+                2
+            };
         }
         Ok(())
     };
@@ -201,10 +209,13 @@ pub fn parse_hook(args: &[String]) -> Result<Hook, String> {
             })
         }
         Some("uninstall") => {
-            known(&["--purge-logs", "--app-exe"])?;
+            known(&["--purge-logs", "--keep-shared", "--app-exe"])?;
+            let keep_shared = args.iter().any(|a| a == "--keep-shared");
             Ok(Hook::Uninstall {
-                purge_logs: args.iter().any(|a| a == "--purge-logs"),
+                // An update step never purges, whatever else the command line says.
+                purge_logs: !keep_shared && args.iter().any(|a| a == "--purge-logs"),
                 app_exe: value("--app-exe").map(PathBuf::from),
+                keep_shared,
             })
         }
         Some("rollback") => {
@@ -317,7 +328,24 @@ mod tests {
             .unwrap(),
             Hook::Uninstall {
                 purge_logs: true,
-                app_exe: Some(PathBuf::from(r"C:\P\Thermo.exe"))
+                app_exe: Some(PathBuf::from(r"C:\P\Thermo.exe")),
+                keep_shared: false,
+            }
+        );
+        // The updater's uninstall step: everything shared stays, and it never purges.
+        assert_eq!(
+            parse_hook(&s(&[
+                "uninstall",
+                "--keep-shared",
+                "--purge-logs",
+                "--app-exe",
+                r"C:\P\Thermo.exe"
+            ]))
+            .unwrap(),
+            Hook::Uninstall {
+                purge_logs: false,
+                app_exe: Some(PathBuf::from(r"C:\P\Thermo.exe")),
+                keep_shared: true,
             }
         );
         assert_eq!(parse_hook(&s(&["rollback"])).unwrap(), Hook::Rollback);

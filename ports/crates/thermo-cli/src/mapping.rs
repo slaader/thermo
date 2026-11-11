@@ -95,20 +95,26 @@ fn power(p: &Avail<PowerReading>) -> Value {
     }
 }
 
+/// The CLI's note for a missing CPU temperature: the collector's reason, plus what is needed unless
+/// the reason already says it (it names the service when the gap is only about privileges).
+pub fn cpu_temperature_note(reason: &str) -> String {
+    let says_service = reason.contains("ThermoCollector") || reason.contains("Thermo service");
+    match (reason.contains("PawnIO"), says_service) {
+        (_, true) => reason.to_string(),
+        (true, false) => format!("{reason}; read by the ThermoCollector service"),
+        (false, false) => {
+            format!("{reason} (needs the PawnIO driver; read by the ThermoCollector service)")
+        }
+    }
+}
+
 /// What a plain (unelevated, service-less) read cannot show, with the reason.
 pub fn needs_service(s: &Sample, elevated: Option<bool>) -> Map<String, Value> {
     let mut m = Map::new();
     if let Some(g) = s.sensor_gaps.iter().find(|g| g.kind == SensorKind::Cpu) {
         m.insert(
             "cpuTemperature".into(),
-            json!(if g.reason.contains("PawnIO") {
-                format!("{}; read by the ThermoCollector service", g.reason)
-            } else {
-                format!(
-                    "{} (needs the PawnIO driver; read by the ThermoCollector service)",
-                    g.reason
-                )
-            }),
+            json!(cpu_temperature_note(&g.reason)),
         );
     }
     m.insert(
@@ -236,4 +242,28 @@ pub fn sensors_rows(s: &Sample) -> Vec<Vec<String>> {
         vec!["CPU power".into(), watts(x.cpu_power)],
         vec!["GPU power".into(), watts(x.gpu_power)],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cpu_temperature_note;
+
+    #[test]
+    fn cpu_temperature_note_says_the_service_once() {
+        let r = "unavailable (needs the Thermo service and PawnIO): the PawnIO device is restricted to Administrators and SYSTEM";
+        assert_eq!(cpu_temperature_note(r), r);
+        assert_eq!(
+            cpu_temperature_note("PawnIO not installed"),
+            "PawnIO not installed; read by the ThermoCollector service"
+        );
+        assert_eq!(
+            cpu_temperature_note("no sensor"),
+            "no sensor (needs the PawnIO driver; read by the ThermoCollector service)"
+        );
+        let svc = "read by the ThermoCollector service";
+        assert_eq!(
+            cpu_temperature_note(svc).matches("ThermoCollector").count(),
+            1
+        );
+    }
 }

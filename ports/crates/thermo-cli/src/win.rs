@@ -228,6 +228,9 @@ fn pipe_hello() -> PipeState {
 }
 
 impl System for RealSystem {
+    fn update(&self) -> crate::platform::UpdateInfo {
+        crate::platform::UpdateInfo::probe()
+    }
     fn app_instance_present(&self) -> bool {
         let n = wide(APP_MUTEX);
         match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(n.as_ptr())) } {

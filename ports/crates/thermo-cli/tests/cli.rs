@@ -22,6 +22,7 @@ struct Fake {
     firewall: FirewallState,
     group: GroupState,
     path: Option<String>,
+    update: UpdateInfo,
     /// Some = echo suppression works and is logged ("off", "restored"); None = it fails.
     echo: Option<std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>>,
 }
@@ -65,6 +66,9 @@ impl System for Fake {
     }
     fn elevated(&self) -> Option<bool> {
         Some(false)
+    }
+    fn update(&self) -> UpdateInfo {
+        self.update.clone()
     }
 }
 
@@ -1720,4 +1724,58 @@ fn update_arguments_and_missing_service() {
         }
         let _ = std::fs::remove_dir_all(&d);
     }
+}
+
+/// `status` / `doctor` show the updater's state (phase 3b): configured → ok; an incomplete rollback →
+/// doctor fails; service not answering → warning.
+#[test]
+fn status_and_doctor_show_the_update_state() {
+    let r = Root::new("update-state");
+    seed(&r);
+    let mut f = healthy();
+    f.update = UpdateInfo {
+        configured: true,
+        feed: Some("https://feed.example/windows/stable.json".into()),
+        trusted_keys: 1,
+        service_reachable: true,
+        installed: Some("0.15.1 (build 115)".into()),
+        last_check: Some(json!({"status": "up-to-date", "checkedAt": "2026-11-11T12:00:00Z"})),
+        quarantine: vec![116],
+        kept: vec![115, 114],
+        ..Default::default()
+    };
+    let o = run_with(&r.0, &f, &["status", "--json"], "");
+    let v: Value = serde_json::from_str(&o.out).unwrap();
+    assert_eq!(v["update"]["configured"], true);
+    assert_eq!(v["update"]["quarantine"], json!([116]));
+    let o = run_with(&r.0, &f, &["status"], "");
+    assert!(
+        o.out.contains(
+            "https://feed.example/windows/stable.json · 1 key(s) · last check up-to-date"
+        ),
+        "{}",
+        o.out
+    );
+    assert!(o.out.contains("quarantined [116]"), "{}", o.out);
+    let check = |f: &Fake| {
+        let o = run_with(&r.0, f, &["doctor", "--json"], "");
+        let v: Value = serde_json::from_str(&o.out).unwrap();
+        let c = v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["check"] == "update feed")
+            .unwrap()
+            .clone();
+        (o.code, c["result"].as_str().unwrap().to_string())
+    };
+    assert_eq!(check(&f), (0, "ok".into()));
+    f.update.pending_recovery = true;
+    f.update.last_result = Some(json!({"result": "rollback_incomplete"}));
+    assert_eq!(check(&f), (1, "fail".into()));
+    f.update = UpdateInfo {
+        error: Some("pipe closed".into()),
+        ..Default::default()
+    };
+    assert_eq!(check(&f).1, "warn");
 }

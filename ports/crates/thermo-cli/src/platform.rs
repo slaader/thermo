@@ -97,6 +97,114 @@ pub trait System {
     fn computer_name(&self) -> String;
     /// Whether this process runs with an elevated (administrator) token. None = unknown.
     fn elevated(&self) -> Option<bool>;
+    /// The updater's state (feed, keys, last check and transaction, quarantine) as `thermo update
+    /// status` sees it. Default: nothing known (test fakes, non-Windows).
+    fn update(&self) -> UpdateInfo {
+        UpdateInfo::default()
+    }
+}
+
+/// What `status` / `doctor` show about updates (from `thermo_service::update::client`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct UpdateInfo {
+    /// A feed URL and at least one trusted key.
+    pub configured: bool,
+    pub feed: Option<String>,
+    pub trusted_keys: usize,
+    pub keys_problem: Option<String>,
+    /// The service answered the update `status` request.
+    pub service_reachable: bool,
+    pub installed: Option<String>,
+    pub last_check: Option<serde_json::Value>,
+    pub last_result: Option<serde_json::Value>,
+    pub pending_recovery: bool,
+    pub busy: bool,
+    pub quarantine: Vec<i64>,
+    pub highest_seen_build: i64,
+    pub kept: Vec<i64>,
+    pub error: Option<String>,
+}
+
+impl UpdateInfo {
+    /// The real updater state (read-only: never starts a recovery).
+    pub fn probe() -> UpdateInfo {
+        use thermo_service::update::client;
+        let s = match client::Settings::new(None, None) {
+            Ok(s) => s,
+            Err(e) => {
+                return UpdateInfo {
+                    error: Some(e.message),
+                    ..Default::default()
+                }
+            }
+        };
+        let mut u = UpdateInfo {
+            feed: s.envelope_url(),
+            last_check: client::last_check(&s),
+            ..Default::default()
+        };
+        match client::status(&s) {
+            Ok(st) => {
+                u.service_reachable = true;
+                u.trusted_keys = st.trusted_keys;
+                u.keys_problem = st.keys_problem;
+                u.installed = st
+                    .installed
+                    .map(|v| format!("{} (build {})", v.version, v.build));
+                u.last_result = st.journal;
+                u.pending_recovery = st.pending;
+                u.busy = st.busy;
+                u.quarantine = st.policy.quarantine.iter().map(|q| q.build).collect();
+                u.highest_seen_build = st.policy.highest_seen_build;
+                u.kept = st.store.iter().map(|p| p.build).collect();
+            }
+            Err(e) => u.error = Some(e.message),
+        }
+        u.configured = u.feed.is_some() && u.trusted_keys > 0;
+        u
+    }
+
+    /// One line for `thermo status`.
+    pub fn line(&self) -> String {
+        if !self.service_reachable {
+            return format!(
+                "{} — service not reachable ({})",
+                self.feed.as_deref().unwrap_or("no feed"),
+                self.error.as_deref().unwrap_or("?")
+            );
+        }
+        if !self.configured {
+            return format!(
+                "not configured: {}",
+                self.keys_problem
+                    .clone()
+                    .unwrap_or_else(|| "no feed URL".into())
+            );
+        }
+        let last = self
+            .last_check
+            .as_ref()
+            .map(|c| {
+                format!(
+                    "last check {} at {}",
+                    c["status"].as_str().unwrap_or("?"),
+                    c["checkedAt"].as_str().unwrap_or("?")
+                )
+            })
+            .unwrap_or_else(|| "never checked".into());
+        let mut s = format!(
+            "{} · {} key(s) · {last}",
+            self.feed.as_deref().unwrap_or("?"),
+            self.trusted_keys
+        );
+        if self.pending_recovery {
+            s += " · an interrupted update is pending (thermo update status recovers it)";
+        }
+        if !self.quarantine.is_empty() {
+            s += &format!(" · quarantined {:?}", self.quarantine);
+        }
+        s
+    }
 }
 
 pub struct RealSystem;

@@ -195,16 +195,86 @@ build 114 (phase 3a) — read only by the opt-in probe below, never changed.
 6. The app executable is `%ProgramFiles%\Thermo\Thermo.exe` and accepts `--background --after-update <run>`
    (implemented in the app).
 
+## Follow-ups (after the phase 3 commit 6b5a1c0 / merge 87ba2f5)
+
+### `thermo status` / `thermo doctor`
+
+`System::update()` (`thermo-cli/src/platform.rs`, `UpdateInfo::probe` via `update::client::status`,
+read-only, never starts a recovery). `status` shows one line (feed, keys, last check, pending recovery,
+quarantine), `status --json` the whole `update` object (`configured, feed, trusted_keys, keys_problem,
+service_reachable, installed, last_check, last_result, pending_recovery, busy, quarantine,
+highest_seen_build, kept, error`). `doctor` "update feed": `ok` when configured and the service answers,
+`warn` when not configured or the service does not answer, `fail` for a pending `rollback_incomplete`.
+Test `status_and_doctor_show_the_update_state`; phase 3a's firewall check is unchanged.
+
+### Real end-to-end update on the PC (supervised, throwaway key)
+
+Setup: throwaway key `RXY9h4bh…l1wA=` appended to `C:\Program Files\Thermo\keys\UpdatePublicKeys.txt`
+after a byte-exact backup (`D:\thermo-dev\upd\e2e\UpdatePublicKeys.txt.bak`); feed published by
+`publish-windows-release.sh --dry-run --config-keys` (manifest keys = `Config/UpdatePublicKeys.txt`,
+envelope signed with the throwaway key) into a `file://` feed under `D:\thermo-dev\upd\e2e\`; every
+command through the **installed** `C:\Program Files\Thermo\bin\thermo.exe` with `--feed` (the feed
+setting was never changed).
+
+**Attempt 1 (phase 3a's MSIs 116 → 117): aborted cleanly, found a real bug.** `msiexec` exited 1601:
+during the nested removal of the old product (`RemoveExistingProducts`), Restart Manager tried to shut down
+the waiting `thermo.exe` (a console process it cannot close) and then "Thermo Collector", and the Windows
+Installer service terminated (System log 7031 "terminated unexpectedly", no crash report). The runner undid
+correctly: 116 stayed installed, the service came back healthy, nothing else changed. Fix:
+`MSIRESTARTMANAGERCONTROL=Disable` on every runner `msiexec` call (the runner stops/restarts the apps
+itself, ServiceControl stops the service), and executables a user process still runs (`bin\thermo.exe` of
+the waiting CLI, an unreachable app) are moved aside before msiexec, put back if it fails, deleted after
+(or at reboot), repaired at the next runner start. Because the runner is a copy of the *installed* service,
+the fix needs new packages: I built `-Dev` MSIs 116 and 117 with it (`build-msi.ps1 -Dev -Build 116/117`,
+`D:\thermo-dev\upd\e2e\Thermo_0.15.1_11{6,7}_fix.msi`, SHA-256 `40323a42…c093` / `e5b21d02…eaf`),
+installed 116 by hand (`msiexec /i … MSIRESTARTMANAGERCONTROL=Disable`, success, same build over 3a's
+116) and removed the store entries of 3a's same-numbered packages (a build number is never reused in
+production; the store rightly refuses different bytes for a stored build).
+
+**Attempt 2 (fixed 116 → 117 → 116 → 117), each exactly once:**
+
+| Step | Result | Evidence |
+| --- | --- | --- |
+| `thermo update --feed …` | `installed`, exit 0, 34 s | run `653626da`: seed 116 uploaded, `bin\thermo.exe is in use; moved aside`, `msiexec /i 117` (RM off) 0, health OK; registry `Build=117`, service new pid 21620 reporting 0.15.1 (build 117), CLI 117, keys = manifest keys (the 117 MSI reinstalled the original file), store `117 (active), 116` |
+| `thermo update rollback --yes` | `restored`, exit 0, 33 s | run `f42ebb30`: stored 116 re-verified by integrity (signed by the throwaway key, no longer trusted after the upgrade — the key-rotation path); `/i 116` → **1603** (DowngradeErrorMessage) → `/x {117}` with 3a's uninstall hook in `--keep-shared` mode (`SetThermoHookUninstallUpdate`) → `/i 116` → "Thermo Users members restored" → health OK; 117 quarantined |
+| `thermo update rollback --yes` (no `--to`) | refused, exit 3 | "the kept package (build 117) is newer than the installed build 116; use … --to 117" |
+| `thermo update rollback --yes --to 117` | `restored`, exit 0, 30 s | run `25312fa2`: upgrade path; registry 117, service pid 14096 |
+
+Kept across all three: `Thermo Users` = `sgdov`, firewall rule `Thermo (TCP 49286)` enabled inbound, login
+item `HKCU\…\Run\Thermo = "C:\Program Files\Thermo\Thermo.exe" --background`, `accounts.json`
+(`7917B95A…`), `config.json` (`09A76096…`), `settings.json` (`2523A218…`) byte-identical before and after.
+Final state: **0.15.1 build 117** installed and running, keys file byte-identical to the backup
+(`204D6402…6179`), feed setting untouched (default), `thermo status` shows the update line. One moved-aside
+`bin\thermo.exe.update-25312fa2-….old` remains (it was the running CLI; deleted at the next runner start
+or reboot).
+
+Not exercised: the user's app in the console session (pid 30704, 0.14.0 build 114, started 20:26 before
+3a's 116 install) cannot open the pipe — its sign-in token predates the recreated `Thermo Users` group — so
+the service never knew it, the runner neither stopped nor restarted it, and it keeps running its old image.
+The real `WTSQueryUserToken` relaunch therefore still has to be seen on a desktop after the user signs in
+again (the simulation covers the protocol: quit, reopen mark, relaunch).
+
+Policy change found here: a roll-forward with `--to` left the installed build quarantined (Mac rule). A
+finished rollback now also **releases the restored, health-checked build** (unit test + simulation
+assertion). The PC's `policy.json` from the run above still lists 117 and 116 (harmless: 117 is installed;
+it will be released by the next restore or install of it).
+
+### Other
+
+- `publish-windows-release.sh`: receipt provenance (revision, dirty, version/build) only warns in
+  `--dry-run`, the SHA-256 must always match; `--config-keys` (dry run only); new
+  `Tools/test-publish-windows-release.sh` (14 checks, all pass).
+- DNS: the PC resolves through public DNS (8.8.4.4) and cannot resolve `mini-server.home.sgdovin.xyz`;
+  with the default feed `thermo update check` there exits 14. Documented in `Docs/UPDATES.md`.
+
 ## Open items
 
-- **Real-mode install path not run end to end** (msiexec of a real Thermo MSI, SCM restart, session relaunch
-  of the app as SYSTEM): phase 3a owns the PC's real installation during this phase. Covered: the same engine
-  and runner in the simulation; real MSI database reads; real WinHTTP; code inspection of
-  `WTSQueryUserToken`/`CreateProcessAsUserW`. Do one supervised real update (two locally built MSIs) after 3a.
+- Real-mode update, rollback and roll-forward: **done** (see Follow-ups); the app relaunch in a user session
+  (`WTSQueryUserToken`/`CreateProcessAsUserW`) is still unseen on a real desktop.
+- The fix for the Restart Manager failure (msiexec 1601) is in the working tree, not in commit 6b5a1c0;
+  any MSI built from that commit has the old runner.
 - The PC uses public DNS and cannot resolve `mini-server.home.sgdovin.xyz`: with the default feed,
   `thermo update check` there exits 14 until DNS or `updateFeedURL` is set.
-- `thermo status` / `thermo doctor` still show the phase-2 update placeholder (phase 3a edits `status.rs`);
-  `thermo update status` is complete. Wire them to `update::client::status` once 3a is done.
 - An upload that never finishes holds the update lock until its connection closes (DoS by a same-user
   attacker, as on the Mac); an idle timeout per connection would bound it.
 - A broken build whose binary cannot even start is recovered only by an administrator's `thermo update

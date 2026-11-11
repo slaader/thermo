@@ -194,6 +194,7 @@ fn run_locked(run_id: &str) -> i32 {
         faults.fail_at = Some("health".into());
     }
     let effects = WinEffects::new(l.clone(), run_id, req.options.test.health_delay);
+    effects.repair_moved_aside();
     if let Some(last) = Journal::load(&l.journal()) {
         finalize(&last);
     }
