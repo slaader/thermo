@@ -234,13 +234,15 @@ impl HistoryBins {
         if end <= start || end - start > 2_500_000_000 || !gpu.is_finite() {
             return;
         }
+        // Continuity is scan end to scan end, like `GpuPercentWindow` (phase 2 round 3, finding
+        // 14): an interval *start* close to the previous end must not keep pre-outage load.
         let start = match self.gpu_end {
             Some(prev) if end <= prev => return,
-            Some(prev) if start < prev => prev,
-            Some(prev) if start - prev > 2_500_000_000 => {
+            Some(prev) if end - prev > 2_500_000_000 => {
                 self.gpu_window = ScalarRolling::default();
-                start
+                start.max(prev)
             }
+            Some(prev) if start < prev => prev,
             _ => start,
         };
         self.gpu_end = Some(end);
@@ -530,6 +532,31 @@ mod tests {
         assert!(
             (h.gpu_window.average(20_500_000_000, 5).unwrap() - 100.0 * 1.001 / 1.51).abs() < 1e-6
         );
+    }
+
+    /// Phase 2 round 3, finding 14: busy scans ending at 50 s and 51 s, then an outage, then an
+    /// idle 1 s scan. Scan-end gaps above 2.5 s restart the rolling window; at or below they don't.
+    #[test]
+    fn gpu_rolling_restarts_on_scan_end_gap_over_two_and_a_half_seconds() {
+        const S: u64 = 1_000_000_000;
+        for (gap_ms, restarted) in [(2_400u64, false), (2_500, false), (2_600, true), (3_000, true)] {
+            for interval_ms in [250u64, 500, 1_000] {
+                let mut h = HistoryBins::new(1);
+                h.add_gpu_interval(49 * S, 50 * S, 100.0);
+                h.add_gpu_interval(50 * S, 51 * S, 100.0);
+                let end = 51 * S + gap_ms * 1_000_000;
+                h.add_gpu_interval(end - interval_ms * 1_000_000, end, 0.0);
+                let avg = h.gpu_window.average(end, 5).unwrap();
+                assert_eq!(
+                    avg == 0.0,
+                    restarted,
+                    "gap {gap_ms} ms, interval {interval_ms} ms: rolling {avg}"
+                );
+                // History columns keep the busy seconds either way.
+                let busy: f64 = h.bins().map(|b| b.gpu * 1.0).sum();
+                assert!(busy > 0.0);
+            }
+        }
     }
 
     #[test]
