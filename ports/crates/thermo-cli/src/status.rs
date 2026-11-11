@@ -4,7 +4,7 @@
 //! (not configured in this phase → warning). Nothing here changes system state.
 
 use crate::args::{exit, Args, CliError};
-use crate::platform::{InstalledApp, SERVICE_NAME};
+use crate::platform::{GroupState, InstalledApp, FIREWALL_RULE, GROUP_NAME, SERVICE_NAME};
 use crate::share::{own_fingerprint, INSTANCE_LOCK, PORT};
 use crate::{Ctx, BUILD, VERSION};
 use serde_json::{json, Value};
@@ -50,11 +50,58 @@ fn config(ctx: &Ctx) -> (String, Config) {
 fn app_text(a: &Option<InstalledApp>) -> String {
     match a {
         Some(a) => format!(
-            "{} {}",
+            "{}{} {}",
             a.version.as_deref().unwrap_or("(version unknown)"),
+            a.build.map(|b| format!(" (build {b})")).unwrap_or_default(),
             a.path
         ),
         None => "not installed".into(),
+    }
+}
+
+/// `thermo doctor`'s verdict on the `Thermo Users` group: (ok/warn/fail, detail, fix).
+fn group_check(g: &GroupState, elevated: Option<bool>) -> (Option<bool>, String, String) {
+    let add = format!(
+        "net localgroup \"{GROUP_NAME}\" %USERNAME% /add (elevated), then sign out and in again"
+    );
+    if !g.exists {
+        return (
+            Some(false),
+            format!(
+                "\"{GROUP_NAME}\" does not exist{}; the collector refuses to start without it",
+                g.error
+                    .as_deref()
+                    .map(|e| format!(" ({e})"))
+                    .unwrap_or_default()
+            ),
+            "Reinstall Thermo (the installer creates the group)".into(),
+        );
+    }
+    match (g.in_token, g.listed) {
+        (Some(true), _) => (
+            Some(true),
+            format!("this account is a member of \"{GROUP_NAME}\""),
+            String::new(),
+        ),
+        (_, Some(true)) => (
+            Some(false),
+            format!(
+                "this account was added to \"{GROUP_NAME}\" after it signed in: the membership takes effect at the next sign-in"
+            ),
+            "Sign out and back in (or restart); a new SSH session also works".into(),
+        ),
+        _ if elevated == Some(true) => (
+            None,
+            format!(
+                "not a member of \"{GROUP_NAME}\"; this elevated session reaches the collector as an administrator only"
+            ),
+            add,
+        ),
+        _ => (
+            Some(false),
+            format!("this account is not a member of \"{GROUP_NAME}\", so the collector refuses it"),
+            add,
+        ),
     }
 }
 
@@ -65,6 +112,7 @@ pub fn status(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     let pipe = sys.pipe();
     let firewall = sys.firewall();
     let launcher = sys.cli_on_path();
+    let group = sys.group();
     let mutex = sys.app_instance_present();
     let locked = instance_locked(ctx);
     let (config_path, cfg) = config(ctx);
@@ -82,7 +130,8 @@ pub fn status(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     };
     if a.json() {
         let o = json!({
-            "installed": installed.as_ref().map(|i| json!({"version": i.version, "build": null, "path": i.path, "source": i.source})),
+            "installed": installed.as_ref().map(|i| json!({"version": i.version, "build": i.build, "path": i.path, "source": i.source})),
+            "group": {"name": GROUP_NAME, "exists": group.exists, "sid": group.sid, "member": group.listed, "in_token": group.in_token, "error": group.error},
             "binary": {"version": VERSION, "build": BUILD, "path": exe},
             "service": {"name": SERVICE_NAME, "installed": service.installed, "running": service.running(), "state": service.state,
                         "pid": service.pid, "program": service.program, "start_type": service.start_type, "error": service.error},
@@ -144,6 +193,17 @@ pub fn status(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         ],
         vec!["Collector".into(), svc],
         vec!["Pipe".into(), pipe_text],
+        vec![
+            "Group".into(),
+            match (group.exists, group.in_token, group.listed) {
+                (false, _, _) => format!("\"{GROUP_NAME}\" missing"),
+                (true, Some(true), _) => format!("member of \"{GROUP_NAME}\""),
+                (true, _, Some(true)) => {
+                    format!("member of \"{GROUP_NAME}\" from the next sign-in")
+                }
+                (true, _, _) => format!("not a member of \"{GROUP_NAME}\""),
+            },
+        ],
         vec![
             "App".into(),
             if mutex || locked {
@@ -240,8 +300,10 @@ pub fn doctor(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         } else {
             pipe.error.clone().unwrap_or_else(|| format!("{PIPE}: not reachable"))
         },
-        "Restart the collector (sc stop/start ThermoCollector); the pipe admits only the user configured at install time",
+        "Restart the collector (sc stop/start ThermoCollector); the pipe admits SYSTEM, Administrators and the members of \"Thermo Users\" (see the group check)",
     );
+    let (ok, detail, fix) = group_check(&sys.group(), sys.elevated());
+    c.add("Thermo Users group", ok, detail, &fix);
     let (path, cfg) = config(ctx);
     let enabled = match &cfg {
         Config::Valid(conf) => {
@@ -281,7 +343,8 @@ pub fn doctor(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         }
     }
     let fw = sys.firewall();
-    let fix = "netsh advfirewall firewall add rule name=\"Thermo sharing\" dir=in action=allow protocol=TCP localport=49286 profile=private (elevated)";
+    let fix = format!("Reinstall Thermo (it creates \"{FIREWALL_RULE}\"), or (elevated): netsh advfirewall firewall add rule name=\"{FIREWALL_RULE}\" dir=in action=allow protocol=TCP localport=49286 remoteip=localsubnet");
+    let fix = fix.as_str();
     match (&fw.error, fw.rules.is_empty(), fw.blocking.is_empty()) {
         (Some(e), _, _) => c.add(
             "firewall rule",

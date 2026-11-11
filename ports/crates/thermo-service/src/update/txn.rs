@@ -1,0 +1,1169 @@
+//! The Windows update transaction (Docs/UPDATES.md, "Windows: transaction and journal"): the Mac's
+//! `UpdateTransaction` with an MSI instead of a bundle swap.
+//!
+//! Participants: the installed product (one MSI product, upgraded or downgraded by `msiexec`), the
+//! SYSTEM store of verified packages (`from` and `to` are both in it), the collector service, and
+//! the user's running app instances (stopped before, restarted after).
+//!
+//! Every forward phase is on disk before the next step runs (`state.json`, durable replace); a
+//! failed journal write aborts into an undo. Recovery inspects what is **installed** (the product's
+//! own version report) instead of trusting the last journaled phase, so every step is idempotent:
+//! reinstalling the old package happens only if the old build is not installed, and a crash at any
+//! point — including during recovery — is recovered by running recovery again.
+
+use super::fsutil::{now_iso, write_durably};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use thermo_wire::updates::{InstalledVersion, UpdatePolicy};
+
+pub use super::proto::AppSession;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Prepared,
+    AppsStopped,
+    Installing,
+    /// Downgrade fallback: the newer product is being removed / has been removed.
+    Uninstalling,
+    Uninstalled,
+    Installed,
+    Started,
+    Committing,
+    Undoing,
+    UndoInstalling,
+    UndoUninstalling,
+    UndoUninstalled,
+    UndoInstalled,
+    UndoStarted,
+    Done,
+}
+
+impl Phase {
+    pub fn is_undo(self) -> bool {
+        matches!(
+            self,
+            Phase::Undoing
+                | Phase::UndoInstalling
+                | Phase::UndoUninstalling
+                | Phase::UndoUninstalled
+                | Phase::UndoInstalled
+                | Phase::UndoStarted
+        )
+    }
+    pub fn name(self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Install,
+    Rollback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Journal {
+    pub schema: u32,
+    pub id: String,
+    pub mode: Mode,
+    pub phase: Phase,
+    /// Installed before the transaction, and the build being installed or restored.
+    pub from: InstalledVersion,
+    pub to: InstalledVersion,
+    /// Verified packages in the store; `from_package` None = nothing to roll back with.
+    pub from_package: Option<String>,
+    pub to_package: String,
+    /// Keys each package installs (checked by the health check after it is installed).
+    pub from_keys: Vec<String>,
+    pub to_keys: Vec<String>,
+    /// App instances stopped by this transaction (restarted in their sessions).
+    #[serde(default)]
+    pub apps: Vec<AppSession>,
+    #[serde(default)]
+    pub undo_reason: Option<String>,
+    #[serde(default)]
+    pub health_failed: bool,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub simulate: bool,
+    /// Health-check timeout (seconds).
+    pub timeout: u64,
+    pub started_at: String,
+    pub updated_at: String,
+}
+
+impl Journal {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        id: &str,
+        mode: Mode,
+        from: InstalledVersion,
+        to: InstalledVersion,
+        from_package: Option<&Path>,
+        to_package: &Path,
+        from_keys: Vec<String>,
+        to_keys: Vec<String>,
+        timeout: u64,
+        simulate: bool,
+    ) -> Journal {
+        let now = now_iso();
+        Journal {
+            schema: 1,
+            id: id.into(),
+            mode,
+            phase: Phase::Prepared,
+            from,
+            to,
+            from_package: from_package.map(|p| p.display().to_string()),
+            to_package: to_package.display().to_string(),
+            from_keys,
+            to_keys,
+            apps: vec![],
+            undo_reason: None,
+            health_failed: false,
+            result: None,
+            message: String::new(),
+            attempts: 0,
+            simulate,
+            timeout,
+            started_at: now.clone(),
+            updated_at: now,
+        }
+    }
+    pub fn pending(&self) -> bool {
+        self.phase != Phase::Done
+    }
+    pub fn load(path: &Path) -> Option<Journal> {
+        super::fsutil::read_json(path, 1 << 20)
+    }
+}
+
+/// What the transaction does to the system. Real: SCM, `msiexec`, the pipe; simulation: files.
+/// Every method must be idempotent.
+pub trait Effects {
+    fn log(&self, line: &str);
+    /// The installed product right now (None = nothing installed / not readable).
+    fn installed(&self) -> Option<InstalledVersion>;
+    /// Whether Windows Installer is busy with another install (recovery waits for it).
+    fn installer_busy(&self) -> bool {
+        false
+    }
+    /// Ask running app instances to quit (record them in `j.apps` first), wait for them, terminate
+    /// stragglers.
+    fn stop_apps(&self, j: &mut Journal) -> Result<(), String>;
+    /// Restart the recorded app instances in their sessions (best effort).
+    fn start_apps(&self, j: &Journal);
+    /// `msiexec /i <package>`; `step` names the msiexec log. Ok = exit 0 or 3010.
+    fn install(&self, package: &Path, j: &Journal, step: &str) -> Result<(), String>;
+    /// `msiexec /x <package>` (the undo fallback when a package refuses the downgrade).
+    fn uninstall(&self, package: &Path, j: &Journal, step: &str) -> Result<(), String>;
+    /// The collector service is running (started if the package left it stopped).
+    fn start_service(&self, j: &Journal) -> Result<(), String>;
+    /// None = `want` is installed and healthy; otherwise the reason.
+    fn health(&self, want: &InstalledVersion, keys: &[String], j: &Journal) -> Option<String>;
+    /// Make `j.to` the active package of the store and prune it (idempotent).
+    fn commit(&self, j: &Journal) -> Result<(), String>;
+    /// The active package build in the store (journal lag check in recovery).
+    fn active_build(&self) -> Option<i64>;
+}
+
+/// Test hooks: crash after a step (leave the journal as is), or make a step fail.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Faults {
+    pub crash_after: Option<String>,
+    pub fail_at: Option<String>,
+}
+
+impl Faults {
+    /// Every crash point (after the step) of a forward run, the commit and the undo.
+    pub const CRASH_POINTS: &'static [&'static str] = &[
+        "journal",
+        "stop-apps",
+        "install",
+        "uninstall",
+        "install-2",
+        "start",
+        "health",
+        "commit",
+        "undo-stop-apps",
+        "undo-install",
+        "undo-uninstall",
+        "undo-install-2",
+        "undo-start",
+    ];
+    /// Steps that can be made to fail.
+    pub const FAIL_POINTS: &'static [&'static str] = &[
+        "stop-apps",
+        "install",
+        "start",
+        "health",
+        "commit",
+        "undo-install",
+        "undo-start",
+        "journal-write",
+    ];
+    pub fn parse(text: &str) -> Option<Faults> {
+        let mut f = Faults::default();
+        for part in text.split(',') {
+            let (k, v) = part.split_once(':')?;
+            match k {
+                "crash-after" if Self::CRASH_POINTS.contains(&v) => f.crash_after = Some(v.into()),
+                "fail" => {
+                    if let Some(p) = v.strip_prefix("journal-write@") {
+                        serde_json::from_value::<Phase>(serde_json::Value::String(p.into()))
+                            .ok()?;
+                    } else if !Self::FAIL_POINTS.contains(&v) {
+                        return None;
+                    }
+                    f.fail_at = Some(v.into());
+                }
+                _ => return None,
+            }
+        }
+        Some(f)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimulatedCrash(pub String);
+
+/// Result of [`Transaction::run`] before any change: refused (nothing happened).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    Crash(SimulatedCrash),
+    Refused(String),
+}
+
+impl From<SimulatedCrash> for RunError {
+    fn from(c: SimulatedCrash) -> Self {
+        RunError::Crash(c)
+    }
+}
+
+/// Test hook called at every fault point.
+pub type Observer<'a> = Box<dyn Fn(&str, &Journal) + 'a>;
+
+pub struct Transaction<'a> {
+    pub journal_path: PathBuf,
+    pub effects: &'a dyn Effects,
+    pub faults: Faults,
+    pub journal: Journal,
+    /// Called at every fault point after the step (tests assert invariants here).
+    pub observer: Option<Observer<'a>>,
+    journal_broken: bool,
+}
+
+enum Step {
+    Crash(SimulatedCrash),
+    Failed(String),
+}
+
+impl From<SimulatedCrash> for Step {
+    fn from(c: SimulatedCrash) -> Self {
+        Step::Crash(c)
+    }
+}
+
+impl<'a> Transaction<'a> {
+    pub fn new(journal_path: &Path, effects: &'a dyn Effects, journal: Journal) -> Self {
+        Transaction {
+            journal_path: journal_path.to_path_buf(),
+            effects,
+            faults: Faults::default(),
+            journal,
+            observer: None,
+            journal_broken: false,
+        }
+    }
+
+    /// Runs a new transaction to its end. `Err(Refused)` = nothing changed (the first journal
+    /// record could not be written, or the precondition failed); `Err(Crash)` = test hook.
+    pub fn run(&mut self) -> Result<Journal, RunError> {
+        self.journal.phase = Phase::Prepared;
+        if self.effects.installed().as_ref() != Some(&self.journal.from) {
+            return Err(RunError::Refused(format!(
+                "build {} is no longer the installed build; nothing was changed",
+                self.journal.from.build
+            )));
+        }
+        self.persist(true).map_err(|e| {
+            RunError::Refused(format!(
+                "cannot write the journal ({e}); nothing was changed"
+            ))
+        })?;
+        self.after("journal")?;
+        match self.forward() {
+            Ok(j) => Ok(j),
+            Err(Step::Crash(c)) => Err(RunError::Crash(c)),
+            Err(Step::Failed(why)) => {
+                let phase = self.journal.phase.name();
+                self.effects
+                    .log(&format!("transaction step failed in phase {phase}: {why}"));
+                Ok(self.undo(&format!("{phase}: {why}"), false)?)
+            }
+        }
+    }
+
+    fn forward(&mut self) -> Result<Journal, Step> {
+        self.fail("stop-apps")?;
+        let mut j = self.journal.clone();
+        let stopped = self.effects.stop_apps(&mut j);
+        self.journal.apps = j.apps;
+        stopped.map_err(Step::Failed)?;
+        self.set_durably(Phase::AppsStopped)?;
+        self.after("stop-apps")?;
+
+        let pkg = PathBuf::from(&self.journal.to_package);
+        let to = self.journal.to.clone();
+        self.place(&pkg, &to, false)?;
+        self.set_durably(Phase::Installed)?;
+
+        self.fail("start")?;
+        self.effects
+            .start_service(&self.journal)
+            .map_err(Step::Failed)?;
+        self.effects.start_apps(&self.journal);
+        self.set_durably(Phase::Started)?;
+        self.after("start")?;
+
+        let keys = self.journal.to_keys.clone();
+        let mut problem = self.effects.health(&to, &keys, &self.journal);
+        if self.faults.fail_at.as_deref() == Some("health") {
+            problem = Some("failure injected (test)".into());
+        }
+        self.after("health")?;
+        if let Some(p) = problem {
+            return self
+                .undo(
+                    &format!("build {} failed its health check: {p}", to.build),
+                    true,
+                )
+                .map_err(Step::Crash);
+        }
+        self.commit().map_err(Step::Crash)
+    }
+
+    /// Finishes an interrupted transaction found in the journal: completes a commit that had
+    /// already passed its health check, otherwise restores the state before the transaction.
+    pub fn recover(&mut self) -> Result<Journal, SimulatedCrash> {
+        if !self.journal.pending() {
+            return Ok(self.journal.clone());
+        }
+        self.journal.attempts += 1;
+        self.effects.log(&format!(
+            "recovering transaction {} ({:?} {}→{}) from phase {}, attempt {}",
+            self.journal.id,
+            self.journal.mode,
+            self.journal.from.build,
+            self.journal.to.build,
+            self.journal.phase.name(),
+            self.journal.attempts
+        ));
+        self.persist_soft();
+        if self.effects.installer_busy() {
+            self.journal.message =
+                "Windows Installer is still busy with an install; recovery will be retried".into();
+            self.persist_soft();
+            return Ok(self.journal.clone());
+        }
+        if self.journal.phase == Phase::Committing {
+            return self.commit();
+        }
+        // The journal may lag behind (a failed journal write): a commit that already made the new
+        // build the store's active package is finished rather than undone.
+        if !self.journal.phase.is_undo()
+            && self.journal.phase >= Phase::Started
+            && self.effects.installed().as_ref() == Some(&self.journal.to)
+            && self.effects.active_build() == Some(self.journal.to.build)
+        {
+            self.effects
+                .log("recovery: the commit had already activated the new package; finishing it");
+            return self.commit();
+        }
+        let reason = self
+            .journal
+            .undo_reason
+            .clone()
+            .unwrap_or_else(|| format!("interrupted in phase {}", self.journal.phase.name()));
+        let hf = self.journal.health_failed;
+        self.undo(&reason, hf)
+    }
+
+    fn commit(&mut self) -> Result<Journal, SimulatedCrash> {
+        // No cleanup without a durable commit record: if it cannot be written, undo instead.
+        if let Err(e) = self.persist_phase(Phase::Committing) {
+            return self.undo(
+                &format!("committing: cannot write the journal ({e})"),
+                false,
+            );
+        }
+        let r = if self.faults.fail_at.as_deref() == Some("commit") {
+            Err("failure injected (test)".into())
+        } else {
+            self.effects.commit(&self.journal)
+        };
+        if let Err(e) = r {
+            // Installed and healthy; only the store bookkeeping failed. Stay pending: the next
+            // run finishes it.
+            self.journal.result = Some(self.done_result().into());
+            self.journal.message = format!(
+                "build {} installed and healthy; updating the package store failed ({e}), will be retried",
+                self.journal.to.build
+            );
+            self.persist_soft();
+            return Ok(self.journal.clone());
+        }
+        self.after("commit")?;
+        let msg = match self.journal.mode {
+            Mode::Install => format!(
+                "build {} ({}) installed and healthy",
+                self.journal.to.build, self.journal.to.version
+            ),
+            Mode::Rollback => format!(
+                "restored build {} ({}); build {} stays in the store",
+                self.journal.to.build, self.journal.to.version, self.journal.from.build
+            ),
+        };
+        let result = self.done_result();
+        Ok(self.finish(result, msg))
+    }
+
+    fn done_result(&self) -> &'static str {
+        match self.journal.mode {
+            Mode::Install => "installed",
+            Mode::Rollback => "restored",
+        }
+    }
+
+    fn undo(&mut self, reason: &str, health_failed: bool) -> Result<Journal, SimulatedCrash> {
+        if !self.journal.phase.is_undo() {
+            self.journal.undo_reason = Some(reason.into());
+            self.journal.health_failed = health_failed;
+            self.set(Phase::Undoing);
+        }
+        self.effects.log(&format!("undo: {reason}"));
+        self.stop_apps_recorded();
+        self.after("undo-stop-apps")?;
+        let from = self.journal.from.clone();
+        if self.effects.installed().as_ref() != Some(&from) {
+            let Some(pkg) = self.journal.from_package.clone().map(PathBuf::from) else {
+                return Ok(self.incomplete(&format!(
+                    "no verified package of build {} is in the store; it cannot be reinstalled ({reason})",
+                    from.build
+                )));
+            };
+            match self.place(&pkg, &from, true) {
+                Ok(()) => {}
+                Err(Step::Crash(c)) => return Err(c),
+                Err(Step::Failed(why)) => {
+                    let _ = self.effects.start_service(&self.journal);
+                    return Ok(self.incomplete(&format!(
+                        "could not put build {} back ({why}; installed: {}); retry with 'thermo update status' ({reason})",
+                        from.build,
+                        self.installed_label()
+                    )));
+                }
+            }
+        }
+        self.set(Phase::UndoInstalled);
+        let started = if self.faults.fail_at.as_deref() == Some("undo-start") {
+            Err("failure injected (test)".to_string())
+        } else {
+            self.effects.start_service(&self.journal)
+        };
+        if let Err(e) = started {
+            self.effects
+                .log(&format!("starting the service failed: {e}"));
+        }
+        self.effects.start_apps(&self.journal);
+        self.set(Phase::UndoStarted);
+        self.after("undo-start")?;
+        let keys = self.journal.from_keys.clone();
+        if let Some(problem) = self.effects.health(&from, &keys, &self.journal) {
+            return Ok(self.incomplete(&format!(
+                "restored build {} is not healthy either: {problem} ({reason})",
+                from.build
+            )));
+        }
+        let mode = match self.journal.mode {
+            Mode::Install => "update",
+            Mode::Rollback => "rollback",
+        };
+        let (result, msg) = if self.journal.health_failed {
+            (
+                "rolled_back",
+                format!("{reason}; restored build {}", from.build),
+            )
+        } else {
+            (
+                "aborted",
+                format!(
+                    "{mode} to build {} not completed ({reason}); build {} is installed",
+                    self.journal.to.build, from.build
+                ),
+            )
+        };
+        Ok(self.finish(result, msg))
+    }
+
+    /// Stops the apps and records them in the journal (they are restarted in their sessions).
+    fn stop_apps_recorded(&mut self) {
+        let mut j = self.journal.clone();
+        if let Err(e) = self.effects.stop_apps(&mut j) {
+            self.effects.log(&format!("stopping the apps: {e}"));
+        }
+        if j.apps != self.journal.apps {
+            self.journal.apps = j.apps;
+            self.persist_soft();
+        }
+    }
+
+    /// Puts `want` in place from `pkg` (`msiexec /i`). A **downgrade** that the package refuses
+    /// (its MajorUpgrade has a DowngradeErrorMessage instead of AllowDowngrades) falls back to
+    /// removing the installed product and installing `pkg` on a clean slate; both halves are
+    /// journaled, and recovery reinstalls whatever is missing.
+    fn place(&mut self, pkg: &Path, want: &InstalledVersion, undo: bool) -> Result<(), Step> {
+        let (installing, uninstalling, uninstalled) = if undo {
+            (
+                Phase::UndoInstalling,
+                Phase::UndoUninstalling,
+                Phase::UndoUninstalled,
+            )
+        } else {
+            (Phase::Installing, Phase::Uninstalling, Phase::Uninstalled)
+        };
+        let pre = if undo { "undo-" } else { "" };
+        self.phase(installing, undo)?;
+        let first = if self.faults.fail_at.as_deref() == Some(&format!("{pre}install")) {
+            Err("failure injected (test)".to_string())
+        } else {
+            self.effects
+                .install(pkg, &self.journal, &format!("{pre}install"))
+        };
+        self.after(&format!("{pre}install"))?;
+        let now = self.effects.installed();
+        if now.as_ref() == Some(want) {
+            return Ok(());
+        }
+        let why = first.err().unwrap_or_else(|| {
+            format!(
+                "installed build is {} after msiexec",
+                self.installed_label()
+            )
+        });
+        let downgrade = now.as_ref().is_none_or(|v| want.build < v.build);
+        if !downgrade {
+            return Err(Step::Failed(why));
+        }
+        self.effects.log(&format!(
+            "installing build {} over the newer product did not work ({why}); uninstalling first",
+            want.build
+        ));
+        if self.effects.installed().is_some() {
+            self.phase(uninstalling, undo)?;
+            // Every Thermo package carries the same UpgradeCode: the effect removes whichever
+            // Thermo product is installed now.
+            let current = PathBuf::from(&self.journal.to_package);
+            if let Err(e) =
+                self.effects
+                    .uninstall(&current, &self.journal, &format!("{pre}uninstall"))
+            {
+                self.effects.log(&format!("uninstall failed: {e}"));
+            }
+            self.after(&format!("{pre}uninstall"))?;
+        }
+        if self.effects.installed().is_none() {
+            self.phase(uninstalled, undo)?;
+            let r = self
+                .effects
+                .install(pkg, &self.journal, &format!("{pre}install-2"));
+            self.after(&format!("{pre}install-2"))?;
+            if let Err(e) = r {
+                self.effects
+                    .log(&format!("install of build {} failed: {e}", want.build));
+            }
+        }
+        if self.effects.installed().as_ref() == Some(want) {
+            Ok(())
+        } else {
+            Err(Step::Failed(format!(
+                "{why}; after uninstalling, build {} is still not installed ({})",
+                want.build,
+                self.installed_label()
+            )))
+        }
+    }
+
+    /// Forward phases are durable (a failed write aborts into an undo); undo phases best effort.
+    fn phase(&mut self, p: Phase, undo: bool) -> Result<(), Step> {
+        if undo {
+            self.set(p);
+            Ok(())
+        } else {
+            self.set_durably(p)
+        }
+    }
+
+    fn installed_label(&self) -> String {
+        self.effects
+            .installed()
+            .map(|v| format!("{} (build {})", v.version, v.build))
+            .unwrap_or_else(|| "nothing".into())
+    }
+
+    // ------------------------------------------------------------ journal and fault points
+
+    fn fail(&self, point: &str) -> Result<(), Step> {
+        if self.faults.fail_at.as_deref() == Some(point) {
+            self.effects
+                .log(&format!("test: injected failure at {point}"));
+            return Err(Step::Failed(format!("failure injected at {point} (test)")));
+        }
+        Ok(())
+    }
+
+    fn after(&self, point: &str) -> Result<(), SimulatedCrash> {
+        if let Some(o) = &self.observer {
+            o(point, &self.journal);
+        }
+        if self.faults.crash_after.as_deref() == Some(point) {
+            self.effects
+                .log(&format!("test: simulated crash after {point}"));
+            return Err(SimulatedCrash(point.into()));
+        }
+        Ok(())
+    }
+
+    fn set(&mut self, p: Phase) {
+        self.journal.phase = p;
+        self.persist_soft();
+    }
+
+    /// Forward phases must be durable before the next step runs; a failure aborts into an undo.
+    fn set_durably(&mut self, p: Phase) -> Result<(), Step> {
+        self.persist_phase(p)
+            .map_err(|e| Step::Failed(format!("cannot write the journal ({e})")))
+    }
+
+    fn persist_phase(&mut self, p: Phase) -> Result<(), String> {
+        self.journal.phase = p;
+        self.persist(false)
+    }
+
+    fn finish(&mut self, result: &str, message: String) -> Journal {
+        let before = self.journal.phase;
+        self.journal.result = Some(result.into());
+        self.journal.message = message.clone();
+        self.journal.phase = Phase::Done;
+        if let Err(e) = self.persist(false) {
+            // Without a durable terminal record the transaction stays pending; the next run
+            // finishes it from the journal on disk.
+            self.journal.phase = before;
+            self.journal.message = format!(
+                "{message} (the journal could not be written: {e}; it will be completed on the next run)"
+            );
+            self.effects.log(&format!(
+                "transaction {}: {result}, journal not durable — left pending",
+                self.journal.id
+            ));
+            return self.journal.clone();
+        }
+        self.effects.log(&format!(
+            "transaction {}: {result} — {message}",
+            self.journal.id
+        ));
+        self.journal.clone()
+    }
+
+    /// Not finished: stays pending so the next invocation retries the recovery.
+    fn incomplete(&mut self, message: &str) -> Journal {
+        self.journal.result = Some("rollback_incomplete".into());
+        self.journal.message = message.into();
+        self.persist_soft();
+        self.effects.log(&format!(
+            "transaction {}: rollback_incomplete — {message}",
+            self.journal.id
+        ));
+        self.journal.clone()
+    }
+
+    fn persist_soft(&mut self) {
+        if let Err(e) = self.persist(false) {
+            self.effects.log(&format!(
+                "journal write failed ({e}); continuing, recovery inspects the installed product"
+            ));
+        }
+    }
+
+    fn persist(&mut self, strict: bool) -> Result<(), String> {
+        if let Some(f) = self.faults.fail_at.as_deref() {
+            if !strict
+                && (f == "journal-write"
+                    || f.strip_prefix("journal-write@") == Some(&self.journal.phase.name()))
+            {
+                self.journal_broken = true;
+            }
+        }
+        if self.journal_broken {
+            return Err("no space left on device (injected)".into());
+        }
+        self.journal.updated_at = now_iso();
+        let mut bytes = serde_json::to_vec_pretty(&self.journal).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        write_durably(&self.journal_path, &bytes).map_err(|e| e.to_string())
+    }
+}
+
+/// Terminal policy of a transaction (the Mac's `UpdatePolicy.apply`), idempotent so it runs again
+/// at every later start:
+/// - a build that failed its health check is quarantined as soon as that is known (also while the
+///   rollback is still incomplete);
+/// - a finished manual rollback quarantines the build rolled back from;
+/// - a finished install releases the build from quarantine and raises the stale-feed floor.
+pub fn apply_policy(p: &mut UpdatePolicy, j: &Journal) {
+    match j.mode {
+        Mode::Install => {
+            if j.health_failed {
+                p.quarantine(j.to.build, "failed its health check", &j.started_at);
+            } else if !j.pending() && j.result.as_deref() == Some("installed") {
+                p.release(j.to.build);
+                p.see(j.to.build);
+            }
+        }
+        Mode::Rollback => {
+            if !j.pending() && j.result.as_deref() == Some("restored") {
+                p.quarantine(j.from.build, "rolled back manually", &j.started_at);
+            }
+        }
+    }
+}
+
+/// CLI exit code of a run result (Docs/CLI.md).
+pub fn exit_code(result: &str) -> i32 {
+    match result {
+        "installed" | "restored" | "nothing_to_do" | "recovered" | "stored" => 0,
+        "rolled_back" => 13,
+        "rollback_incomplete" | "recovery_failed" => 16,
+        "degraded" => 17,
+        "busy" => 5,
+        "verification_failed" => 12,
+        "not_configured" => 15,
+        "not_permitted" => 11,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A simulated machine: installed product, store, service, apps, failure switches.
+    #[derive(Default)]
+    struct Machine {
+        installed: RefCell<Option<InstalledVersion>>,
+        packages: RefCell<std::collections::HashMap<String, (InstalledVersion, Vec<String>)>>,
+        keys: RefCell<Vec<String>>,
+        service_running: RefCell<bool>,
+        active: RefCell<Option<i64>>,
+        apps_running: RefCell<u32>,
+        /// Builds whose package refuses a downgrade.
+        refuse_downgrade: RefCell<Vec<i64>>,
+        /// Builds that fail their health check.
+        unhealthy: RefCell<Vec<i64>>,
+        fail_install: RefCell<Vec<i64>>,
+        log: RefCell<Vec<String>>,
+    }
+
+    fn v(b: i64) -> InstalledVersion {
+        InstalledVersion {
+            version: format!("0.{b}.0"),
+            build: b,
+        }
+    }
+
+    impl Effects for Machine {
+        fn log(&self, line: &str) {
+            self.log.borrow_mut().push(line.into());
+        }
+        fn installed(&self) -> Option<InstalledVersion> {
+            self.installed.borrow().clone()
+        }
+        fn stop_apps(&self, j: &mut Journal) -> Result<(), String> {
+            if j.apps.is_empty() && *self.apps_running.borrow() > 0 {
+                j.apps = vec![AppSession { pid: 1, session: 1 }];
+            }
+            *self.apps_running.borrow_mut() = 0;
+            Ok(())
+        }
+        fn start_apps(&self, j: &Journal) {
+            *self.apps_running.borrow_mut() = j.apps.len() as u32;
+        }
+        fn install(&self, package: &Path, _j: &Journal, _step: &str) -> Result<(), String> {
+            let (ver, keys) = self
+                .packages
+                .borrow()
+                .get(&package.display().to_string())
+                .cloned()
+                .ok_or("no such package")?;
+            if self.fail_install.borrow().contains(&ver.build) {
+                return Err("msiexec exit 1603".into());
+            }
+            if let Some(cur) = self.installed() {
+                if ver.build < cur.build && self.refuse_downgrade.borrow().contains(&ver.build) {
+                    return Err("msiexec exit 1603 (a newer version is installed)".into());
+                }
+            }
+            *self.service_running.borrow_mut() = false;
+            *self.installed.borrow_mut() = Some(ver);
+            *self.keys.borrow_mut() = keys;
+            *self.service_running.borrow_mut() = true;
+            Ok(())
+        }
+        fn uninstall(&self, _package: &Path, _j: &Journal, _step: &str) -> Result<(), String> {
+            *self.installed.borrow_mut() = None;
+            *self.service_running.borrow_mut() = false;
+            self.keys.borrow_mut().clear();
+            Ok(())
+        }
+        fn start_service(&self, _j: &Journal) -> Result<(), String> {
+            if self.installed().is_none() {
+                return Err("not installed".into());
+            }
+            *self.service_running.borrow_mut() = true;
+            Ok(())
+        }
+        fn health(&self, want: &InstalledVersion, keys: &[String], _j: &Journal) -> Option<String> {
+            if self.installed().as_ref() != Some(want) {
+                return Some("wrong build".into());
+            }
+            if !*self.service_running.borrow() {
+                return Some("service not running".into());
+            }
+            if self.unhealthy.borrow().contains(&want.build) {
+                return Some("service did not answer".into());
+            }
+            if *self.keys.borrow() != keys {
+                return Some("keys differ".into());
+            }
+            None
+        }
+        fn commit(&self, j: &Journal) -> Result<(), String> {
+            *self.active.borrow_mut() = Some(j.to.build);
+            Ok(())
+        }
+        fn active_build(&self) -> Option<i64> {
+            *self.active.borrow()
+        }
+    }
+
+    fn machine() -> Machine {
+        let m = Machine::default();
+        m.packages
+            .borrow_mut()
+            .insert("old.msi".into(), (v(116), vec!["K1".into()]));
+        m.packages
+            .borrow_mut()
+            .insert("new.msi".into(), (v(117), vec!["K1".into()]));
+        *m.installed.borrow_mut() = Some(v(116));
+        *m.keys.borrow_mut() = vec!["K1".into()];
+        *m.service_running.borrow_mut() = true;
+        *m.active.borrow_mut() = Some(116);
+        *m.apps_running.borrow_mut() = 1;
+        m
+    }
+
+    fn journal(mode: Mode) -> Journal {
+        let (from, to, fp, tp) = match mode {
+            Mode::Install => (v(116), v(117), "old.msi", "new.msi"),
+            Mode::Rollback => (v(117), v(116), "new.msi", "old.msi"),
+        };
+        Journal::new(
+            "t1",
+            mode,
+            from,
+            to,
+            Some(Path::new(fp)),
+            Path::new(tp),
+            vec!["K1".into()],
+            vec!["K1".into()],
+            60,
+            true,
+        )
+    }
+
+    fn dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "thermo-txn-{}-{}",
+            std::process::id(),
+            super::super::fsutil::new_run_id()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// After any outcome: one coherent build installed, running, apps back.
+    fn coherent(m: &Machine, j: &Journal) {
+        let inst = m.installed().expect("something is installed");
+        if matches!(j.result.as_deref(), Some("installed" | "restored")) {
+            assert_eq!(inst, j.to);
+            assert_eq!(m.active_build(), Some(j.to.build));
+        } else if !j.pending() {
+            assert_eq!(inst, j.from, "{j:?}");
+        }
+        assert!(*m.service_running.borrow(), "service running: {j:?}");
+        assert_eq!(*m.apps_running.borrow(), 1, "app restarted: {j:?}");
+    }
+
+    #[test]
+    fn happy_path_installs_and_commits() {
+        let m = machine();
+        let d = dir();
+        let mut t = Transaction::new(&d.join("state.json"), &m, journal(Mode::Install));
+        let j = t.run().unwrap();
+        assert_eq!(j.result.as_deref(), Some("installed"));
+        assert!(!j.pending());
+        coherent(&m, &j);
+        assert_eq!(Journal::load(&d.join("state.json")).unwrap(), j);
+        let mut p = UpdatePolicy::default();
+        apply_policy(&mut p, &j);
+        assert_eq!(p.highest_seen_build, 117);
+    }
+
+    #[test]
+    fn health_failure_rolls_back_and_quarantines() {
+        let m = machine();
+        m.unhealthy.borrow_mut().push(117);
+        let d = dir();
+        let mut t = Transaction::new(&d.join("state.json"), &m, journal(Mode::Install));
+        let j = t.run().unwrap();
+        assert_eq!(j.result.as_deref(), Some("rolled_back"));
+        assert_eq!(exit_code("rolled_back"), 13);
+        coherent(&m, &j);
+        let mut p = UpdatePolicy::default();
+        apply_policy(&mut p, &j);
+        assert!(p.is_quarantined(117));
+    }
+
+    #[test]
+    fn msi_failure_aborts_with_old_build_in_place() {
+        let m = machine();
+        m.fail_install.borrow_mut().push(117);
+        let d = dir();
+        let mut t = Transaction::new(&d.join("state.json"), &m, journal(Mode::Install));
+        let j = t.run().unwrap();
+        assert_eq!(j.result.as_deref(), Some("aborted"), "{j:?}");
+        coherent(&m, &j);
+        assert!(m.log.borrow().iter().all(|l| !l.contains("uninstalling")));
+    }
+
+    #[test]
+    fn downgrade_refused_by_the_package_uninstalls_then_installs() {
+        let m = machine();
+        m.unhealthy.borrow_mut().push(117);
+        m.refuse_downgrade.borrow_mut().push(116);
+        let d = dir();
+        let mut t = Transaction::new(&d.join("state.json"), &m, journal(Mode::Install));
+        let j = t.run().unwrap();
+        assert_eq!(j.result.as_deref(), Some("rolled_back"), "{j:?}");
+        coherent(&m, &j);
+        assert!(m
+            .log
+            .borrow()
+            .iter()
+            .any(|l| l.contains("uninstalling first")));
+    }
+
+    #[test]
+    fn missing_old_package_is_rollback_incomplete_and_stays_pending() {
+        let m = machine();
+        m.unhealthy.borrow_mut().push(117);
+        let d = dir();
+        let mut jr = journal(Mode::Install);
+        jr.from_package = None;
+        let mut t = Transaction::new(&d.join("state.json"), &m, jr);
+        let j = t.run().unwrap();
+        assert_eq!(j.result.as_deref(), Some("rollback_incomplete"));
+        assert!(j.pending());
+        assert_eq!(exit_code("rollback_incomplete"), 16);
+    }
+
+    #[test]
+    fn rollback_mode_restores_and_quarantines_the_newer_build() {
+        let m = machine();
+        *m.installed.borrow_mut() = Some(v(117));
+        *m.active.borrow_mut() = Some(117);
+        let d = dir();
+        let mut t = Transaction::new(&d.join("state.json"), &m, journal(Mode::Rollback));
+        let j = t.run().unwrap();
+        assert_eq!(j.result.as_deref(), Some("restored"));
+        assert_eq!(m.installed(), Some(v(116)));
+        assert_eq!(m.active_build(), Some(116));
+        let mut p = UpdatePolicy::default();
+        apply_policy(&mut p, &j);
+        assert!(p.is_quarantined(117));
+    }
+
+    #[test]
+    fn refuses_when_the_installed_build_changed_meanwhile() {
+        let m = machine();
+        *m.installed.borrow_mut() = Some(v(115));
+        let d = dir();
+        let mut t = Transaction::new(&d.join("state.json"), &m, journal(Mode::Install));
+        assert!(matches!(t.run(), Err(RunError::Refused(_))));
+        assert!(!d.join("state.json").exists(), "nothing journaled");
+    }
+
+    /// A crash after every step, then recovery (twice, also crashing inside recovery), always
+    /// leaves one coherent build: the new one only if the commit had passed its health check.
+    #[test]
+    fn crash_after_every_step_then_recovery_is_consistent() {
+        for unhealthy in [false, true] {
+            for refuse in [false, true] {
+                for point in Faults::CRASH_POINTS {
+                    for mode in [Mode::Install, Mode::Rollback] {
+                        let m = machine();
+                        if mode == Mode::Rollback {
+                            *m.installed.borrow_mut() = Some(v(117));
+                            *m.active.borrow_mut() = Some(117);
+                        }
+                        let target = if mode == Mode::Install { 117 } else { 116 };
+                        if unhealthy {
+                            m.unhealthy.borrow_mut().push(target);
+                        }
+                        if refuse {
+                            m.refuse_downgrade.borrow_mut().push(116);
+                        }
+                        let d = dir();
+                        let path = d.join("state.json");
+                        let mut t = Transaction::new(&path, &m, journal(mode));
+                        t.faults = Faults::parse(&format!("crash-after:{point}")).unwrap();
+                        let r = t.run();
+                        let label =
+                            format!("{mode:?} crash {point} unhealthy={unhealthy} refuse={refuse}");
+                        let j = match r {
+                            Ok(j) => j, // the point was not on this path
+                            Err(RunError::Crash(_)) => {
+                                let pending = Journal::load(&path).unwrap();
+                                assert!(pending.pending(), "{label}");
+                                // A crash during the first recovery, at every undo point, too.
+                                for again in Faults::CRASH_POINTS
+                                    .iter()
+                                    .filter(|p| p.starts_with("undo"))
+                                {
+                                    let jj = Journal::load(&path).unwrap();
+                                    if !jj.pending() {
+                                        break;
+                                    }
+                                    let mut r1 = Transaction::new(&path, &m, jj);
+                                    r1.faults =
+                                        Faults::parse(&format!("crash-after:{again}")).unwrap();
+                                    let _ = r1.recover();
+                                }
+                                let mut r2 =
+                                    Transaction::new(&path, &m, Journal::load(&path).unwrap());
+                                r2.recover().unwrap()
+                            }
+                            Err(RunError::Refused(e)) => panic!("{label}: {e}"),
+                        };
+                        assert!(!j.pending(), "{label}: {j:?}");
+                        coherent(&m, &j);
+                        if unhealthy
+                            || j.result.as_deref()
+                                != Some(if mode == Mode::Install {
+                                    "installed"
+                                } else {
+                                    "restored"
+                                })
+                        {
+                            assert_eq!(m.installed().unwrap(), j.from, "{label}");
+                        }
+                        let disk = Journal::load(&path).unwrap();
+                        assert_eq!(disk.phase, Phase::Done, "{label}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn failure_at_every_step_recovers_consistently() {
+        for point in Faults::FAIL_POINTS {
+            let m = machine();
+            let d = dir();
+            let path = d.join("state.json");
+            let mut t = Transaction::new(&path, &m, journal(Mode::Install));
+            t.faults = Faults::parse(&format!("fail:{point}")).unwrap();
+            let mut j = t.run().unwrap();
+            if j.pending() {
+                // e.g. commit bookkeeping failed or the journal broke: the next run finishes it.
+                let mut r = Transaction::new(&path, &m, Journal::load(&path).unwrap_or(j.clone()));
+                j = r.recover().unwrap();
+            }
+            assert!(!j.pending() || *point == "journal-write", "{point}: {j:?}");
+            if !j.pending() {
+                coherent(&m, &j);
+            }
+            if *point == "journal-write" {
+                // The terminal record never became durable: the on-disk journal is pending, and
+                // a later run (with a working disk) completes it consistently.
+                let disk = Journal::load(&path).unwrap();
+                let mut r = Transaction::new(&path, &m, disk);
+                let jj = r.recover().unwrap();
+                assert!(!jj.pending(), "{jj:?}");
+                coherent(&m, &jj);
+            }
+        }
+    }
+
+    #[test]
+    fn journal_write_failure_at_each_phase_never_wedges_recovery() {
+        for phase in [
+            "apps_stopped",
+            "installing",
+            "installed",
+            "started",
+            "committing",
+        ] {
+            let m = machine();
+            let d = dir();
+            let path = d.join("state.json");
+            let mut t = Transaction::new(&path, &m, journal(Mode::Install));
+            t.faults = Faults::parse(&format!("fail:journal-write@{phase}")).unwrap();
+            let _ = t.run().unwrap();
+            let disk = Journal::load(&path).unwrap();
+            let mut r = Transaction::new(&path, &m, disk);
+            let j = r.recover().unwrap();
+            assert!(!j.pending(), "{phase}: {j:?}");
+            coherent(&m, &j);
+            // And a fresh update afterwards works.
+            if m.installed() == Some(v(116)) {
+                let mut t2 = Transaction::new(&path, &m, journal(Mode::Install));
+                assert_eq!(
+                    t2.run().unwrap().result.as_deref(),
+                    Some("installed"),
+                    "{phase}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fault_specs_parse() {
+        assert!(Faults::parse("crash-after:install").is_some());
+        assert!(Faults::parse("fail:journal-write@installed").is_some());
+        assert!(Faults::parse("fail:journal-write@nope").is_none());
+        assert!(Faults::parse("crash-after:nope").is_none());
+        assert!(Faults::parse("explode:install").is_none());
+    }
+}

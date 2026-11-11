@@ -21,10 +21,27 @@ pub fn trusted_pipe_owner(sid: &str) -> bool {
 }
 
 /// Owner Administrators (assignable only by SYSTEM / elevated admins, see the module docs),
-/// protected DACL: SYSTEM and Administrators full access, the one configured user read/write
-/// without FILE_CREATE_PIPE_INSTANCE.
+/// protected DACL: SYSTEM and Administrators full access, the authorised SID read/write without
+/// FILE_CREATE_PIPE_INSTANCE. As a service the authorised SID is the local group
+/// `Thermo Users` (`crate::install::GROUP_NAME`); `--console` may name one user instead.
 pub fn pipe_sddl(user_sid: &str) -> String {
     format!("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x{USER_PIPE_RIGHTS:08x};;;{user_sid})")
+}
+
+/// Start of the client's error when the pipe exists but refuses this account
+/// (`ERROR_ACCESS_DENIED`); the app and `thermo doctor` recognise it by this prefix.
+pub const DENIED_PREFIX: &str = "access denied";
+
+/// The whole explanation for [`DENIED_PREFIX`]: group membership is read into the logon token at
+/// sign-in, so an account added to the group later is refused until it signs in again.
+pub fn denied_message(pipe: &str) -> String {
+    format!(
+        "{DENIED_PREFIX} to {pipe}: this account is not in the local group \"{}\", or it was added \
+         after this sign-in (membership takes effect at the next sign-in). Fix (elevated): \
+         net localgroup \"{}\" %USERNAME% /add, then sign out and in again",
+        crate::install::GROUP_NAME,
+        crate::install::GROUP_NAME
+    )
 }
 
 #[cfg(test)]
@@ -61,5 +78,13 @@ mod tests {
         assert!(sddl.contains("D:P("), "protected DACL");
         assert_eq!(USER_PIPE_RIGHTS & 0x4, 0, "no FILE_CREATE_PIPE_INSTANCE");
         assert!(sddl.ends_with("(A;;0x0012008b;;;S-1-5-21-1-2-3-1001)"));
+    }
+
+    #[test]
+    fn the_denied_message_names_the_group_and_the_sign_in() {
+        let m = denied_message(r"\\.\pipe\thermo-collector");
+        assert!(m.starts_with(DENIED_PREFIX));
+        assert!(m.contains("Thermo Users"));
+        assert!(m.contains("sign"));
     }
 }

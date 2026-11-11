@@ -3950,6 +3950,7 @@ dependencies = [
  "thermo-service",
  "thermo-share",
  "thermo-sys",
+ "thermo-version",
  "thermo-wire",
  "tiny-skia",
  "tokio",
@@ -3967,6 +3968,7 @@ dependencies = [
  "thermo-service",
  "thermo-share",
  "thermo-sys",
+ "thermo-version",
  "thermo-wire",
  "tokio",
  "windows",
@@ -3990,11 +3992,18 @@ dependencies = [
 name = "thermo-service"
 version = "0.15.0"
 dependencies = [
+ "ring",
  "serde",
  "serde_json",
+ "thermo-core",
+ "thermo-share",
  "thermo-sys",
+ "thermo-version",
+ "thermo-wire",
+ "tokio",
  "windows",
  "windows-service",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4020,6 +4029,10 @@ dependencies = [
  "serde_json",
  "windows",
 ]
+
+[[package]]
+name = "thermo-version"
+version = "0.15.0"
 
 [[package]]
 name = "thermo-wire"

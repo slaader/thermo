@@ -2,12 +2,10 @@
 //! semver, policy and the install decision. Signature verification (Ed25519) and hashing live in
 //! `thermo-core::update`.
 //!
-//! Design note (not implemented, semantics unchanged): a Windows/Linux feed needs a manifest that a
-//! Mac never mistakes for its own. The proposal is a new optional `platform` key ("macos" when
-//! absent, "windows-x86_64", "linux-x86_64"), checked by every client against its own platform,
-//! together with a separate `product` per platform (e.g. `cz.sgdovin.Thermo.windows`) so that a 0.14
-//! Mac – which ignores unknown keys – still refuses a Windows manifest through the product check.
-//! `helpers` would then describe the service binary instead of thermo-trace/thermo-agent.
+//! Other platforms: a Windows feed carries a different manifest ([`crate::updates_windows`]) with
+//! its own `product` (`cz.sgdovin.Thermo.windows`) and a required `platform` (`windows-x64`), so a
+//! Mac – which ignores unknown keys – still refuses it through the product check (and because it has
+//! no `helpers`), and a Windows client refuses a Mac manifest the same way.
 
 use crate::util::base64_decode;
 use serde::{Deserialize, Serialize};
@@ -434,16 +432,38 @@ impl UpdateDecision {
         os: (i64, i64, i64),
         allow_quarantined: bool,
     ) -> Self {
-        let Some(offered) = m.semver() else {
+        Self::evaluate_offer(
+            m.build,
+            &m.version,
+            &m.minimum_os,
+            installed,
+            policy,
+            os,
+            allow_quarantined,
+        )
+    }
+
+    /// The Swift rules over the three fields every platform's manifest has (the Windows manifest,
+    /// `updates_windows::WindowsManifest`, uses the same order and outcomes).
+    pub fn evaluate_offer(
+        build: i64,
+        version: &str,
+        minimum_os: &str,
+        installed: &InstalledVersion,
+        policy: &UpdatePolicy,
+        os: (i64, i64, i64),
+        allow_quarantined: bool,
+    ) -> Self {
+        let Some(offered) = SemVer::parse(version) else {
             return UpdateDecision::InconsistentVersion;
         };
-        if m.build < policy.highest_seen_build {
+        if build < policy.highest_seen_build {
             return UpdateDecision::StaleFeed(policy.highest_seen_build);
         }
-        if m.build < installed.build {
+        if build < installed.build {
             return UpdateDecision::DowngradeRefused;
         }
-        if m.build == installed.build {
+        if build == installed.build {
             return UpdateDecision::UpToDate;
         }
         if let Some(current) = SemVer::parse(&installed.version) {
@@ -451,12 +471,12 @@ impl UpdateDecision {
                 return UpdateDecision::InconsistentVersion;
             }
         }
-        if policy.is_quarantined(m.build) && !allow_quarantined {
+        if policy.is_quarantined(build) && !allow_quarantined {
             return UpdateDecision::Quarantined;
         }
-        if let Some(min) = os_version(&m.minimum_os) {
+        if let Some(min) = os_version(minimum_os) {
             if os < min {
-                return UpdateDecision::RequiresNewerOs(m.minimum_os.clone());
+                return UpdateDecision::RequiresNewerOs(minimum_os.to_string());
             }
         }
         UpdateDecision::Available

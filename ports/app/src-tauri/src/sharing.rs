@@ -18,13 +18,14 @@ use thermo_core::private_files::PrivateDir;
 use thermo_share::{ServerOptions, ShareServer, ShareSource};
 use thermo_wire::{
     AccountRules, CoreHistory, DisksReply, MinutesReply, OwnerIdentity, PeerInvite, ReadingCursor,
-    SamplesReply, ShareConfig, UpdateReply, UpdateState,
+    SamplesReply, ShareConfig, UpdateReply,
 };
 
-/// Sent in `ready` and update replies. The Windows app has no build number on the Mac's scale yet
-/// (phase 3 decides it), so none is sent: a Mac then asks this PC in "Update all Macs" and is told
-/// updates are not set up here.
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Sent in `ready` (`appVersion`, `appBuild`) and update replies: `Config/Version.txt` and
+/// `Config/BuildNumber.txt`, one numbering with the Mac (thermo-version), the same values
+/// `thermo version` prints.
+pub const APP_VERSION: &str = thermo_version::VERSION;
+pub const APP_BUILD: i64 = thermo_version::BUILD;
 
 /// Data for the server (called on tokio's blocking pool).
 struct Source {
@@ -51,16 +52,9 @@ impl ShareSource for Source {
     fn disks(&self) -> Option<DisksReply> {
         Some(self.model.lock().ok()?.disks_reply())
     }
-    /// "Update all Macs" from a Mac: the Windows updater is phase 3, so this answers exactly what a
-    /// Mac without a feed or trusted key answers (`unconfigured`), with a reason.
+    /// "Update all Macs" from another host: this PC's own check and install (crate::updates).
     fn update(&self) -> Option<UpdateReply> {
-        Some(UpdateReply::new(
-            UpdateState::Unconfigured,
-            Some(APP_VERSION.into()),
-            None,
-            None,
-            Some("Thermo for Windows cannot update itself yet (not supported yet).".into()),
-        ))
+        Some(crate::updates::remote())
     }
     fn selection_changed(&self, owners: Vec<OwnerIdentity>) {
         if let Ok(mut s) = self.selections.lock() {
@@ -245,7 +239,7 @@ impl Sharing {
             options.bind = bind;
         }
         options.app_version = Some(APP_VERSION.into());
-        options.app_build = None;
+        options.app_build = Some(APP_BUILD);
         let generation = *self.life.lock().unwrap();
         let source = Arc::new(Source {
             model: self.model.clone(),
@@ -635,6 +629,7 @@ mod tests {
             assert_eq!(invite.host_id, host_id);
             let mut conn = RemoteConnection::connect(&invite, 250, None).await.unwrap();
             assert_eq!(conn.app_version.as_deref(), Some(APP_VERSION));
+            assert_eq!(conn.app_build, Some(APP_BUILD));
             let mut snapshots = 0;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             while snapshots < 5 && tokio::time::Instant::now() < deadline {
@@ -664,8 +659,10 @@ mod tests {
                 .await
                 .unwrap();
             let u = m.update.unwrap();
-            assert_eq!(u.state, "unconfigured");
-            assert_eq!(u.installed_version.as_deref(), Some(APP_VERSION));
+            // This PC's own updater answered (crate::updates::remote): without a reachable
+            // service or feed that is unconfigured/failed, never a crash or a dropped connection.
+            assert!(u.known().is_some(), "{u:?}");
+            assert!(u.installed_version.is_some(), "{u:?}");
             // The accounts overview sees the device and its live connection.
             let o = sharing.overview();
             let devices = &o["accounts"][0]["devices"];

@@ -134,6 +134,35 @@ only without `--json`.
 
 `hosts test` keeps its legacy codes (3 = no samples received).
 
+### Windows (`thermo.exe`)
+
+The same codes; where the Mac talks about sudo and root helpers, Windows has the `ThermoCollector`
+service, which installs updates ([UPDATES.md](UPDATES.md#windows)):
+
+| Code | Windows meaning |
+| --- | --- |
+| 10 | `update check`: a newer build is available |
+| 11 | The `ThermoCollector` service is not installed, or this account may not use it (not a member of the local group `Thermo Users`; the pipe refuses it). Install Thermo with its MSI, or add the account to the group and sign in again |
+| 12 | Verification failed: envelope signature (with the keys in `%ProgramFiles%\Thermo\keys`), product/platform, size/SHA-256 or byte cap of the MSI, untrusted keys file, or a stale (replayed) feed |
+| 13 | The new build failed its health check (service on the new build, pipe, version, keys, apps) and the previous package was reinstalled |
+| 14 | The feed or the MSI could not be fetched |
+| 15 | Not configured: no feed URL or no trusted key installed (and every `update` command on a non-Windows build of the Rust CLI) |
+| 16 | A rollback or recovery ran but the installed build could not be verified; it stays pending and `thermo update status` (or the next service start) retries it |
+| 17 | Degraded: the service is installed but not running or not answering; `update apply/rollback/check` change nothing. An administrator's `thermo update status` still recovers an interrupted update with the service down |
+
+Windows commands: `thermo update [apply] [--open] [--yes] [--feed <url>] [--timeout <s>]
+[--allow-quarantined] [--allow-no-rollback] [--no-wait] [--no-detach]`, `thermo update check [--feed
+<url>] [--allow-quarantined]`, `thermo update rollback [--yes] [--to <build>] [--timeout <s>]
+[--allow-no-rollback] [--no-wait] [--no-detach]`, `thermo update status`, all with `--json` and
+`--simulate --prefix <dir>`. Differences from the Mac: no `--trust-key` (the simulation root's
+`ProgramFiles\Thermo\keys\UpdatePublicKeys.txt` is the trust anchor, as the installed keys are for the
+service); `--no-detach` is accepted and changes nothing (the installer always runs in the service);
+`--allow-no-rollback` installs although no verified package of the installed build is kept (the first
+update after a manual MSI install seeds one from the feed); `rollback` chooses among the packages the
+service keeps (at most 3) instead of a single previous copy, with the same roll-forward rule. Hidden:
+`update _validate-feed` (every OS; publish-windows-release.sh), `update _sim-app` (simulation),
+test hooks `--test-inject`, `--test-fail-health`, `--test-health-delay` (simulation only).
+
 ## Examples
 
 ```sh

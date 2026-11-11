@@ -11,6 +11,13 @@ export interface AppSettings {
   trayTemperature: boolean; trayLoad: boolean; trayCores: boolean; temperatureNumber: boolean;
   traceAlways: boolean; sendExtendedSources: boolean; selectedHost: string;
   autostart: boolean; platform: string; version: string; source: string;
+  autoUpdate: boolean; remoteUpdates: boolean; updateFeedURL: string;
+}
+
+/** Settings → Updates (crate::updates): the update control's state. */
+export interface UpdateState {
+  state: "idle" | "checking" | "available" | "updating" | "error"; detail: string; menu: string;
+  feed?: string | null; lastCheck?: { status?: string; checkedAt?: string; available?: string; installed?: string } | null;
 }
 
 /** Settings → Hosts and the main window's host picker. */
@@ -36,6 +43,7 @@ const defaults: AppSettings = {
   language: "cs", sampleHz: 4, windowSeconds: 10, glass: true, trayTemperature: true, trayLoad: true, trayCores: true,
   temperatureNumber: false, traceAlways: false, sendExtendedSources: false, selectedHost: "local",
   autostart: false, platform: "browser", version: "0.15.0", source: "simulator",
+  autoUpdate: false, remoteUpdates: true, updateFeedURL: "",
 };
 // Preview data for the Settings panes (browser only; the app never uses it).
 const previewHosts: HostsState = {
@@ -119,6 +127,11 @@ export const api = {
   async removeAccount(username: string): Promise<boolean> { return invoke("account_remove", { username }); },
   async revokeDevice(hash: string): Promise<boolean> { return invoke("device_revoke", { hash }); },
   async quit(): Promise<void> { if (inTauri) await invoke("quit"); },
+  async updateState(): Promise<UpdateState> {
+    return inTauri ? invoke<UpdateState>("update_state") : { state: "idle", detail: "", menu: "Zkontrolovat aktualizace…", feed: null, lastCheck: null };
+  },
+  /** Checks now; a newer build is installed only after the confirmation box (Yes). */
+  async updateCheck(): Promise<UpdateState> { return invoke<UpdateState>("update_check"); },
 
   /** Snapshot JSON text at the sample rate (parse with parseWire). */
   async onSnapshot(callback: (text: string) => void): Promise<void> {

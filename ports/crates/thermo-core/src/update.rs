@@ -138,3 +138,124 @@ pub fn verify_archive(path: &Path, m: &UpdateManifest) -> Result<(), ArchiveErro
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------- Windows (Docs/UPDATES.md, "Windows")
+
+pub use thermo_wire::updates_windows::{decision_name, feed as windows_feed, WindowsManifest};
+
+/// Verify the envelope with `trusted_keys`, then decode and validate a **Windows** manifest. A Mac
+/// manifest is refused here (product, missing `platform`), as a Windows one is refused by [`open`].
+pub fn open_windows(
+    envelope: &[u8],
+    trusted_keys: &[String],
+) -> Result<WindowsManifest, UpdateError> {
+    WindowsManifest::decode(&verify(envelope, trusted_keys)?.0)
+}
+
+/// Size first, then SHA-256 of a downloaded or stored MSI against its signed manifest.
+pub fn verify_package(path: &Path, m: &WindowsManifest) -> Result<(), ArchiveError> {
+    let size = std::fs::metadata(path).map_err(ArchiveError::Io)?.len();
+    if size as i64 != m.size {
+        return Err(ArchiveError::Update(UpdateError::SizeMismatch));
+    }
+    let (hash, count) = sha256_file(path).map_err(ArchiveError::Io)?;
+    if count as i64 != m.size {
+        return Err(ArchiveError::Update(UpdateError::SizeMismatch));
+    }
+    if hash != m.sha256 {
+        return Err(ArchiveError::Update(UpdateError::HashMismatch));
+    }
+    Ok(())
+}
+
+impl std::fmt::Display for ArchiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ArchiveError::Io(e) => write!(f, "{e}"),
+            ArchiveError::Update(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Incremental SHA-256 (the service hashes an upload while it writes it).
+pub struct Sha256Stream {
+    ctx: ring::digest::Context,
+    count: u64,
+}
+
+impl Default for Sha256Stream {
+    fn default() -> Self {
+        Sha256Stream {
+            ctx: ring::digest::Context::new(&ring::digest::SHA256),
+            count: 0,
+        }
+    }
+}
+
+impl Sha256Stream {
+    pub fn update(&mut self, data: &[u8]) {
+        self.ctx.update(data);
+        self.count += data.len() as u64;
+    }
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+    /// (lowercase hex, byte count).
+    pub fn finish(self) -> (String, u64) {
+        (hex(self.ctx.finish().as_ref()), self.count)
+    }
+}
+
+#[cfg(test)]
+mod windows_tests {
+    use super::*;
+
+    fn manifest(keys: Vec<String>, size: i64, sha: String) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "schema": 2, "product": "cz.sgdovin.Thermo.windows", "platform": "windows-x64",
+            "channel": "stable", "version": "0.16.0", "build": 117, "minimumOS": "10.0.19041",
+            "url": "releases/117/Thermo-0.16.0-117-windows-x64.msi", "sha256": sha, "size": size,
+            "keys": keys, "source": {"revision": "b".repeat(40), "dirty": false},
+            "notes": "", "publishedAt": "2026-11-11T12:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn windows_envelope_opens_and_mac_does_not() {
+        let k = signing_key(&[7u8; 32]);
+        let pubkey = key_string(&k);
+        let pkg = b"msi bytes".to_vec();
+        let m = manifest(vec![pubkey.clone()], pkg.len() as i64, sha256_hex(&pkg));
+        let env = seal(&m, &[&k]);
+        let opened = open_windows(&env, std::slice::from_ref(&pubkey)).unwrap();
+        assert_eq!(opened.build, 117);
+        assert!(
+            open(&env, std::slice::from_ref(&pubkey)).is_err(),
+            "the Mac decoder refuses it"
+        );
+        let other = key_string(&signing_key(&[8u8; 32]));
+        assert_eq!(
+            open_windows(&env, &[other]).unwrap_err(),
+            UpdateError::BadSignature
+        );
+        let dir = std::env::temp_dir().join(format!("thermo-pkg-{}", std::process::id()));
+        std::fs::write(&dir, &pkg).unwrap();
+        assert!(verify_package(&dir, &opened).is_ok());
+        std::fs::write(&dir, b"msi bytez").unwrap();
+        assert!(matches!(
+            verify_package(&dir, &opened),
+            Err(ArchiveError::Update(UpdateError::HashMismatch))
+        ));
+        std::fs::write(&dir, b"longer msi bytes").unwrap();
+        assert!(matches!(
+            verify_package(&dir, &opened),
+            Err(ArchiveError::Update(UpdateError::SizeMismatch))
+        ));
+        let _ = std::fs::remove_file(&dir);
+        let mut s = Sha256Stream::default();
+        s.update(b"msi ");
+        s.update(b"bytes");
+        assert_eq!(s.finish(), (sha256_hex(&pkg), pkg.len() as u64));
+    }
+}

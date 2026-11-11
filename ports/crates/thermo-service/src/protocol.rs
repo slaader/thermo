@@ -18,10 +18,21 @@ pub const PIPE_NAME: &str = r"\\.\pipe\thermo-collector";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
-    Hello { version: u32, client: String },
-    Subscribe { hz: u32 },
-    Trace { on: bool },
+    Hello {
+        version: u32,
+        client: String,
+    },
+    Subscribe {
+        hz: u32,
+    },
+    Trace {
+        on: bool,
+    },
     Ping,
+    /// Updater requests (`crate::update::proto`, Docs/UPDATES.md "Windows").
+    Update {
+        request: Box<crate::update::proto::UpdateRequest>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +61,14 @@ pub enum ServerMessage {
     Pong,
     Error {
         message: String,
+    },
+    /// Reply to [`ClientMessage::Update`].
+    Update {
+        reply: Box<crate::update::proto::UpdateResponse>,
+    },
+    /// To app clients: quit now, an update replaces the installation (the runner restarts the app).
+    UpdateQuit {
+        run_id: String,
     },
 }
 

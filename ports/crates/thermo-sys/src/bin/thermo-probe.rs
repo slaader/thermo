@@ -7,6 +7,13 @@
 //!                                   pacing jitter, per-part cost, collector CPU and memory
 //! thermo-probe --trace SECONDS [--dpc] [--watch-pid PID] [--frames] [--flush-ms 250] [--slack-ms 750]
 //!                                   ETW scheduler attribution summary (needs an elevated console)
+//! thermo-probe --cpu-temp SECONDS [--hz 4] [--lines]
+//!                                   PawnIO CPU temperature only (Tctl, Tccd, RAPL vs PDH power):
+//!                                   statistics per sensor, read cost, mutex contention
+//! thermo-probe --pawnio-selftest    PawnIO protocol behaviour: version, a tampered module (must be
+//!                                   refused), the pinned module, unknown function, wrong arity
+//! --no-pawnio                       (any mode) never open the PawnIO device
+//! --pawnio-modules DIR              look for the pinned module files in DIR first
 //! ```
 
 #[cfg(not(windows))]
@@ -35,7 +42,7 @@ mod win {
     use thermo_sys::windows::nt::NtReader;
     use thermo_sys::windows::trace::{install_cleanup, SchedulerTrace, TraceConfig};
     use thermo_sys::windows::util::self_usage;
-    use thermo_sys::windows::WindowsCollector;
+    use thermo_sys::windows::{CollectorConfig, WindowsCollector};
 
     static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -53,16 +60,29 @@ mod win {
         }
     }
 
+    fn config(args: &Args) -> CollectorConfig {
+        CollectorConfig {
+            pawnio: !args.flag("--no-pawnio"),
+            pawnio_modules: args.value::<String>("--pawnio-modules").map(Into::into),
+        }
+    }
+
     pub fn main() -> Result<(), String> {
         let args = Args(std::env::args().skip(1).collect());
         install_cleanup(&STOP);
+        if args.flag("--pawnio-selftest") {
+            return pawnio_selftest(&args);
+        }
+        if let Some(seconds) = args.value::<f64>("--cpu-temp") {
+            return cpu_temp(&args, seconds);
+        }
         if let Some(seconds) = args.value::<f64>("--trace") {
             return trace(&args, seconds);
         }
         if let Some(seconds) = args.value::<f64>("--bench") {
             return bench(&args, seconds);
         }
-        let mut c = WindowsCollector::new()?;
+        let mut c = WindowsCollector::with_config(config(&args))?;
         if args.flag("--watch") {
             let hz = args.value::<f64>("--hz").unwrap_or(4.0);
             let count = args.value::<u64>("--count").unwrap_or(u64::MAX);
@@ -93,7 +113,7 @@ mod win {
         let hz = args.value::<f64>("--hz").unwrap_or(4.0);
         let serialize = !args.flag("--no-serialize");
         let t0 = Instant::now();
-        let mut c = WindowsCollector::new()?;
+        let mut c = WindowsCollector::with_config(config(args))?;
         let init_ms = t0.elapsed().as_secs_f64() * 1e3;
         c.set_options(SampleOptions {
             processes: !args.flag("--no-processes"),
@@ -150,6 +170,181 @@ mod win {
             "peak_working_set_bytes": u1.peak_working_set,
         });
         println!("{}", serde_json::to_string_pretty(&doc).unwrap());
+        Ok(())
+    }
+
+    /// Samples the full collector at `--hz` and reports only the CPU thermal part: per-sensor
+    /// min/mean/max, the PawnIO pass cost, mutex timeouts, and RAPL (PawnIO) against the PDH
+    /// Energy Meter package power.
+    fn cpu_temp(args: &Args, seconds: f64) -> Result<(), String> {
+        let hz = args.value::<f64>("--hz").unwrap_or(4.0);
+        let lines = args.flag("--lines");
+        let mut c = WindowsCollector::with_config(config(args))?;
+        c.set_options(SampleOptions {
+            processes: false,
+            ..Default::default()
+        });
+        let _ = c.sample();
+        let mut pacer = Pacer::new(hz);
+        let mut series: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        let mut gaps: BTreeMap<String, u64> = BTreeMap::new();
+        let mut cost = Vec::new();
+        let (mut pdh, mut pawn) = (Vec::new(), Vec::new());
+        let w0 = Instant::now();
+        let mut n = 0u64;
+        while w0.elapsed().as_secs_f64() < seconds && !STOP.load(Ordering::SeqCst) {
+            pacer.wait();
+            let s = c.sample();
+            n += 1;
+            let mut line = serde_json::Map::new();
+            line.insert("t".into(), json!(w0.elapsed().as_secs_f64()));
+            for x in s
+                .sensors
+                .iter()
+                .filter(|x| matches!(x.kind, SensorKind::Cpu | SensorKind::CpuDie))
+            {
+                series.entry(x.id.clone()).or_default().push(x.celsius);
+                line.insert(x.id.clone(), json!(x.celsius));
+            }
+            for g in s.sensor_gaps.iter().filter(|g| g.kind == SensorKind::Cpu) {
+                *gaps.entry(g.reason.clone()).or_default() += 1;
+                line.insert("gap".into(), json!(g.reason));
+            }
+            if let Some(v) = s.timing_us.get("cpu_thermal") {
+                cost.push(*v);
+            }
+            let pdh_w = s
+                .power
+                .cpu
+                .ok()
+                .filter(|p| !p.source.contains("PawnIO"))
+                .map(|p| p.watts);
+            let pawn_w = s
+                .power
+                .extra
+                .iter()
+                .find(|p| p.source.contains("PawnIO"))
+                .map(|p| p.watts);
+            if let (Some(a), Some(b)) = (pdh_w, pawn_w) {
+                pdh.push(a);
+                pawn.push(b);
+            }
+            line.insert("pdh_w".into(), json!(pdh_w));
+            line.insert("pawnio_w".into(), json!(pawn_w));
+            if lines {
+                println!("{}", Value::Object(line));
+            }
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let doc = json!({
+            "hz": hz,
+            "samples": n,
+            "sensors": series.iter().map(|(k, v)| (k.clone(), json!({
+                "n": v.len(),
+                "min": v.iter().cloned().fold(f64::INFINITY, f64::min),
+                "mean": mean(v),
+                "max": v.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+                "last": v.last(),
+            }))).collect::<BTreeMap<_, _>>(),
+            "gaps": gaps,
+            "cpu_thermal_pass_us": distribution(&cost),
+            "power_pairs": pdh.len(),
+            "pdh_package_w_mean": mean(&pdh),
+            "pawnio_package_w_mean": mean(&pawn),
+            "pawnio_minus_pdh_w_mean": mean(&pawn.iter().zip(&pdh).map(|(a, b)| a - b).collect::<Vec<_>>()),
+            "pacing": pacer.report(),
+            "reader": c.cpu_thermal().diagnostics(),
+        });
+        println!("{}", serde_json::to_string_pretty(&doc).unwrap());
+        Ok(())
+    }
+
+    fn pawnio_selftest(args: &Args) -> Result<(), String> {
+        use thermo_sys::pawnio_proto::{version_string, AMD_FAMILY_17, INTEL_MSR};
+        use thermo_sys::windows::pawnio::{module_dirs, PawnIo};
+        let open = || PawnIo::open().map_err(|e| format!("{e} ({:?})", e.failure));
+        let dev = open()?;
+        let mut doc = serde_json::Map::new();
+        doc.insert("device_path".into(), json!(dev.path));
+        doc.insert(
+            "version".into(),
+            json!(dev.version().map(version_string).map_err(|e| e.to_string())),
+        );
+        let amd =
+            thermo_sys::windows::cputemp::cpu_ident().is_some_and(|i| i.vendor == "AuthenticAMD");
+        let (module, other) = if amd {
+            (AMD_FAMILY_17, INTEL_MSR)
+        } else {
+            (INTEL_MSR, AMD_FAMILY_17)
+        };
+        let explicit: Option<std::path::PathBuf> =
+            args.value::<String>("--pawnio-modules").map(Into::into);
+        let dirs = module_dirs(explicit.as_deref());
+        let path = dirs
+            .iter()
+            .map(|d| d.join(module.file))
+            .find(|p| p.exists())
+            .ok_or("pinned module not found")?;
+        let good = std::fs::read(&path).map_err(|e| e.to_string())?;
+        // 1. One byte of the image flipped: the signature no longer matches.
+        let mut bad = good.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 0x01;
+        let mut d = open()?;
+        doc.insert("tampered_image".into(), json!(d.load_bytes(&bad)));
+        // 2. Signature bytes flipped.
+        let mut bad_sig = good.clone();
+        bad_sig[10] ^= 0xFF;
+        let mut d = open()?;
+        doc.insert("tampered_signature".into(), json!(d.load_bytes(&bad_sig)));
+        // 3. The other vendor's module: its main() refuses this CPU.
+        let mut d = open()?;
+        doc.insert(
+            "other_vendor_module".into(),
+            json!(d.load_pinned(other, &dirs)),
+        );
+        // 4. The pinned module.
+        let mut d = open()?;
+        let t = Instant::now();
+        let r = d.load_pinned(module, &dirs);
+        doc.insert("pinned_module".into(), json!(r.as_ref().map(|_| "loaded")));
+        doc.insert("load_ms".into(), json!(t.elapsed().as_secs_f64() * 1e3));
+        if r.is_ok() {
+            doc.insert("second_load_same_handle".into(), json!(d.load_bytes(&good)));
+            doc.insert(
+                "unknown_function".into(),
+                json!(d.execute("ioctl_nope", &[], 1)),
+            );
+            doc.insert(
+                "wrong_arity".into(),
+                json!(d.execute("ioctl_read_msr", &[1, 2], 1)),
+            );
+            doc.insert(
+                "msr_not_allowed".into(),
+                json!(d
+                    .execute("ioctl_read_msr", &[0x10], 1)
+                    .map(|v| format!("0x{:X}", v[0]))),
+            );
+            let n = 1000;
+            let t = Instant::now();
+            let mut ok = 0;
+            for _ in 0..n {
+                let call = if amd {
+                    d.execute("ioctl_read_smn", &[0x0005_9800], 1)
+                } else {
+                    d.execute("ioctl_read_msr", &[0x1B1], 1)
+                };
+                ok += call.is_ok() as u32;
+            }
+            doc.insert(
+                "call_cost_us".into(),
+                json!({"calls": n, "ok": ok, "mean_us": t.elapsed().as_secs_f64() * 1e6 / n as f64}),
+            );
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&Value::Object(doc)).unwrap()
+        );
         Ok(())
     }
 

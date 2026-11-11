@@ -20,8 +20,7 @@ pub const PORT: u16 = 49286;
 /// The app holds an exclusive lock on this file for its whole lifetime (Mac: `instance.lock` flock
 /// in the same directory). Pairing changes take it too, so the CLI and the app never interleave.
 pub const INSTANCE_LOCK: &str = "instance.lock";
-pub const BUSY: &str =
-    "Thermo is running; quit it first (tray icon → Quit, or thermo-app.exe --quit)";
+pub const BUSY: &str = "Thermo is running; quit it first (tray icon → Quit, or Thermo.exe --quit)";
 
 fn busy() -> CliError {
     CliError::Failed(BUSY.into(), exit::BUSY)

@@ -62,6 +62,7 @@ pub const VALUE_OPTIONS: &[&str] = &[
     "--last",
     "--host",
     "--port",
+    "--after-update",
 ];
 
 pub fn takes_value(name: &str) -> bool {

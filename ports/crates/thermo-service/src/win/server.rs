@@ -28,23 +28,64 @@ use windows::Win32::System::Pipes::{
     PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentThread, OpenThreadToken, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    GetCurrentThread, OpenThreadToken, SetEvent, SetThreadPriority, WaitForMultipleObjects,
+    WaitForSingleObject, THREAD_PRIORITY_ABOVE_NORMAL,
 };
 use windows::Win32::System::IO::OVERLAPPED;
 
 const OUTBOX_LIMIT: usize = 64;
 const WRITE_TIMEOUT_MS: u32 = 5000;
 
+/// One log line: to `%ProgramData%\Thermo\Logs\thermo-service.log` in service mode
+/// (`super::logfile`), to stderr in console mode. Timestamps are UTC (ISO 8601).
 pub fn log(msg: impl AsRef<str>) {
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    eprintln!(
-        "[{}.{:03}] {}",
-        t.as_secs(),
-        t.subsec_millis(),
+    let line = format!(
+        "{} {}",
+        iso_utc(t.as_secs(), t.subsec_millis()),
         msg.as_ref()
     );
+    if !super::logfile::write(&line) {
+        eprintln!("{line}");
+    }
+}
+
+/// `2026-11-11T18:30:00.123Z` (Howard Hinnant's civil_from_days).
+fn iso_utc(secs: u64, millis: u32) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
+}
+
+/// Logs once at start whether the CPU temperature is available (PawnIO driver + pinned module) and,
+/// when it is not, why.
+fn log_cpu_temperature(collector: &WindowsCollector) {
+    let t = collector.cpu_thermal();
+    let d = t.diagnostics();
+    match t.reason() {
+        None => log(format!(
+            "CPU temperature: PawnIO {}, module {}",
+            d["driver_version"].as_str().unwrap_or("?"),
+            d["module_path"].as_str().unwrap_or("?")
+        )),
+        Some(r) => log(format!("CPU temperature unavailable: {r}")),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +184,7 @@ pub fn run(config: ServerConfig, stop: &'static AtomicBool) -> Result<(), String
     let security = Arc::new(PipeSecurity::new(&config.user_sid)?);
     log(format!("pipe {} DACL {}", config.pipe_name, security.sddl));
     let mut collector = WindowsCollector::new()?;
+    log_cpu_temperature(&collector);
     let hub = Arc::new(Hub {
         clients: Mutex::new(HashMap::new()),
         next_id: AtomicU64::new(1),
@@ -156,6 +198,8 @@ pub fn run(config: ServerConfig, stop: &'static AtomicBool) -> Result<(), String
 
     // Create the first instance here so a squatter or a second server fails fast, before clients.
     let first = create_instance(&config, &security, true)?;
+    // Updater (phase 3b): secure the store, recover an interrupted update if no runner holds it.
+    crate::update::service::on_start();
     let listener = {
         let hub = hub.clone();
         let config = config.clone();
@@ -178,6 +222,13 @@ pub fn run(config: ServerConfig, stop: &'static AtomicBool) -> Result<(), String
     let mut stats_at = Instant::now();
     let mut stats_usage = thermo_sys::windows::util::self_usage();
     let mut pacer: Option<(u32, Pacer)> = None;
+    // This thread is the sampler. Above normal so a fully loaded CPU does not make it miss its
+    // 250 ms slots (measured under an all-core load: 25 of 321 slots missed at normal, 6 above).
+    unsafe {
+        if let Err(e) = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) {
+            log(format!("sampler priority: {e}"));
+        }
+    }
     while !stop.load(Ordering::SeqCst) {
         if let Some(every) = stats_every.filter(|e| stats_at.elapsed() >= *e) {
             let u = thermo_sys::windows::util::self_usage();
@@ -474,6 +525,7 @@ fn client(id: u64, pid: u32, pipe: OwnedHandle, hub: Arc<Hub>, stop: &'static At
         );
     }
     let mut decoder = Decoder::default();
+    let mut update = crate::update::service::PipeSession::new(pid);
     let mut greeted = false;
     let reason: String = 'session: loop {
         if stop.load(Ordering::SeqCst) {
@@ -508,10 +560,18 @@ fn client(id: u64, pid: u32, pipe: OwnedHandle, hub: Arc<Hub>, stop: &'static At
                     ClientMessage::Hello { version, client } => {
                         greeted = true;
                         log(format!("client {id} hello: {client} v{version}"));
+                        if client == crate::update::apps::APP_CLIENT {
+                            let h = hub.clone();
+                            crate::update::apps::register(id, pid, move |m| {
+                                if let Some(b) = bytes(m) {
+                                    h.push(id, b)
+                                }
+                            });
+                        }
                         Some(ServerMessage::Hello {
                             version: PROTOCOL_VERSION,
                             server: "thermo-service".into(),
-                            server_version: env!("CARGO_PKG_VERSION").into(),
+                            server_version: thermo_version::VERSION.into(),
                             pid: std::process::id(),
                             client_user: client_user(raw),
                             topology: Box::new(hub.topology.clone()),
@@ -555,6 +615,11 @@ fn client(id: u64, pid: u32, pipe: OwnedHandle, hub: Arc<Hub>, stop: &'static At
                         Some(hub.trace_state())
                     }
                     ClientMessage::Ping => Some(ServerMessage::Pong),
+                    ClientMessage::Update { request } => {
+                        update.handle(*request).map(|reply| ServerMessage::Update {
+                            reply: Box::new(reply),
+                        })
+                    }
                 };
                 if let Some(r) = reply.as_ref().and_then(bytes) {
                     hub.push(id, r);
@@ -574,6 +639,7 @@ fn client(id: u64, pid: u32, pipe: OwnedHandle, hub: Arc<Hub>, stop: &'static At
             }
         }
     };
+    crate::update::apps::unregister(id);
     let dropped = hub
         .clients
         .lock()
@@ -598,6 +664,13 @@ fn client(id: u64, pid: u32, pipe: OwnedHandle, hub: Arc<Hub>, stop: &'static At
 mod tests {
     use super::*;
     use crate::win::security::current_user_sid;
+
+    #[test]
+    fn log_timestamps_are_iso_utc() {
+        assert_eq!(iso_utc(0, 0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_utc(1_762_885_800, 7), "2025-11-11T18:30:00.007Z");
+        assert_eq!(iso_utc(951_782_400, 999), "2000-02-29T00:00:00.999Z");
+    }
 
     /// Finding 2: service shutdown while `ConnectNamedPipe` is pending cancels it and observes its
     /// completion before the instance and its OVERLAPPED are released.

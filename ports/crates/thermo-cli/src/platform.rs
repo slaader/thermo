@@ -9,15 +9,25 @@ pub const SERVICE_NAME: &str = "ThermoCollector";
 /// Single-instance mutex of the Tauri app: tauri-plugin-single-instance 2.5 creates
 /// `"{identifier}-sim"` in the session namespace (identifier `cz.sgdovin.Thermo` in tauri.conf.json).
 pub const APP_MUTEX: &str = "cz.sgdovin.Thermo-sim";
-/// The app's executable name in the bundle (Cargo package `thermo-app`).
-pub const APP_EXE: &str = "thermo-app.exe";
+/// The app's executable name as installed (tauri.conf.json `mainBinaryName`; the Cargo package is
+/// `thermo-app`). The CLI is `bin\thermo.exe`: the file system is case-insensitive, so `thermo.exe`
+/// cannot sit next to `Thermo.exe`.
+pub const APP_EXE: &str = "Thermo.exe";
 /// Product name of the installer (tauri.conf.json `productName`, also the uninstall DisplayName).
 pub const PRODUCT: &str = "Thermo";
+/// `HKLM\SOFTWARE\Thermo`, written by the MSI: `InstallDir`, `Version`, `Build`, `ProductVersion`.
+pub const PRODUCT_KEY: &str = r"SOFTWARE\Thermo";
+/// The local group whose members may use the collector pipe (created by the installer).
+pub const GROUP_NAME: &str = "Thermo Users";
+/// The inbound firewall rule the installer owns.
+pub const FIREWALL_RULE: &str = "Thermo (TCP 49286)";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InstalledApp {
     pub path: String,
     pub version: Option<String>,
+    /// `HKLM\SOFTWARE\Thermo\Build` (the MSI's ProductVersion carries only major.minor.build).
+    pub build: Option<i64>,
     /// Where it was found: `uninstall-registry` or `program-files`.
     pub source: String,
 }
@@ -56,6 +66,19 @@ pub struct FirewallState {
     pub error: Option<String>,
 }
 
+/// The `Thermo Users` group and this account (`thermo doctor`). Group membership is copied into the
+/// logon token at sign-in: `listed` without `in_token` = added after this sign-in.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct GroupState {
+    pub exists: bool,
+    pub sid: Option<String>,
+    /// This account is a direct member in the account database.
+    pub listed: Option<bool>,
+    /// This process's token carries the group (what the pipe's access check sees).
+    pub in_token: Option<bool>,
+    pub error: Option<String>,
+}
+
 pub trait System {
     /// The running app's single-instance mutex exists in this session.
     fn app_instance_present(&self) -> bool;
@@ -64,6 +87,7 @@ pub trait System {
     /// Opens the collector pipe (owner-checked, identification-level), says hello, reads hello.
     fn pipe(&self) -> PipeState;
     fn firewall(&self) -> FirewallState;
+    fn group(&self) -> GroupState;
     /// First `thermo.exe` (or `thermo`) on PATH.
     fn cli_on_path(&self) -> Option<String>;
     /// Turns off echo of the terminal on stdin for a password prompt and verifies that it is off.
@@ -149,6 +173,12 @@ impl System for RealSystem {
     fn firewall(&self) -> FirewallState {
         FirewallState {
             error: Some("firewall check implemented for Windows only".into()),
+            ..Default::default()
+        }
+    }
+    fn group(&self) -> GroupState {
+        GroupState {
+            error: Some("the Thermo Users group exists on Windows only".into()),
             ..Default::default()
         }
     }

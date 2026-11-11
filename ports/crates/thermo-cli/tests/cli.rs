@@ -20,6 +20,7 @@ struct Fake {
     service: ServiceState,
     pipe: PipeState,
     firewall: FirewallState,
+    group: GroupState,
     path: Option<String>,
     /// Some = echo suppression works and is logged ("off", "restored"); None = it fails.
     echo: Option<std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>>,
@@ -31,8 +32,9 @@ impl System for Fake {
     }
     fn installed_app(&self) -> Option<InstalledApp> {
         self.installed.then(|| InstalledApp {
-            path: r"C:\Program Files\Thermo\thermo-app.exe".into(),
+            path: r"C:\Program Files\Thermo\Thermo.exe".into(),
             version: Some("0.15.0".into()),
+            build: Some(114),
             source: "uninstall-registry".into(),
         })
     }
@@ -44,6 +46,9 @@ impl System for Fake {
     }
     fn firewall(&self) -> FirewallState {
         self.firewall.clone()
+    }
+    fn group(&self) -> GroupState {
+        self.group.clone()
     }
     fn cli_on_path(&self) -> Option<String> {
         self.path.clone()
@@ -147,11 +152,11 @@ const MATRIX: &[(&[&str], &str)] = &[
     (&["sharing", "revoke-legacy"], "run"),
     (&["widgets", "reload"], "unsupported"),
     (&["debug", "askpass-self-test"], "unsupported"),
-    (&["update"], "15"),
-    (&["update", "check"], "15"),
-    (&["update", "apply"], "15"),
-    (&["update", "rollback"], "15"),
-    (&["update", "status"], "15"),
+    (&["update"], "run"),
+    (&["update", "check"], "run"),
+    (&["update", "apply"], "run"),
+    (&["update", "rollback"], "run"),
+    (&["update", "status"], "run"),
 ];
 
 #[test]
@@ -162,7 +167,6 @@ fn every_documented_command_is_in_the_table() {
         let got = match c.kind {
             Kind::Run(_) => "run",
             Kind::Unsupported(_) => "unsupported",
-            Kind::UpdatesNotConfigured => "15",
         };
         assert_eq!(got, *kind, "{path:?}");
     }
@@ -232,15 +236,9 @@ fn unsupported_and_update_exit_codes() {
         (&["widgets", "reload"][..], 2),
         (&["debug", "askpass-self-test"], 2),
         (&["hosts", "add", "mini", "--username", "u"], 2),
-        (&["update"], 15),
-        (&["update", "check"], 15),
-        (&["update", "check", "--json"], 15),
-        (&["update", "apply", "--yes"], 15),
-        (&["update", "rollback", "--to", "100"], 15),
-        (&["update", "status"], 15),
         (
             &["update", "_validate-feed", "--envelope", "e", "--keys", "k"],
-            15,
+            2,
         ),
         (&["--reload-widgets"], 2),
         (&["--askpass-self-test"], 2),
@@ -254,9 +252,19 @@ fn unsupported_and_update_exit_codes() {
         assert!(o.err.starts_with("thermo: "), "{args:?}: {}", o.err);
         assert!(o.out.is_empty(), "{args:?}");
     }
-    assert!(run(&r.0, &["update", "check"])
-        .err
-        .contains("Updates are not configured"));
+    #[cfg(not(windows))]
+    for args in [
+        &["update"][..],
+        &["update", "check"],
+        &["update", "check", "--json"],
+        &["update", "apply", "--yes"],
+        &["update", "rollback", "--to", "100"],
+        &["update", "status"],
+    ] {
+        let o = run(&r.0, args);
+        assert_eq!(o.code, 15, "{args:?}: {}", o.err);
+        assert!(o.err.contains("Updates are not configured"), "{}", o.err);
+    }
     assert!(run(&r.0, &["widgets", "reload"])
         .err
         .contains("not available on Windows"));
@@ -322,10 +330,11 @@ fn help_and_version() {
     assert_eq!(run(&r.0, &["version"]).out, v);
     assert_eq!(run(&r.0, &["--version"]).out, v);
     assert_eq!(run(&r.0, &["-V"]).out, v);
-    assert_eq!(v, "Thermo 0.15.0 (build 114)\n");
+    // The same constants as the app's `ready` and the service's `hello`: Config/*.txt.
+    assert_eq!(v, format!("{}\n", thermo_version::display()));
     let j: Value = serde_json::from_str(&run(&r.0, &["version", "--json"]).out).unwrap();
-    assert_eq!(j["version"], "0.15.0");
-    assert_eq!(j["build"], 114);
+    assert_eq!(j["version"], thermo_version::VERSION);
+    assert_eq!(j["build"], thermo_version::BUILD);
     let keys: Vec<&String> = j.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["build", "bundle", "executable", "version"]);
 }
@@ -934,10 +943,17 @@ fn healthy() -> Fake {
             error: None,
         },
         firewall: FirewallState {
-            rules: vec!["Thermo sharing".into()],
+            rules: vec!["Thermo (TCP 49286)".into()],
             ..Default::default()
         },
-        path: Some(r"C:\Program Files\Thermo\thermo.exe".into()),
+        group: GroupState {
+            exists: true,
+            sid: Some("S-1-5-21-1-2-3-1009".into()),
+            listed: Some(true),
+            in_token: Some(true),
+            error: None,
+        },
+        path: Some(r"C:\Program Files\Thermo\bin\thermo.exe".into()),
         ..Default::default()
     }
 }
@@ -956,6 +972,7 @@ fn status_json_shape() {
             "app",
             "binary",
             "firewall",
+            "group",
             "installed",
             "launcher",
             "pipe",
@@ -974,7 +991,10 @@ fn status_json_shape() {
     assert_eq!(v["update"]["feed"], Value::Null);
     assert_eq!(v["update"]["configured"], false);
     assert_eq!(v["firewall"]["present"], true);
-    assert_eq!(v["binary"]["build"], 114);
+    assert_eq!(v["binary"]["build"], thermo_cli::BUILD);
+    assert_eq!(v["installed"]["build"], 114);
+    assert_eq!(v["group"]["name"], "Thermo Users");
+    assert_eq!(v["group"]["in_token"], true);
     // Keys sorted at every level in the text itself.
     assert!(o.out.contains("\"app\" : {\n    \"instance_lock\" : false,\n    \"instance_mutex\" : false,\n    \"running\" : false\n  },"), "{}", o.out);
     let o = run_with(&r.0, &healthy(), &["status"], "");
@@ -1036,6 +1056,47 @@ fn doctor_fails_on_failing_checks_only() {
         ..Default::default()
     };
     assert_eq!(run_with(&r.0, &f, &["doctor"], "").code, 1);
+    // Thermo Users: missing group, not a member, added after sign-in → fail; elevated → warn.
+    let group = |g: GroupState| {
+        let mut f = healthy();
+        f.group = g;
+        let o = run_with(&r.0, &f, &["doctor", "--json"], "");
+        let v: Value = serde_json::from_str(&o.out).unwrap();
+        let c = v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["check"] == "Thermo Users group")
+            .unwrap()
+            .clone();
+        (o.code, c)
+    };
+    let (code, c) = group(GroupState::default());
+    assert_eq!((code, c["result"].as_str()), (1, Some("fail")));
+    assert!(c["detail"].as_str().unwrap().contains("does not exist"));
+    let (code, c) = group(GroupState {
+        exists: true,
+        listed: Some(false),
+        in_token: Some(false),
+        ..Default::default()
+    });
+    assert_eq!((code, c["result"].as_str()), (1, Some("fail")));
+    assert!(c["fix"]
+        .as_str()
+        .unwrap()
+        .contains("net localgroup \"Thermo Users\""));
+    let (code, c) = group(GroupState {
+        exists: true,
+        listed: Some(true),
+        in_token: Some(false),
+        ..Default::default()
+    });
+    assert_eq!((code, c["result"].as_str()), (1, Some("fail")));
+    assert!(
+        c["detail"].as_str().unwrap().contains("after it signed in"),
+        "{c}"
+    );
+    assert!(c["fix"].as_str().unwrap().contains("Sign out"));
     // Invalid sharing config fails.
     std::fs::write(r.sharing().config_path(), b"{").unwrap();
     assert_eq!(run_with(&r.0, &healthy(), &["doctor"], "").code, 1);
@@ -1605,4 +1666,58 @@ fn terminal_password_with_echo_off_and_restored() {
         .unwrap()
         .record("mini")
         .is_none());
+}
+
+/// The Windows updater's argument rules (Docs/CLI.md): simulation-only options, URL schemes and
+/// ranges are usage errors before anything is fetched; without a (simulated) service the commands
+/// exit 17 (degraded: not running).
+#[test]
+fn update_arguments_and_missing_service() {
+    let r = Root::new("update-args");
+    for args in [
+        &["update", "check", "--prefix", "x"][..],
+        &["update", "check", "--simulate"],
+        &["update", "--test-fail-health"],
+        &["update", "apply", "--test-inject", "crash-after:install"],
+        &["update", "check", "--feed", "http://example.org/feed"],
+        &["update", "apply", "--timeout", "3"],
+        &["update", "rollback", "--to", "0"],
+        &["update", "check", "--trust-key", "k"],
+        &[
+            "update",
+            "status",
+            "--simulate",
+            "--prefix",
+            "/definitely/missing",
+        ],
+    ] {
+        let o = run(&r.0, args);
+        assert_eq!(o.code, 2, "{args:?}: {} {}", o.out, o.err);
+    }
+    #[cfg(windows)]
+    {
+        let d = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("update-nosvc-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(".thermo-simulation-root"), b"").unwrap();
+        let p = d.display().to_string();
+        for args in [
+            &[
+                "update",
+                "check",
+                "--simulate",
+                "--prefix",
+                &p,
+                "--feed",
+                "file:///D:/nothing",
+            ][..],
+            &["update", "status", "--simulate", "--prefix", &p],
+            &["update", "rollback", "--yes", "--simulate", "--prefix", &p],
+        ] {
+            let o = run(&r.0, args);
+            assert_eq!(o.code, 17, "{args:?}: {} {}", o.out, o.err);
+            assert!(o.err.contains("not running"), "{}", o.err);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

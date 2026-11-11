@@ -1,9 +1,9 @@
 // Settings window: the Mac's tabs (Settings.swift, 0.12.1): Obecné, Hostitelé, Uživatelé a zařízení.
 // Hosts = HostForm.swift + Settings → Hosts (sign in with the fingerprint confirmation, remove);
 // Users & devices = AccountsUI.swift (accounts, devices per account, change password, sign out).
-// Updates are laid out but not wired (phase 3).
+// Updates (phase 3b): check now (asks before installing), automatic installs, remote requests, feed.
 
-import { api, applyChrome, inTauri, type AccountRow, type AppSettings, type HostsState, type SharingState } from "./bridge";
+import { api, applyChrome, inTauri, type AccountRow, type AppSettings, type HostsState, type SharingState, type UpdateState } from "./bridge";
 import { setLanguage, tr } from "./i18n";
 import { captionButtons, dragRegion, el, icons, segmented, svg } from "./widgets";
 
@@ -51,7 +51,7 @@ function general(): HTMLElement {
     note(tr("Ikona teploty: 5 sloupců po 10 s na škále 40–100 °C, nebo aktuální teplota číslem (16 px ikona neunese obojí). Kruh: pravá polovina CPU, levá GPU, každá 0–100 %; tečkovaná polovina = údaj chybí. Jádra: jeden sloupec na logické CPU, CCD 0 nahoře, CCD 1 dole. Windows 11 nové ikony skrývá do přetečení – přetáhni je na hlavní panel.",
       "Temperature icon: 5 columns of 10 s on a 40–100 °C scale, or the current temperature as a number (a 16 px icon cannot hold both). Ring: right half CPU, left half GPU, each 0–100 %; a dotted half = no value. Cores: one column per logical CPU, CCD 0 on top, CCD 1 below. Windows 11 hides new icons in the overflow – drag them to the taskbar.")),
     h2(tr("Spuštění", "Startup")),
-    check(tr("Spouštět Thermo po přihlášení", "Start Thermo when I sign in"), settings.autostart, (v) => void api.setAutostart(v)),
+    check(tr("Spustit při přihlášení", "Start at sign-in"), settings.autostart, (v) => void api.setAutostart(v)),
     note(tr("Thermo se spustí jen v oznamovací oblasti, bez okna (klíč Run v HKCU).", "Thermo starts in the notification area only, without a window (HKCU Run key).")),
     h2(tr("Rozpad po jádrech", "Per-core breakdown")),
     check(tr("Měřit rozpad pořád, i když se nikdo nedívá", "Keep measuring the breakdown when nobody is watching"), settings.traceAlways, (v) => save({ traceAlways: v }), settings.source === "simulator"),
@@ -62,11 +62,47 @@ function general(): HTMLElement {
     note(tr("Zapni až budou všechny Macy, které toto PC sledují, mít Thermo 0.15 nebo novější. Starší Thermo pro Mac takový snímek celý odmítne.",
       "Turn on once every Mac watching this PC runs Thermo 0.15 or newer. An older Thermo for Mac rejects such a snapshot entirely.")),
     h2(tr("Aktualizace", "Updates")),
-    check(tr("Instalovat nové verze automaticky", "Install new versions automatically"), false, () => {}, true),
-    check(tr("Moje ostatní počítače tu smí spustit aktualizaci", "Let my other computers start an update here"), true, () => {}, true),
-    note(tr("Aktualizace přijdou s podepsaným instalátorem (fáze 3).", "Updates arrive with the signed installer (phase 3).")),
+    updateRow(),
+    check(tr("Instalovat nové verze automaticky", "Install new versions automatically"), settings.autoUpdate, (v) => save({ autoUpdate: v })),
+    note(tr("Kontrola 2 minuty po spuštění a pak každé 4 hodiny; zapnuto = nalezenou verzi nainstaluje bez ptaní. Verze, která neprošla kontrolou po instalaci, se vrátí a už se nenabídne.",
+      "Checked 2 minutes after start, then every 4 hours; on = a newer version is installed without asking. A version that fails its check after the install is rolled back and not offered again.")),
+    check(tr("Moje ostatní počítače tu smí spustit aktualizaci", "Let my other computers start an update here"), settings.remoteUpdates, (v) => save({ remoteUpdates: v })),
+    note(tr("„Aktualizovat všechny Macy“ na jiném počítači požádá toto PC o jeho vlastní kontrolu a instalaci (vlastní zdroj, klíče a pravidla).",
+      "\u201cUpdate All Macs\u201d on another computer asks this PC to run its own check and install (its own feed, keys and rules).")),
+    feedRow(),
   );
   return pane;
+}
+
+let updateState: UpdateState | null = null;
+const updateLine = el("span", { className: "muted" });
+function describeUpdate(u: UpdateState | null): string {
+  if (!u) return "";
+  const last = u.lastCheck?.checkedAt ? tr(` · naposledy ${new Date(u.lastCheck.checkedAt).toLocaleString()}`, ` · last ${new Date(u.lastCheck.checkedAt).toLocaleString()}`) : "";
+  switch (u.state) {
+    case "checking": return tr("Kontroluji aktualizace…", "Checking for updates…");
+    case "available": return tr(`K dispozici: ${u.detail}`, `Available: ${u.detail}`);
+    case "updating": return tr(`Aktualizuji na ${u.detail}…`, `Updating to ${u.detail}…`);
+    case "error": return tr(`Chyba aktualizace: ${u.detail}`, `Update error: ${u.detail}`);
+    default: return (u.feed ? tr("Zdroj: ", "Feed: ") + u.feed : tr("Aktualizace nejsou nastavené", "Updates are not configured")) + last;
+  }
+}
+function updateRow(): HTMLElement {
+  const button = el("button", { type: "button", textContent: updateState?.menu ?? tr("Zkontrolovat aktualizace…", "Check for Updates…") });
+  button.disabled = updateState?.state === "checking" || updateState?.state === "updating";
+  button.addEventListener("click", async () => { updateState = await api.updateCheck(); updateLine.textContent = describeUpdate(updateState); });
+  updateLine.textContent = describeUpdate(updateState);
+  return el("div", { className: "row" }, button, updateLine);
+}
+function feedRow(): HTMLElement {
+  const input = el("input", { type: "text", className: "wide", value: settings.updateFeedURL ?? "", placeholder: tr("výchozí zdroj aktualizací", "default update feed") });
+  input.addEventListener("change", () => save({ updateFeedURL: input.value.trim() }));
+  return el("div", { className: "row" }, el("span", { textContent: tr("Zdroj (https:// nebo file://):", "Feed (https:// or file://):") }), input);
+}
+void api.updateState().then((u) => { updateState = u; updateLine.textContent = describeUpdate(u); });
+if (inTauri) {
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen<UpdateState>("update-state", (e) => { updateState = e.payload; updateLine.textContent = describeUpdate(e.payload); });
 }
 
 const status = el("p", { className: "note status" });

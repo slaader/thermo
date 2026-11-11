@@ -4,7 +4,7 @@
 
 use super::adl::{Adl, AdlReading};
 use super::counters::FastCounters;
-use super::cputemp::{self, CpuTempDetection};
+use super::cputemp::{self, CpuTempDetection, CpuThermalReader, CpuThermalReading};
 use super::d3dkmt;
 use super::disks::{self, PhysicalDisk};
 use super::gpu::GpuReader;
@@ -92,6 +92,25 @@ struct Held<T> {
     value: T,
 }
 
+/// Construction-time options of the Windows collector.
+#[derive(Debug, Clone)]
+pub struct CollectorConfig {
+    /// Read the CPU temperature through the PawnIO driver when it is installed (only possible as
+    /// SYSTEM or elevated). `false` never opens the device.
+    pub pawnio: bool,
+    /// Directory holding the pinned PawnIO module files, searched before the default locations.
+    pub pawnio_modules: Option<std::path::PathBuf>,
+}
+
+impl Default for CollectorConfig {
+    fn default() -> Self {
+        CollectorConfig {
+            pawnio: true,
+            pawnio_modules: None,
+        }
+    }
+}
+
 pub struct WindowsCollector {
     topo: HostTopology,
     opts: SampleOptions,
@@ -102,6 +121,9 @@ pub struct WindowsCollector {
     adl: Result<Adl, String>,
     nvml: Result<Nvml, String>,
     cpu_temp: CpuTempDetection,
+    cpu_thermal: CpuThermalReader,
+    /// Package power from the PawnIO RAPL read of the last sensor pass (cross-check / fallback).
+    pawn_power: Option<PowerReading>,
     prev_cpu: Option<(u64, Vec<CpuTimes>)>,
     seq: u64,
     names: HashMap<u32, (u64, String)>,
@@ -111,6 +133,7 @@ pub struct WindowsCollector {
     held_sensors: Option<Held<SensorPass>>,
     nvme: NvmePoller,
     held_disks: Option<Held<Avail<Vec<Disk>>>>,
+    cpu_thermal_us: f64,
     pub init_ms: BTreeMap<String, f64>,
 }
 
@@ -130,6 +153,10 @@ fn age(h: &Option<Held<impl Sized>>, now: u64) -> Option<f64> {
 
 impl WindowsCollector {
     pub fn new() -> Result<Self, String> {
+        Self::with_config(CollectorConfig::default())
+    }
+
+    pub fn with_config(config: CollectorConfig) -> Result<Self, String> {
         let mut init_ms = BTreeMap::new();
         let mut timed = |name: &str, t: Instant| {
             init_ms.insert(name.to_string(), t.elapsed().as_secs_f64() * 1e3);
@@ -152,6 +179,9 @@ impl WindowsCollector {
         let t = Instant::now();
         let cpu_temp = cputemp::detect();
         timed("cpu_temp_detection", t);
+        let t = Instant::now();
+        let cpu_thermal = CpuThermalReader::new(config.pawnio, config.pawnio_modules.clone());
+        timed("cpu_thermal_pawnio", t);
         let nt = NtReader::new(topo.processor_groups as usize);
         Ok(WindowsCollector {
             topo,
@@ -163,6 +193,8 @@ impl WindowsCollector {
             adl,
             nvml,
             cpu_temp,
+            cpu_thermal,
+            pawn_power: None,
             prev_cpu: None,
             seq: 0,
             names: HashMap::new(),
@@ -172,6 +204,7 @@ impl WindowsCollector {
             held_sensors: None,
             nvme: NvmePoller::start(SampleOptions::default().nvme_every_ms),
             held_disks: None,
+            cpu_thermal_us: 0.0,
             init_ms,
         })
     }
@@ -295,18 +328,68 @@ impl WindowsCollector {
                 }
             }
         }
-        if !self.cpu_temp.usable || !sensors.iter().any(|s| s.kind == SensorKind::Cpu) {
-            gaps.push(SensorGap {
-                kind: SensorKind::Cpu,
-                label: "CPU".into(),
-                reason: self.cpu_temp.verdict.clone(),
-            });
+        let t = Instant::now();
+        match self.cpu_thermal.read() {
+            Ok(r) => {
+                push_cpu_thermal(&r, &mut sensors);
+                self.pawn_power = r.package_watts.map(|w| PowerReading {
+                    watts: w,
+                    label: "CPU package (PawnIO RAPL MSR)".into(),
+                    source: "PawnIO RAPL package energy MSR".into(),
+                });
+            }
+            Err(reason) => {
+                self.pawn_power = None;
+                gaps.push(SensorGap {
+                    kind: SensorKind::Cpu,
+                    label: "CPU".into(),
+                    reason,
+                });
+            }
         }
+        self.cpu_thermal_us = t.elapsed().as_secs_f64() * 1e6;
         (sensors, fans, gpu_power, gaps, readings)
     }
 
     pub fn cpu_temp_detection(&self) -> &CpuTempDetection {
         &self.cpu_temp
+    }
+
+    /// The PawnIO CPU temperature reader (state, reason, statistics).
+    pub fn cpu_thermal(&self) -> &CpuThermalReader {
+        &self.cpu_thermal
+    }
+}
+
+/// Tctl (or the Intel package temperature) as the one `Cpu` sensor the wire's `cpuTemperature` is
+/// taken from; Tdie and the per-CCD values as `CpuDie`, which never feeds `cpuTemperature`.
+/// CCD *n* (SMN slot *n*) is the topology's group "CCD *n*" — checked on the 5900X by loading each
+/// L3 domain alone — and k10temp/HWiNFO's "Tccd*n+1*", hence "CPU CCD 0 (Tccd1)".
+fn push_cpu_thermal(r: &CpuThermalReading, sensors: &mut Vec<Sensor>) {
+    sensors.push(Sensor {
+        id: "cpu.tctl".into(),
+        label: r.cpu_label.into(),
+        kind: SensorKind::Cpu,
+        celsius: r.cpu,
+        source: r.source.into(),
+    });
+    if let Some(t) = r.tdie {
+        sensors.push(Sensor {
+            id: "cpu.tdie".into(),
+            label: "CPU (Tdie)".into(),
+            kind: SensorKind::CpuDie,
+            celsius: t,
+            source: format!("{} minus the model's Tctl offset", r.source),
+        });
+    }
+    for &(ccd, c) in &r.ccds {
+        sensors.push(Sensor {
+            id: format!("cpu.tccd{}", ccd + 1),
+            label: format!("CPU CCD {ccd} (Tccd{})", ccd + 1),
+            kind: SensorKind::CpuDie,
+            celsius: c,
+            source: "PawnIO AMDFamily17 (SMN per-CCD temperature)".into(),
+        });
     }
 }
 
@@ -413,6 +496,7 @@ impl Collector for WindowsCollector {
             let v = self.read_sensors();
             self.held_sensors = Some(Held { t: now, value: v });
             mark("sensors", t, &mut timing);
+            timing.insert("cpu_thermal".into(), self.cpu_thermal_us);
         }
         if due(&self.held_disks, now, self.opts.disks_every_ms) {
             let t = Instant::now();
@@ -497,6 +581,16 @@ impl Collector for WindowsCollector {
             Some(other) => other,
             None => Avail::unavailable("not sampled"),
         };
+        // CPU power: the PDH Energy Meter (Windows EMI, RAPL) stays primary; the PawnIO RAPL read is
+        // a cross-check in `extra`, and the CPU power only when PDH has none.
+        let mut cpu_power = cpu_power;
+        let mut extra_power = extra_power;
+        if let Some(p) = &self.pawn_power {
+            if !cpu_power.is_ok() {
+                cpu_power = Avail::Ok(p.clone());
+            }
+            extra_power.push(p.clone());
+        }
         let seq = self.seq;
         self.seq += 1;
         Sample {
@@ -560,6 +654,7 @@ impl Collector for WindowsCollector {
             "pdh_gpu": match &self.gpu { Ok(g) => json!({"ok": true, "last_collect_us": g.last_collect_cost_us}), Err(e) => json!({"ok": false, "reason": e}) },
             "thermal_zones": thermal,
             "cpu_temperature": self.cpu_temp,
+            "cpu_thermal_pawnio": self.cpu_thermal.diagnostics(),
             "adl": adl,
             "nvml": nvml,
             "wddm_adapters": wddm,

@@ -1,7 +1,7 @@
 //! `thermo` — the Thermo command line for Windows (and later Linux). Same command tree, flags,
 //! output and exit codes as the Mac (`Docs/CLI.md`, `Sources/ThermoApp/Commands.swift`), adapted
 //! where Windows differs: the collector is the `ThermoCollector` service instead of a LaunchAgent
-//! plus root helpers, and the app is a separate binary (`thermo-app.exe`), so this binary never
+//! plus root helpers, and the app is a separate binary (`Thermo.exe`), so this binary never
 //! starts a GUI.
 //!
 //! Data locations are thermo-core's `paths` (shared with the app): `%APPDATA%\Thermo\Sharing`
@@ -18,6 +18,7 @@ pub mod out;
 pub mod platform;
 pub mod share;
 pub mod status;
+pub mod update;
 #[cfg(windows)]
 mod win;
 
@@ -28,10 +29,10 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use thermo_core::private_files::PrivateDir;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Build number of this port. TODO(move to thermo-core): one generated constant shared by the
-/// app, the service and the CLI (the Mac reads it from Config/BuildNumber.txt via the Info.plist).
-pub const BUILD: i64 = 114;
+/// Version and build of this binary: `Config/Version.txt` and `Config/BuildNumber.txt` through
+/// `thermo-version`, the same constants the app (`ready`), the service (`hello`) and the MSI use.
+pub const VERSION: &str = thermo_version::VERSION;
+pub const BUILD: i64 = thermo_version::BUILD;
 /// Environment override for the data root (the directory that holds `Sharing` and `History`).
 pub const ROOT_ENV: &str = "THERMO_CONFIG_ROOT";
 
@@ -134,8 +135,6 @@ pub enum Kind {
     Run(Handler),
     /// Exists on the Mac, not on Windows: exit 2 with this reason.
     Unsupported(&'static str),
-    /// `update …`: exit 15 until the Windows updater exists (phase 3).
-    UpdatesNotConfigured,
 }
 
 #[derive(Clone, Copy)]
@@ -201,21 +200,10 @@ impl Command {
     }
 }
 
-/// Swift `Updater.testFlags`.
-pub const UPDATE_TEST_FLAGS: &[&str] = &[
-    "--test-fail-health",
-    "--test-health-hang",
-    "--test-no-sudo",
-    "--test-root-fail-install",
-    "--test-root-fail-restore",
-    "--test-root-fail-verify",
-    "--test-no-atomic-swap",
-    "--test-sudo-ticket-only",
-    "--test-sudo-honour-ticket",
-    "--test-inject",
-    "--test-health-delay",
-    "--test-root-crash",
-];
+/// Hidden simulation-only hooks of the Windows updater (Docs/UPDATES.md, "Windows: testing"); the
+/// Mac's root/sudo hooks have no counterpart (there is no sudo step).
+pub const UPDATE_TEST_FLAGS: &[&str] =
+    &["--test-fail-health", "--test-inject", "--test-health-delay"];
 const UPDATE_RUN_EXTRA: &[&str] = &[
     "--test-fail-health",
     "--test-health-hang",
@@ -260,8 +248,6 @@ const INSTALL_LOCAL_EXTRA: &[&str] = &[
     "--yes",
 ];
 
-const UPD: Kind = Kind::UpdatesNotConfigured;
-
 /// The command table: every command of Docs/CLI.md, implemented, adapted or explicitly unsupported.
 pub static COMMANDS: &[Command] = &[
     Command::new(&["status"], "thermo status [--json]", "Installed version, collector service, pipe, sharing, firewall and update state", Kind::Run(status::status)),
@@ -295,17 +281,19 @@ pub static COMMANDS: &[Command] = &[
         Kind::Unsupported("widgets reload is not available on Windows (WidgetKit is macOS only)")),
     Command::new(&["debug", "askpass-self-test"], "thermo debug askpass-self-test", "Askpass broker self-test; alias of --askpass-self-test",
         Kind::Unsupported("debug askpass-self-test is not available on Windows (the SSH askpass broker is macOS only)")),
-    Command::new(&["update"], "thermo update [--open] [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--no-wait] [--no-detach] [--simulate --prefix <dir> --trust-key <key>] [--json]", "Install the newer build if there is one (not configured on Windows yet: exit 15)", UPD).extra(UPDATE_TEST_FLAGS),
-    Command::new(&["update", "check"], "thermo update check [--feed <url>] [--allow-quarantined] [--simulate --prefix <dir> --trust-key <key>] [--json]", "Ask the update feed for a newer build (not configured on Windows yet: exit 15)", UPD),
-    Command::new(&["update", "apply"], "thermo update apply [--open] [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--no-wait] [--no-detach] [--simulate --prefix <dir> --trust-key <key>] [--json]", "Download, verify and install the newer build (not configured on Windows yet: exit 15)", UPD).extra(UPDATE_TEST_FLAGS),
-    Command::new(&["update", "rollback"], "thermo update rollback [--yes] [--to <build>] [--timeout <s>] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]", "Restore the previous installed copy (not configured on Windows yet: exit 15)", UPD).extra(UPDATE_TEST_FLAGS),
-    Command::new(&["update", "status"], "thermo update status [--simulate --prefix <dir>] [--json]", "Last check, last transaction, quarantine (not configured on Windows yet: exit 15)", UPD),
-    Command::new(&["update", "_validate-feed"], "thermo update _validate-feed --envelope <file> --keys <file> [--archive <file>] [--expect-build <build>] [--json]", "Internal: client-side validation of a release", UPD).hidden(),
-    Command::new(&["update", "_install-local"], "thermo update _install-local --app <Thermo.app> [--sudoers-user <user>] [--no-root-step] [--no-start] [--simulate --prefix <dir>] [--json]", "Internal: the local install transaction", UPD).extra(INSTALL_LOCAL_EXTRA).hidden(),
-    Command::new(&["update", "_run"], "thermo update _run", "Internal: the update coordinator", UPD).extra(UPDATE_RUN_EXTRA).hidden(),
+    Command::new(&["update"], "thermo update [--open] [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--allow-no-rollback] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]", "Install the newer build if there is one: download and verify, the ThermoCollector service installs the MSI, health check, automatic rollback", Kind::Run(update::apply)).extra(UPDATE_TEST_FLAGS)
+        .details("Never asks for confirmation (as on the Mac). The service verifies the signed envelope with its admin-only keys, copies the package into its SYSTEM-only store, runs msiexec, restarts the app if it was running and checks the new build; a failed check reinstalls the previous verified package (exit 13). --open makes the restarted app open its main window. --allow-no-rollback installs even if no verified package of the installed build is kept. --no-detach is accepted for scripts and changes nothing (the installer always runs in the service)."),
+    Command::new(&["update", "check"], "thermo update check [--feed <url>] [--allow-quarantined] [--simulate --prefix <dir>] [--json]", "Ask the update feed for a newer build (exit 10 = available)", Kind::Run(update::check)),
+    Command::new(&["update", "apply"], "thermo update apply [--open] [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--allow-no-rollback] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]", "Download, verify and install the newer build (same as thermo update)", Kind::Run(update::apply)).extra(UPDATE_TEST_FLAGS),
+    Command::new(&["update", "rollback"], "thermo update rollback [--yes] [--to <build>] [--timeout <s>] [--allow-no-rollback] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]", "Reinstall a previous verified package kept by the service; rolling forward needs --to", Kind::Run(update::rollback)).extra(UPDATE_TEST_FLAGS),
+    Command::new(&["update", "status"], "thermo update status [--simulate --prefix <dir>] [--json]", "Feed, keys, installed build, last check and transaction, kept packages, quarantine; recovers an interrupted update", Kind::Run(update::status)),
+    Command::new(&["update", "_validate-feed"], "thermo update _validate-feed --envelope <file> --keys <file> [--archive <file>] [--expect-build <build>] [--json]", "Internal: client-side validation of a Windows release (publish-windows-release.sh)", Kind::Run(update::validate_feed)).hidden(),
+    Command::new(&["update", "_sim-app"], "thermo update _sim-app --simulate --prefix <dir> [--after-update <run>]", "Internal: a stand-in for the app in the update simulation", Kind::Run(update::sim_app)).hidden(),
+    Command::new(&["update", "_install-local"], "thermo update _install-local --app <Thermo.app> [--sudoers-user <user>] [--no-root-step] [--no-start] [--simulate --prefix <dir>] [--json]", "Internal (Mac): the local install transaction",
+        Kind::Unsupported("update _install-local is the Mac's local install; on Windows install the MSI")).extra(INSTALL_LOCAL_EXTRA).hidden(),
+    Command::new(&["update", "_run"], "thermo update _run", "Internal (Mac): the update coordinator",
+        Kind::Unsupported("update _run is the Mac's coordinator; on Windows the ThermoCollector service runs the update")).extra(UPDATE_RUN_EXTRA).hidden(),
 ];
-
-pub const UPDATES_NOT_CONFIGURED: &str = "Updates are not configured: the Windows updater (signed feed, trusted keys, service-side install) arrives in a later phase; install new builds with the installer for now";
 
 pub fn overview() -> String {
     let mut rows: Vec<(String, &str)> = COMMANDS
@@ -332,7 +320,7 @@ pub fn overview() -> String {
         "            10 update available, 11 root step required, 12 verification failed, 13 rolled back,".into(),
         "            14 feed unavailable, 15 updates not configured, 16 rollback/recovery incomplete,".into(),
         "            17 collectors degraded.".into(),
-        "The app itself is thermo-app.exe; this binary is only the command line.".into(),
+        "The app itself is Thermo.exe; this binary is only the command line.".into(),
         "Run 'thermo help <command>' for details. Documentation: Docs/CLI.md.".into(),
     ]
     .join("\n")
@@ -359,7 +347,6 @@ pub fn help(ctx: &mut Ctx, path: &[String]) -> i32 {
         }
         match c.kind {
             Kind::Unsupported(why) => s += &format!("\n\nNot available on Windows: {why}"),
-            Kind::UpdatesNotConfigured => s += &format!("\n\n{UPDATES_NOT_CONFIGURED}."),
             Kind::Run(_) => {}
         }
         ctx.line(s);
@@ -477,10 +464,6 @@ pub fn dispatch(cmd: &Command, ctx: &mut Ctx, a: &Args) -> i32 {
         Kind::Unsupported(why) => {
             ctx.error(why);
             exit::USAGE
-        }
-        Kind::UpdatesNotConfigured => {
-            ctx.error(UPDATES_NOT_CONFIGURED);
-            exit::NOT_CONFIGURED
         }
     }
 }

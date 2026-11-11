@@ -33,6 +33,15 @@ pub struct Settings {
     pub send_extended_sources: bool,
     /// Host shown in the main window: "local" or a peer's host ID.
     pub selected_host: String,
+    /// Settings → Updates (Mac 0.14): install a newer build found by the scheduled check without
+    /// asking. Off by default. Read by the updater client too (`update::client::Settings`).
+    pub auto_update: bool,
+    /// "Let my other computers start an update here" (`remoteUpdates`). On by default.
+    pub remote_updates: bool,
+    /// Feed URL override (`updateFeedURL`, https:// or file://); empty = the built-in feed
+    /// (Config/UpdateFeedURL.txt + /windows/).
+    #[serde(rename = "updateFeedURL")]
+    pub update_feed_url: String,
 }
 
 impl Default for Settings {
@@ -49,6 +58,9 @@ impl Default for Settings {
             trace_always: false,
             send_extended_sources: SEND_EXTENDED_SOURCES,
             selected_host: "local".into(),
+            auto_update: false,
+            remote_updates: true,
+            update_feed_url: String::new(),
         }
     }
 }
@@ -103,6 +115,12 @@ impl Settings {
         self.window_seconds = crate::source::valid_window(self.window_seconds);
         if self.selected_host != "local" && !thermo_wire::util::is_uuid(&self.selected_host) {
             self.selected_host = "local".into();
+        }
+        let feed = self.update_feed_url.trim();
+        if !(feed.is_empty()
+            || thermo_service::update::client::feed_url_ok(feed) && feed.len() <= 2048)
+        {
+            self.update_feed_url = String::new();
         }
         self
     }

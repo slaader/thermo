@@ -78,7 +78,23 @@ impl Control {
 /// Mac's trace status line when the breakdown is not shown.
 pub fn status(model: &HostModel, control: &Control) -> Value {
     let wanted = control.wanted.load(Ordering::SeqCst);
+    let denied = control
+        .last_error
+        .lock()
+        .ok()
+        .and_then(|e| e.clone())
+        .is_some_and(|e| e.starts_with(thermo_service::endpoint::DENIED_PREFIX));
     let (cs, en) = match model.source {
+        SourceKind::InProcess if denied => (
+            format!(
+                "Služba ThermoCollector odmítá tento účet: není ve skupině „{g}“, nebo byl přidán až po přihlášení (odhlaste se a přihlaste znovu); čítače CPU běží",
+                g = thermo_service::install::GROUP_NAME
+            ),
+            format!(
+                "The ThermoCollector service refuses this account: it is not in the group \"{g}\", or was added after this sign-in (sign out and in again); CPU counters are running",
+                g = thermo_service::install::GROUP_NAME
+            ),
+        ),
         SourceKind::InProcess => (
             "Služba ThermoCollector není dostupná; čítače CPU běží".to_string(),
             "The ThermoCollector service is not available; CPU counters are running".to_string(),
@@ -289,6 +305,12 @@ mod win {
                     return format!("collector error: {message}")
                 }
                 Ok(Some(ServerMessage::Pong)) => {}
+                // The update runner replaces the installation: quit (crate::updates).
+                Ok(Some(ServerMessage::UpdateQuit { run_id })) => {
+                    crate::updates::quit_for_update(&run_id);
+                    return "quit for an update".into();
+                }
+                Ok(Some(ServerMessage::Update { .. })) => {}
                 Err(e) => return e.to_string(),
             }
         }

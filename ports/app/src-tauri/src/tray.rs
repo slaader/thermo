@@ -24,6 +24,8 @@ pub struct Tray {
     icons: Vec<(Kind, TrayIcon)>,
     open: MenuItem<Wry>,
     settings: MenuItem<Wry>,
+    /// "Zkontrolovat aktualizace… / Aktualizovat na …" (crate::updates).
+    update: MenuItem<Wry>,
     quit: MenuItem<Wry>,
 }
 
@@ -300,9 +302,16 @@ impl Tray {
         let [o, s, q] = labels(settings.en());
         let open = MenuItem::with_id(app, "open", o, true, None::<&str>)?;
         let settings_item = MenuItem::with_id(app, "settings", s, true, None::<&str>)?;
+        let update = MenuItem::with_id(
+            app,
+            "update",
+            crate::updates::menu_title(settings.en()),
+            true,
+            None::<&str>,
+        )?;
         let quit = MenuItem::with_id(app, "quit", q, true, None::<&str>)?;
         let separator = PredefinedMenuItem::separator(app)?;
-        let menu = Menu::with_items(app, &[&open, &settings_item, &separator, &quit])?;
+        let menu = Menu::with_items(app, &[&open, &settings_item, &update, &separator, &quit])?;
         let size = crate::platform::tray_icon_size();
         let dark = crate::platform::taskbar_dark();
         let mut icons = Vec::new();
@@ -349,6 +358,7 @@ impl Tray {
             icons,
             open,
             settings: settings_item,
+            update,
             quit,
         })
     }
@@ -363,9 +373,17 @@ impl Tray {
         let _ = self.open.set_text(o);
         let _ = self.settings.set_text(s);
         let _ = self.quit.set_text(q);
+        let _ = self
+            .update
+            .set_text(crate::updates::menu_title(settings.en()));
         for (kind, icon) in &self.icons {
             let _ = icon.set_visible(visible(*kind, settings));
         }
+    }
+
+    /// The update menu item follows the update control's state (main thread).
+    pub fn set_update_title(&self, text: &str) {
+        let _ = self.update.set_text(text);
     }
 
     fn icon(&self, index: usize) -> Option<&TrayIcon> {

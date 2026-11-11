@@ -141,3 +141,6 @@ td.actions .btn { margin-left: 4px; }
 .disclosure { border: 0; background: none; width: 18px; padding: 0; color: var(--muted); }
 p.status { min-height: 16px; margin-top: 10px; }
 p.status.error { color: rgb(255, 99, 88); }
+
+/* Settings → Updates: feed URL field (phase 3b). */
+.settings input.wide { width: 360px; max-width: 100%; }

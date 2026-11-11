@@ -26,6 +26,7 @@
 mod adapter;
 mod icons;
 mod local;
+mod login_item;
 mod platform;
 mod remote;
 mod settings;
@@ -34,6 +35,7 @@ mod sim;
 mod source;
 mod tray;
 mod ui;
+mod updates;
 
 use adapter::{HostModel, View};
 use local::Control;
@@ -48,7 +50,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow};
-use tauri_plugin_autostart::ManagerExt;
 use thermo_core::private_files::PrivateDir;
 use thermo_wire::OwnerIdentity;
 
@@ -205,9 +206,10 @@ fn select_process(state: State<AppState>, pid: Option<i64>, birth: Option<String
 fn settings_value(app: &AppHandle, s: &Settings) -> Value {
     let state = app.state::<AppState>();
     let mut v = serde_json::to_value(s).unwrap_or(json!({}));
-    v["autostart"] = json!(app.autolaunch().is_enabled().unwrap_or(false));
+    v["autostart"] = json!(login_item::is_enabled(app));
     v["platform"] = json!(std::env::consts::OS);
-    v["version"] = json!(app.package_info().version.to_string());
+    v["version"] = json!(thermo_version::VERSION);
+    v["build"] = json!(thermo_version::BUILD);
     v["source"] = json!(if state.sim.is_some() {
         "simulator"
     } else {
@@ -297,13 +299,7 @@ fn drain_tray(app: &AppHandle) {
 
 #[tauri::command]
 fn set_autostart(app: AppHandle, state: State<AppState>, enabled: bool) -> Result<Value, String> {
-    let manager = app.autolaunch();
-    let result = if enabled {
-        manager.enable()
-    } else {
-        manager.disable()
-    };
-    result.map_err(|e| e.to_string())?;
+    login_item::set_enabled(&app, enabled)?;
     let s = state.settings.lock().map(|s| s.clone()).unwrap_or_default();
     let value = settings_value(&app, &s);
     let _ = app.emit("settings", value.clone());
@@ -515,6 +511,13 @@ fn handle_args(app: &AppHandle, args: &[String], first: bool) {
             let r = s.set_enabled(on == "on");
             log(&format!("--sharing {on}: {r:?}"));
         }
+    }
+    // Restarted by the update runner (Docs/UPDATES.md "Windows"): reopen the window if it was open.
+    if let Some(run) =
+        value(args, "--after-update").filter(|r| thermo_service::update::fsutil::valid_run_id(r))
+    {
+        updates::after_update(app, &run);
+        return;
     }
     if let Some(i) = args.iter().position(|a| a == "--show") {
         match args.get(i + 1).map(String::as_str) {
@@ -1024,15 +1027,20 @@ fn main() {
     if let Some(code) = preflight(&args) {
         std::process::exit(code);
     }
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             handle_args(app, &args, false)
-        }))
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--background"]),
-        ))
+        }));
+    // Windows writes its own HKCU Run value (login_item.rs); the plugin is for the other systems.
+    #[cfg(not(windows))]
+    let builder = builder.plugin(tauri_plugin_autostart::init(
+        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+        Some(vec!["--background"]),
+    ));
+    let app = builder
         .invoke_handler(tauri::generate_handler![
+            updates::update_state,
+            updates::update_check,
             latest,
             subscribe,
             core_history,
@@ -1066,9 +1074,12 @@ fn main() {
             let _ = LOG_PATH.set(dir.join("thermo.log"));
             log(&format!(
                 "start {} args={:?}",
-                app.package_info().version,
+                thermo_version::display(),
                 std::env::args().skip(1).collect::<Vec<_>>()
             ));
+            if let Some(what) = login_item::apply_install_default(&handle) {
+                log(&what);
+            }
             let settings = Settings::load(&path);
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -1161,6 +1172,7 @@ fn main() {
             handle.on_menu_event(|app, event| match event.id().as_ref() {
                 "open" => ui::open_main(app),
                 "settings" => ui::open_settings(app),
+                "update" => updates::user_action(),
                 "quit" => app.exit(0),
                 _ => {}
             });
@@ -1168,6 +1180,7 @@ fn main() {
             std::thread::Builder::new()
                 .name("thermo-sampler".into())
                 .spawn(move || sampler(sampler_handle))?;
+            updates::start(handle.clone());
             let args: Vec<String> = std::env::args().collect();
             handle_args(&handle, &args, true);
             headless(&handle, &args);

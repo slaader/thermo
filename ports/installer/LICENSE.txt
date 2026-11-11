@@ -1,0 +1,8 @@
+Thermo
+Copyright (c) 2026 sgdovin. All rights reserved.
+
+Thermo is private software for the author's own computers. It is not licensed for
+redistribution. The third-party components it contains are listed, with their licences,
+in THIRD-PARTY-NOTICES.txt next to this file.
+
+Thermo does not include or install the PawnIO driver.

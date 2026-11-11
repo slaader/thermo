@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Czech strings of the Thermo installer (the Mac app is Czech first). The WiX dialogs themselves
+     come from WixUIExtension's cs-cz localisation. Tauri appends its defaults for any missing id. -->
+<WixLocalization Culture="cs-cz" Codepage="1250" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+    <String Id="TauriLanguage">1029</String>
+    <String Id="TauriCodepage">1250</String>
+    <String Id="LaunchApp">Spustit Thermo</String>
+    <String Id="DowngradeErrorMessage">Je nainstalována novější verze Thermo. Starší verzi nelze nainstalovat přes novější.</String>
+    <String Id="InstallAppFeature">Thermo: aplikace, služba ThermoCollector a příkaz thermo.</String>
+    <String Id="PathEnvVarFeature">Přidá příkaz thermo do systémové proměnné PATH.</String>
+    <String Id="Requires64Bit">Thermo vyžaduje 64bitový Windows.</String>
+    <String Id="ShortcutDescription">Teploty, zátěž CPU a GPU po jádrech a procesech</String>
+    <String Id="ServiceDescription">Sbírá zátěž CPU po jádrech a procesech (ETW), GPU a teploty pro aplikaci Thermo. Rouru \\.\pipe\thermo-collector smí číst SYSTEM, Administrators a členové skupiny Thermo Users.</String>
+    <String Id="PawnIOFeature">Teploty CPU a ventilátory (nainstaluje ovladač PawnIO)</String>
+    <String Id="PawnIOFeatureDescription">Nainstaluje podepsaný ovladač PawnIO 2.2.0 (namazso), přes který služba čte teplotu CPU. Ovladač sdílí i jiné nástroje, proto se s Thermo neodinstaluje.</String>
+</WixLocalization>

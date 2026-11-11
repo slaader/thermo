@@ -184,7 +184,12 @@ impl PipeConn {
                 None,
             )
         }
-        .map_err(|e| format!("open {name}: {e}"))?;
+        .map_err(|e| match e.code().0 as u32 {
+            // The pipe exists but its DACL refuses this token: not in `Thermo Users` (yet).
+            0x8007_0005 => crate::endpoint::denied_message(name),
+            0x8007_0002 => format!("open {name}: no collector is running (service ThermoCollector stopped or not installed)"),
+            _ => format!("open {name}: {e}"),
+        })?;
         let h = OwnedHandle(h);
         let owner = handle_owner_sid(h.raw()).map_err(|e| format!("open {name}: {e}"))?;
         if !trusted_pipe_owner(&owner) {

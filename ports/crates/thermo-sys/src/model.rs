@@ -306,7 +306,11 @@ pub struct Disk {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SensorKind {
+    /// The CPU temperature the wire carries as `cpuTemperature` (AMD Tctl, Intel package).
     Cpu,
+    /// Additional CPU die sensors (AMD Tccd per CCD, Tdie where Tctl is offset) — never folded
+    /// into `cpuTemperature`.
+    CpuDie,
     Gpu,
     GpuHotspot,
     GpuMemory,
@@ -314,6 +318,8 @@ pub enum SensorKind {
     Disk,
     Board,
     Liquid,
+    /// Also what an unknown kind from a newer collector deserialises as.
+    #[serde(other)]
     Other,
 }
 

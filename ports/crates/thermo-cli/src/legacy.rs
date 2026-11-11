@@ -1,7 +1,7 @@
 //! Legacy flags (Mac `Sources/ThermoApp/CLI.swift`), mapped onto the subcommands as Docs/CLI.md
 //! lists them. They keep the Mac's behaviour: compact JSON, exit 2 for any failure (3 and 4 are
 //! kept where the Mac returns them), password from stdin without a prompt. App modes
-//! (`--background`, …) belong to `thermo-app.exe` on Windows and exit 2 here.
+//! (`--background`, …) belong to `Thermo.exe` on Windows and exit 2 here.
 
 use crate::args::{exit, Args};
 use crate::{dispatch, find, Ctx};
@@ -112,7 +112,7 @@ pub fn translate(argv: &[String]) -> Result<Vec<String>, String> {
     }
     if let Some(m) = APP_MODES.iter().find(|m| has(argv, m)) {
         return Err(format!(
-            "{m} starts the app on the Mac; on Windows the app is thermo-app.exe ({m} is not a thermo.exe option)"
+            "{m} starts the app on the Mac; on Windows the app is Thermo.exe ({m} is not a thermo.exe option)"
         ));
     }
     Err(format!(

@@ -1,6 +1,6 @@
 [package]
 name = "thermo-sys"
-description = "Thermo host collectors: platform-neutral model + Windows back end (counters, PDH, ADL, NVMe, ETW)"
+description = "Thermo host collectors: platform-neutral model + Windows back end (counters, PDH, ADL, NVMe, ETW, PawnIO)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,7 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi_Common",
   "Win32_Security",
   "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Console",
@@ -58,3 +59,7 @@ path = "examples/gpuload.rs"
 [[example]]
 name = "squat-lock"
 path = "examples/squat-lock.rs"
+
+[[example]]
+name = "allcore"
+path = "examples/allcore.rs"

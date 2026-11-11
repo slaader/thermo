@@ -158,7 +158,11 @@ fn firewall_rules() -> Result<(Vec<String>, Vec<String>), String> {
                 if e.Next(&mut v, &mut fetched).is_err() || fetched == 0 {
                     break;
                 }
-                let Ok(unknown) = windows::core::IUnknown::try_from(&v[0]) else {
+                // The rules enumerator hands out VT_DISPATCH; windows-rs converts only the exact type.
+                let Ok(unknown) = windows::Win32::System::Com::IDispatch::try_from(&v[0])
+                    .and_then(|d| d.cast::<windows::core::IUnknown>())
+                    .or_else(|_| windows::core::IUnknown::try_from(&v[0]))
+                else {
                     continue;
                 };
                 let Ok(rule) = unknown.cast::<INetFwRule>() else {
@@ -176,8 +180,9 @@ fn firewall_rules() -> Result<(Vec<String>, Vec<String>), String> {
                     .map(|b| b.to_string())
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                let app_ok =
-                    app.is_empty() || app.ends_with(APP_EXE) || app.ends_with("thermo.exe");
+                let app_ok = app.is_empty()
+                    || app.ends_with(&APP_EXE.to_ascii_lowercase())
+                    || app.ends_with("thermo-app.exe");
                 let port_ok = if ports.is_empty() {
                     !app.is_empty() && app_ok
                 } else {
@@ -248,9 +253,13 @@ impl System for RealSystem {
                 let path = location
                     .map(|l| std::path::Path::new(&l).join(APP_EXE).display().to_string())
                     .unwrap_or_default();
+                // The MSI's DisplayVersion is major.minor.build; the semver and build are ours.
+                let product = |v: &str| reg_string(HKEY_LOCAL_MACHINE, PRODUCT_KEY, v);
                 return Some(InstalledApp {
                     path,
-                    version: reg_string(root, &key, "DisplayVersion"),
+                    version: product("Version")
+                        .or_else(|| reg_string(root, &key, "DisplayVersion")),
+                    build: product("Build").and_then(|b| b.parse().ok()),
                     source: "uninstall-registry".into(),
                 });
             }
@@ -269,6 +278,7 @@ impl System for RealSystem {
                 return Some(InstalledApp {
                     path: p.display().to_string(),
                     version: None,
+                    build: None,
                     source: "program-files".into(),
                 });
             }
@@ -345,6 +355,17 @@ impl System for RealSystem {
                 error: Some(e),
                 ..Default::default()
             },
+        }
+    }
+
+    fn group(&self) -> GroupState {
+        let m = thermo_service::win::group::membership();
+        GroupState {
+            exists: m.group_sid.is_some(),
+            sid: m.group_sid,
+            listed: m.listed,
+            in_token: m.in_token,
+            error: m.error,
         }
     }
 

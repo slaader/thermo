@@ -23,11 +23,13 @@ thermo-core = { path = "../../crates/thermo-core" }
 thermo-share = { path = "../../crates/thermo-share" }
 thermo-sys = { path = "../../crates/thermo-sys" }
 thermo-service = { path = "../../crates/thermo-service" }
+thermo-version = { path = "../../crates/thermo-version" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Security",
   "Win32_System_Registry",
   "Win32_UI_HiDpi",
   "Win32_UI_WindowsAndMessaging",

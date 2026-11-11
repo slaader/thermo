@@ -213,6 +213,8 @@ mod win {
                     }
                     ServerMessage::Pong => {}
                     ServerMessage::Error { message } => error = Some(message),
+                    // Updater replies (phase 3b) are not requested by this probe.
+                    ServerMessage::Update { .. } | ServerMessage::UpdateQuit { .. } => {}
                 }
             }
         }
