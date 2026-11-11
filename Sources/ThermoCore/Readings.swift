@@ -62,9 +62,14 @@ public struct Reading:Codable,Sendable,Equatable {
 }
 struct Stat:Sendable {
  var sum=0.0,weight=0.0,max:Double?=nil
- mutating func add(_ x:Double?,weight w:Double=1){guard let x,x.isFinite else{return};sum+=x*w;weight+=w;max=Swift.max(max ?? x,x)}
- mutating func add(average x:Double?,max m:Double?,weight w:Double){guard let x,x.isFinite,w>0 else{return};sum+=x*w;weight+=w;if let m,m.isFinite{max=Swift.max(max ?? m,m)}}
- var mean:Double?{weight>0 ? sum/weight:nil}
+ /// Smallest and largest value averaged (not `max`, which add(average:max:) takes from the maxima).
+ private var low=Double.infinity,high = -Double.infinity
+ mutating func add(_ x:Double?,weight w:Double=1){guard let x,x.isFinite else{return};sum+=x*w;weight+=w;max=Swift.max(max ?? x,x);low=Swift.min(low,x);high=Swift.max(high,x)}
+ mutating func add(average x:Double?,max m:Double?,weight w:Double){guard let x,x.isFinite,w>0 else{return};sum+=x*w;weight+=w;low=Swift.min(low,x);high=Swift.max(high,x);if let m,m.isFinite{max=Swift.max(max ?? m,m)}}
+ /// A weighted mean lies between its smallest and largest value, but with fractional weights (jittered
+ /// 250 ms samples) sum/weight can land one ulp outside: 100 % for a whole second gave 100.00000000000001,
+ /// which every 0...100 validator (this Mac's own included) rejects. Clamp that rounding back.
+ var mean:Double?{weight>0 ? Swift.min(high,Swift.max(low,sum/weight)):nil}
 }
 public struct SecondAggregator:Sendable {
  private var second:Int64?

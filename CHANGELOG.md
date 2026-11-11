@@ -5,6 +5,17 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.15.1] - 2026-11-11 (build 115)
+
+### Fixed
+- **A Mac under full GPU or CPU load stopped sharing.** A second's average is weighted by the time each
+  sample covers, and with jittered sample times a fully busy second could come out as
+  100.00000000000001 %. The 10-minute trend peak built from it then failed the Mac's own snapshot check,
+  so it sent nothing to other Macs or Home Hub (diagnostics: `shared_validation_errors`) until the load
+  dropped. The same rounding could make a second or minute reading invalid for `thermo` clients and
+  history. Averages are now kept within the smallest and largest value they average; received data is
+  checked as strictly as before.
+
 ## [0.15.0] - 2026-11-11 (build 114)
 
 ### Added
