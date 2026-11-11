@@ -1113,6 +1113,12 @@ impl Drop for SchedulerTrace {
 
 #[cfg(test)]
 mod tests {
+    /// Every test here starts real ETW sessions; system-logger slots are scarce (StartTraceW 1450
+    /// in parallel runs), so they run one at a time.
+    static ETW_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn etw_serial() -> std::sync::MutexGuard<'static, ()> {
+        ETW_TESTS.lock().unwrap_or_else(|e| e.into_inner())
+    }
     use super::*;
 
     fn session_running(name: &str) -> bool {
@@ -1138,6 +1144,7 @@ mod tests {
     /// Needs an elevated token (ETW system logger); skipped with a note otherwise.
     #[test]
     fn startup_failure_after_start_trace_leaves_no_session() {
+        let _serial = etw_serial();
         let ncpu = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(64);
@@ -1252,6 +1259,7 @@ mod tests {
     /// one leaves the other collecting.
     #[test]
     fn distinct_sessions_coexist() {
+        let _serial = etw_serial();
         let (na, nb) = (
             format!("Thermo Test Coexist A {}", std::process::id()),
             format!("Thermo Test Coexist B {}", std::process::id()),
@@ -1282,6 +1290,7 @@ mod tests {
     /// Finding 14: a second start under the *same* name is refused and never stops the live owner.
     #[test]
     fn same_name_contention_keeps_the_live_session() {
+        let _serial = etw_serial();
         let n = format!("Thermo Test Contention {}", std::process::id());
         let _cleanup = Cleanup(vec![n.clone()]);
         let (c1, f1, s1) = counting(&n);
@@ -1310,6 +1319,7 @@ mod tests {
     /// stopped by name and replaced.
     #[test]
     fn same_name_orphan_is_recovered() {
+        let _serial = etw_serial();
         let n = format!("Thermo Test Orphan {}", std::process::id());
         let _cleanup = Cleanup(vec![n.clone()]);
         let mut control = CONTROLTRACE_HANDLE::default();
@@ -1415,11 +1425,17 @@ mod tests {
     /// Round 3, finding 15: an ordinary medium-integrity process tries every way to reserve the
     /// ownership lock first — Thermo's own acquire, the old `Global\` name, and creating/opening the
     /// private namespace. None may block the elevated trace.
+    ///
+    /// Round 4, finding 18: a wrong-boundary namespace under our alias is NOT created here — inside
+    /// this process it would hijack the process-wide alias mapping and fail the legitimate start
+    /// (error 52). The cross-process variant is the live check with `examples/squat-lock.rs` run via
+    /// `runas /trustlevel:0x20000` (Reports/ports/phase1-windows-collectors.md).
     #[test]
     fn nonadmin_cannot_squat_the_ownership_lock() {
-        use windows::Win32::Foundation::{GetLastError, HANDLE};
+        let _serial = etw_serial();
+        use windows::Win32::Foundation::HANDLE;
         use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
-        use windows::Win32::System::Threading::{CreateEventW, CreatePrivateNamespaceW};
+        use windows::Win32::System::Threading::CreateEventW;
         let n = format!("Thermo Test Squat {}", std::process::id());
         let _cleanup = Cleanup(vec![n.clone()]);
         let token = restricted_medium_token();
@@ -1435,25 +1451,15 @@ mod tests {
             let legacy = CreateEventW(None, true, false, PCWSTR(legacy.as_ptr()))
                 .ok()
                 .map(super::super::util::OwnedHandle);
-            // Not even an empty boundary-less namespace of our alias helps: wrong boundary.
-            let alias = wide(crate::trace::session::LOCK_NAMESPACE);
-            let bname = wide("Thermo-ETW-Owners");
-            let bd = windows::Win32::System::Threading::CreateBoundaryDescriptorW(
-                PCWSTR(bname.as_ptr()),
-                0,
-            );
-            let ns = CreatePrivateNamespaceW(None, bd.0 as *const _, PCWSTR(alias.as_ptr()));
-            let ns_err = GetLastError().0;
             let _ = RevertToSelf();
-            (own, legacy, (!ns.is_invalid(), ns_err))
+            (own, legacy)
         });
-        let (own, legacy, ns) = squat.join().unwrap();
+        let (own, legacy) = squat.join().unwrap();
         assert!(own.is_err(), "a non-admin reserved the ownership lock");
         eprintln!(
-            "non-admin: acquire -> {:?}; legacy Global event created: {}; own namespace: {:?}",
+            "non-admin: acquire -> {:?}; legacy Global event created: {}",
             own.as_ref().err(),
-            legacy.is_some(),
-            ns
+            legacy.is_some()
         );
         let (c, f, sink) = counting(&n);
         let mut t = match SchedulerTrace::start(c, ncpu(), sink) {
@@ -1471,6 +1477,7 @@ mod tests {
     /// name is refused and left exactly as it was.
     #[test]
     fn foreign_live_session_with_same_name_is_refused() {
+        let _serial = etw_serial();
         let n = format!("Thermo Test Foreign {}", std::process::id());
         let _cleanup = Cleanup(vec![n.clone()]);
         let mut foreign = CONTROLTRACE_HANDLE::default();
@@ -1517,6 +1524,7 @@ mod tests {
     /// name (possibly the same logger id); dropping our trace must not stop the replacement.
     #[test]
     fn teardown_does_not_stop_a_same_name_replacement() {
+        let _serial = etw_serial();
         let n = format!("Thermo Test Replace {}", std::process::id());
         let _cleanup = Cleanup(vec![n.clone()]);
         let (c, f, sink) = counting(&n);
