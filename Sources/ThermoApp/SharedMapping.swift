@@ -16,6 +16,8 @@ extension Telemetry {
 }
 final class RemotePresentation {
  var selected:OwnerKey?
+ private var focusName=FocusName()
+ func select(_ key:OwnerKey?,name:String?){selected=key;focusName.set(key?.identity,name:name)}
  var selectedCore:Int?
  private var sparks:[OwnerKey:[UInt64:(Double,Double)]]=[:]
  private var lastSample:Double?
@@ -60,7 +62,7 @@ final class RemotePresentation {
   v.applyMonitoringData(s,seconds:5)
   if let selected,ready,selected.kind=="application"{
    if focusTrend.owner != selected.identity,let metric=metrics.first(where:{$0.key==selected}){focusTrend.seed(owner:selected.identity,end:s.sampleUnix,perSecond:metric.spark)}
-   v.focus=Self.focus(s,selected:selected,trend:&focusTrend,weight:focusWeight)
+   v.focus=Self.focus(s,selected:selected,trend:&focusTrend,name:&focusName,weight:focusWeight)
   }else{focusTrend.reset(nil)}
   return v
  }

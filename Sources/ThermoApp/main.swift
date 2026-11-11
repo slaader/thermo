@@ -148,6 +148,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var gpuDetail:PanelController?
  var powerDetail:PanelController?
  var pendingProcessRoute:(OwnerKey,String,Double)?
+ var focusExit=FocusExit()
  var status:[NSStatusItem]=[]
  var icons:[StatusIcon]=[]
  var iconParts:[NSImage?]=[]
@@ -258,7 +259,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   guard let (key,host,deadline)=pendingProcessRoute else{return}
   guard host==selectedHost else{pendingProcessRoute=nil;return}
   let found=latest.rolling.processes.contains{$0.key==key} || latest.topProcesses30?.rows.contains{$0.owner.identity==key.identity}==true
-  if found{pendingProcessRoute=nil;state.process=key;processChanged();updateControls()}
+  if found{pendingProcessRoute=nil;state.process=key;state.processName=latest.rolling.processes.first{$0.key==key}?.name ?? latest.topProcesses30?.rows.first{$0.owner.identity==key.identity}?.owner.name;processChanged();updateControls()}
   else if ContinuousTime.now>=deadline{pendingProcessRoute=nil;let a=NSAlert();a.messageText=L.language=="en" ? "This process is no longer in the current window.":"Proces ze snímku již není v aktuálním intervalu.";a.informativeText=L.language=="en" ? "The PID and creation time did not match current telemetry.":"PID a čas vzniku neodpovídají aktuálně dostupnému procesu.";a.addButton(withTitle:L.text("Hotovo"));if let w=main?.window{a.beginSheetModal(for:w)}}
  }
  func showCore(_ id:Int){
@@ -279,7 +280,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  }
  @objc func changeWindow(_ sender:NSSegmentedControl){state.seconds=[1,5,10,30][sender.selectedSegment];defaults.set(state.seconds,forKey:"windowSeconds");telemetry.setWindow(seconds:state.seconds);updateControls()}
  @objc func freezeOrder(){state.freeze.toggle();updateControls()}
- @objc func clearProcess(){state.process=nil;processChanged();updateControls()}
+ @objc func clearProcess(){state.process=nil;state.processName=nil;processChanged();updateControls()}
  @objc func toggleTrace(){if selectedHost==config.hostID{telemetry.toggleTrace()}}
  static let traceSelfTest=CommandLine.arguments.contains("--smoke-test") || CommandLine.arguments.contains("--lifecycle-test")
  @objc func changeTraceAlways(_ sender:NSButton){setTraceAlways(sender.state == .on)}
@@ -359,7 +360,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     tr("CPU, sloupec = průměr 10 s, posledních 50 s","CPU, column = 10 s average, last 50 s")+(value.focus.map{" · "+$0.name} ?? ""),
     tr("Teplota ","Temperature ")+"\(value.hottest.map(temp) ?? "—") · \(thermal(value.thermal))"].joined(separator:"\n")
   }
-  if selectedHost==config.hostID{latest=value;for panel in panels{panel.canvas.update(value)}}
+  if selectedHost==config.hostID{latest=value;for panel in panels{panel.canvas.update(value)};watchFocus(value)}
   resolveProcessRoute()
   if value.sequence%8==0 {telemetry.setDrawCPU(Double(thermo_thread_cpu_ns()-begin)/1e6+panels.filter{$0.window.occlusionState.contains(.visible)}.reduce(0){$0+$1.canvas.lastCPUms})}
   // `defaults write cz.sgdovin.Thermo traceAlways -bool …` from a script takes effect within a few seconds.

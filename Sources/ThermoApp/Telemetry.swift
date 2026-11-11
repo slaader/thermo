@@ -97,6 +97,7 @@ final class Telemetry {
     private var previousInterval=SampleRate.intervalNS(SampleRate.defaultHz)
     private var lastPressureRelief: UInt64 = 0
     private var selectedProcess: OwnerKey?
+    private var focusName=FocusName()
     private let deliveryLock = NSLock()
     private var latestDelivery: Snapshot?
     private var deliveryScheduled = false
@@ -211,7 +212,7 @@ final class Telemetry {
     func setWindow(seconds:Int) { queue.async { [self] in
         guard [1,5,10,30].contains(seconds) else{return};windowSeconds = seconds;rolling.setWindow(seconds)
     } }
-    func setProcess(_ key:OwnerKey?) { queue.async { [self] in selectedProcess = key } }
+    func setProcess(_ key:OwnerKey?,name:String?=nil) { queue.async { [self] in selectedProcess = key;focusName.set(key?.identity,name:name) } }
     func setUIState(_ value:[String:Any]) {queue.async{ [self] in uiState=value }}
     func setDrawCPU(_ ms: Double) { queue.async { [self] in drawCPUms = ms } }
     func setSelection(core: Int?) { queue.async { [self] in selectedCore = core } }
@@ -641,7 +642,7 @@ final class Telemetry {
         let owner=key.identity
         if focusTrend.owner != owner{focusTrend.reset(owner);if let row{focusTrend.seed(owner:owner,end:Date().timeIntervalSince1970,perSecond:row.spark)}}
         focusTrend.add(owner:owner,unix:Date().timeIntervalSince1970,cores:snapshot.traceAvailable ? nil:live,gpu:gpuNow,memory:memory,weight:weight)
-        let name=row?.name ?? fallback?.name ?? snapshot.gpuConsumers.first{$0.key==key}?.name ?? "PID \(key.pid)"
+        let name=focusName.resolve(owner,seen:row?.name ?? fallback?.name ?? snapshot.gpuConsumers.first{$0.key==key}?.name)
         snapshot.focus=ProcessFocus(key:key,name:name,color:row?.color ?? processColor(key,name:name),liveCores:live,rollingCores:rollingCores,gpuPercent:gpu,gpuNow:gpuNow,memory:memory,memoryState:memory != nil ? .ok : status == -1 ? .denied : status == -3 ? .unverified : .gone,trend:focusTrend.points)
     }
     private func configureHost(){

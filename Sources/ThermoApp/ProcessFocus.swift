@@ -21,11 +21,11 @@ struct ProcessFocus {
 
 extension RemotePresentation {
  /// Focus values from a remote source's process list (the selected process is always included there).
- static func focus(_ s:SharedSnapshot,selected:OwnerKey,trend:inout ProcessFocusTrend,weight:Double=1)->ProcessFocus{
+ static func focus(_ s:SharedSnapshot,selected:OwnerKey,trend:inout ProcessFocusTrend,name known:inout FocusName,weight:Double=1)->ProcessFocus{
   let owner=selected.identity
   let index=s.owners.firstIndex{$0.identity==owner}
   let row=index.flatMap{i in s.processes.first{$0.owner==i}}
-  let name=index.map{s.owners[$0].name} ?? "PID \(selected.pid)"
+  let name=known.resolve(owner,seen:index.map{s.owners[$0].name})
   // Remote CPU attribution always uses 5 s, independently of the source's local dashboard window.
   let gpuWindow=s.gpuWindows?.first{$0.seconds==5}
   let gpu=gpuWindow.map{$0.consumers.first{$0.owner==owner}?.percent ?? 0} ?? (s.gpuWindowSeconds==5 ? row?.gpuPercent:nil)
