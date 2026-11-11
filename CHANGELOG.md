@@ -5,6 +5,21 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.15.0] - 2026-11-11 (build 114)
+
+### Added
+- **Hosts running Thermo for Windows or Linux.** A Mac now accepts snapshots, widget data and history
+  from such a host instead of rejecting them as invalid, including their power source (for example
+  measured CPU package power plus GPU board power, `rapl+adl`) and their GPU-memory budget source
+  (for example `wddm`). Any source name of 1–32 ASCII letters, digits or `+ . _ -` is accepted, and a
+  power source may be measured rather than estimated; every size, range and finite-number check stays
+  as it was. A Mac before 0.15 still rejects such a host, so update every Mac before adding one.
+
+### Changed
+- The power panel and the power widget name another host's source as it sends it ("Power · rapl+adl ·
+  measured" / "Příkon · rapl+adl · měřeno") and show ANE only for a Mac (or a host that reports a
+  nonzero value). A Mac's own power keeps its wording ("Chip power · estimate").
+
 ## [0.14.0] - 2026-11-10 (build 113)
 
 ### Added

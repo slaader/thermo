@@ -2,6 +2,12 @@ import Foundation
 import Darwin
 
 public enum WireError:Error {case invalid,oversized,version,replay}
+/// Name of a measurement source on the wire (power `source`, `gpuLimitSource`): 1–32 ASCII letters, digits
+/// or `+ . _ -`. A Mac sends powermetrics / sysctl / metalRecommended / default75Percent; since 0.15 a Mac
+/// also accepts the names a Windows or Linux host sends (for example rapl+adl, wddm) instead of rejecting them.
+public enum SourceLabel {
+ public static func valid(_ s:String)->Bool{(1...32).contains(s.utf8.count) && s.unicodeScalars.allSatisfy{$0.isASCII && (CharacterSet.alphanumerics.contains($0) || "+._-".unicodeScalars.contains($0))}}
+}
 public enum ContinuousTime {
  private static let ratio:Double={var i=mach_timebase_info_data_t();mach_timebase_info(&i);return Double(i.numer)/Double(i.denom)/1e9}()
  public static var now:Double{Double(mach_continuous_time())*ratio}

@@ -107,7 +107,10 @@ The GPU budget uses nonzero `iogpu.wired_limit_mb` first (MiB converted to bytes
 MTLDevice.recommendedMaxWorkingSetSize (`metalRecommended`), queried once. If Metal
 is unavailable, use the approximate 75% physical-memory fallback
 (`default75Percent`). The budget is capped at physical memory. The available GPU
-budget is an estimate, not a promise that an allocation will succeed. On the tested
+budget is an estimate, not a promise that an allocation will succeed.
+Since 0.15 a receiving Mac accepts any `gpuLimitSource` of 1–32 ASCII letters, digits or `+ . _ -`
+(and likewise any power `source`, `estimated` true or false), so a host running Thermo for Windows or
+Linux can name its own source (for example `wddm`, `rapl+adl`); every byte and number bound is unchanged. On the tested
 256 GiB Mac, sysctl was zero and Metal recommended 240 GiB.
 
 Compressed and wired use compressor_page_count and wire_count times host page size;
