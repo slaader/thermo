@@ -57,4 +57,4 @@ pub use client::{
     fetch_pin, login, revoke_invite, ClientError, LoginError, PeerEvent, PeerEvents,
     RemoteConnection, RemoteEvent, RemotePeer,
 };
-pub use server::{ServerOptions, ShareServer};
+pub use server::{PreparedServer, ServerOptions, ShareServer};

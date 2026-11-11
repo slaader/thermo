@@ -611,7 +611,11 @@ fn put<T: Into<Value>>(map: &mut Map<String, Value>, key: &str, value: Option<T>
 
 impl Simulator {
     pub fn new() -> Self {
-        let now = unix_now();
+        Self::at(unix_now())
+    }
+
+    /// The simulator as started at Unix time `now` (the seed derives from it): deterministic.
+    pub(crate) fn at(now: f64) -> Self {
         let seed = (now * 1e6) as u64 | 1;
         let prefill = PREFILL_SECONDS * FRAMES_PER_SECOND;
         // Frame ends on a 250 ms grid aligned with Unix time, so a 10 s bin has exactly 40 frames.
@@ -851,8 +855,15 @@ impl Simulator {
                     _ => 0.0004,
                 }
                 * (1.0 + gpu_total / 100.0);
+            // An injected loss is reserved before the apps are scaled (review round 2, finding
+            // 13: it used to be added on top of a saturated core, more than 250 ms per frame).
+            let lost_ns = if lost == Some(c) {
+                (frame * (0.02 + 0.06 * self.rng.unit())).round()
+            } else {
+                0.0
+            };
             let app_total: f64 = apps.iter().map(|a| a.1).sum::<f64>() * frame;
-            let room = frame * 0.995 - system - irq;
+            let room = frame * 0.995 - system - irq - lost_ns;
             let scale = if app_total > room {
                 room / app_total
             } else {
@@ -868,14 +879,18 @@ impl Simulator {
             }
             row.push((SYSTEM, system.round() as u64));
             row.push((INTERRUPT, irq.round() as u64));
-            if lost == Some(c) {
-                row.push((
-                    UNATTRIBUTED,
-                    (frame * (0.02 + 0.06 * self.rng.unit())).round() as u64,
-                ));
+            if lost_ns > 0.0 {
+                row.push((UNATTRIBUTED, lost_ns as u64));
             }
-            let used: u64 = row.iter().map(|r| r.1).sum();
-            let used = used.min(FRAME_NS);
+            // Integer rows must sum to exactly one frame: rounding can still overshoot by a few ns,
+            // which comes off the largest row.
+            let mut used: u64 = row.iter().map(|r| r.1).sum();
+            if used > FRAME_NS {
+                if let Some(big) = row.iter_mut().max_by_key(|r| r.1) {
+                    big.1 -= (used - FRAME_NS).min(big.1);
+                }
+                used = row.iter().map(|r| r.1).sum();
+            }
             if used < FRAME_NS {
                 row.push((IDLE, FRAME_NS - used));
             }
@@ -1462,6 +1477,38 @@ mod tests {
             assert_eq!(s["host"]["groups"][1]["ids"][0], 12);
             assert!(s["history"].as_array().unwrap().len() <= 30);
             assert!(s["trends"].as_array().unwrap().len() <= 60);
+        }
+    }
+
+    #[test]
+    fn closed_history_bins_sum_to_ten_seconds_deterministic() {
+        // Review round 2, finding 13: this start time injects a loss on a saturated core; the
+        // closed core-3 bin used to hold 10.017 s.
+        let mut starts = vec![1_800_000_000.0 + 0.000_51];
+        starts.extend((0..40).map(|i| 1_800_000_000.0 + i as f64 * 0.000_137));
+        for now in starts {
+            let sim = Simulator::at(now);
+            for f in &sim.frames {
+                for (c, row) in f.cores.iter().enumerate() {
+                    let sum: u64 = row.iter().map(|r| r.1).sum();
+                    assert_eq!(sum, FRAME_NS, "start {now}: core {c} frame sums to {sum}");
+                }
+            }
+            for core in 0..CORES {
+                let h = sim.core_history(core).unwrap();
+                for b in h["bins"].as_array().unwrap() {
+                    let sum: u64 = b["shares"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|r| r["ns"].as_u64().unwrap())
+                        .sum();
+                    assert!(
+                        sum == 0 || sum == 10_000_000_000,
+                        "start {now}: core {core} bin sum {sum}"
+                    );
+                }
+            }
         }
     }
 

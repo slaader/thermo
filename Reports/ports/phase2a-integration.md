@@ -186,11 +186,17 @@ fail-first test with real 4 Hz intervals reproduces `100.00000000000001` without
 14. Headless test entry points (not in the Mac): `--host-login/--host-live/--then-remove/--exit-after/
     --sharing`, offline `--account-add/--account-remove/--sharing-info`.
 15. **GPU total** is a rate over the GPU scan interval: it enters the rolling window and the 10 s columns
-    over `[scan − interval, scan)` (`add_gpu_interval`), not sample-and-hold as on the Mac, whose IOKit
-    reading is instantaneous. `gpuRolling` ends at the last scan.
+    over `[scan − interval, scan)` (`add_gpu_interval`, single coverage), not sample-and-hold as on the
+    Mac, whose IOKit reading is instantaneous. A scan counts once (a held copy is recognised by being
+    less than half an interval after the last scan); `gpuRolling` ends at the last scan, is absent once
+    that scan is over 2.5 s old, and restarts after a gap over 2.5 s.
 16. A selected remote host without data shows "<host> · <state>" (pending), never the previous host.
 17. The app takes `instance.lock` before touching config.json and exits (5 busy / 1 error) when it
     cannot within 30 s; headless duration flags are validated (exit 2 on NaN/inf/garbage).
+18. Sharing starts in two steps (`ShareServer::prepare` → `PreparedServer::activate`): the identity
+    is prepared off the lock, and only under the app's lifecycle lock does the server read
+    `config.json`, save `enabled` and start listening — so "off" during a start leaves nothing
+    listening and a device signed out meanwhile stays signed out (review round 2, findings 9, 10).
 
 ## Firewall (approved; the installer owns it in phase 3)
 

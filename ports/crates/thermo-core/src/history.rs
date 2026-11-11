@@ -129,6 +129,8 @@ pub struct HistoryBins {
     previous_sensor: u64,
     previous_hot: Option<f64>,
     previous_gpu: Option<f64>,
+    /// End of the last GPU interval taken by [`add_gpu_interval`](Self::add_gpu_interval).
+    gpu_end: Option<u64>,
     /// 5 s rolling hottest temperature and GPU % (`temperatureRolling`, `gpuRolling`).
     pub temperature_window: ScalarRolling,
     pub gpu_window: ScalarRolling,
@@ -222,10 +224,26 @@ impl HistoryBins {
     /// reading such as a temperature or the Mac's IOKit utilisation) nothing is held forward, so the
     /// work stays in the interval and column where it happened (phase 2 review, finding 4). Intervals
     /// longer than 2.5 s are not trusted.
+    ///
+    /// Coverage is single (review round 2, finding 11): a start before the previous interval's end
+    /// is clipped to it, and an interval wholly inside covered time is dropped, so a held or
+    /// re-timestamped copy of one scan never counts twice. A gap over 2.5 s starts the rolling
+    /// window over (finding 12; as the Mac's `GPUProcessWindow`), so load from before an outage is
+    /// not averaged into the first values after it.
     pub fn add_gpu_interval(&mut self, start: u64, end: u64, gpu: f64) {
         if end <= start || end - start > 2_500_000_000 || !gpu.is_finite() {
             return;
         }
+        let start = match self.gpu_end {
+            Some(prev) if end <= prev => return,
+            Some(prev) if start < prev => prev,
+            Some(prev) if start - prev > 2_500_000_000 => {
+                self.gpu_window = ScalarRolling::default();
+                start
+            }
+            _ => start,
+        };
+        self.gpu_end = Some(end);
         self.gpu_window.add(start, end, gpu);
         let mut parts = vec![];
         Self::pieces(start, end, |id, ns| parts.push((id, ns)));
@@ -493,6 +511,25 @@ mod tests {
             end_ns: (i + 1) * FRAME_NS,
             cores: (0..cores).map(|c| vec![app(c), idle.clone()]).collect(),
         }
+    }
+
+    /// Review round 2, finding 11: overlapping and unequal adjacent GPU intervals, also across a
+    /// 10 s boundary, are covered once.
+    #[test]
+    fn gpu_intervals_never_overlap() {
+        let mut h = HistoryBins::new(1);
+        h.add_gpu_interval(18_990_000_000, 19_990_000_000, 100.0);
+        h.add_gpu_interval(18_991_000_000, 19_991_000_000, 100.0); // re-timestamped copy
+        h.add_gpu_interval(19_900_000_000, 20_500_000_000, 0.0); // overlaps, crosses 20 s
+        let w: f64 = h.bins().map(|b| b.gpu_weight).sum();
+        assert!((w - 1.51).abs() < 1e-9, "covered {w}");
+        let b1 = h.bins().find(|b| b.id == 1).unwrap();
+        assert!((b1.gpu_average().unwrap() - 100.0 * 1.001 / 1.010).abs() < 1e-6);
+        let b2 = h.bins().find(|b| b.id == 2).unwrap();
+        assert_eq!(b2.gpu_average(), Some(0.0));
+        assert!(
+            (h.gpu_window.average(20_500_000_000, 5).unwrap() - 100.0 * 1.001 / 1.51).abs() < 1e-6
+        );
     }
 
     #[test]

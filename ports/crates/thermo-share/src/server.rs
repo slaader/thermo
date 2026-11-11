@@ -938,40 +938,40 @@ fn listener(bind: SocketAddr) -> io::Result<TcpListener> {
     TcpListener::from_std(socket.into())
 }
 
-/// A running share server.
-pub struct ShareServer {
-    hub: Arc<Hub>,
-    local_addr: SocketAddr,
-    tasks: Vec<JoinHandle<()>>,
+/// A server whose identity is ready but which does not listen yet ([`ShareServer::prepare`]).
+pub struct PreparedServer {
+    options: ServerOptions,
+    acceptor: TlsAcceptor,
+    pin: String,
 }
 
-impl ShareServer {
-    /// Loads (or creates) the identity and config, marks sharing enabled (Swift `setEnabled(true)`),
-    /// binds and starts accepting. Must be called inside a tokio runtime.
-    pub async fn start(
-        options: ServerOptions,
-        source: Arc<dyn ShareSource>,
-    ) -> io::Result<ShareServer> {
+impl PreparedServer {
+    /// Certificate pin of the identity this server will use.
+    pub fn pin(&self) -> &str {
+        &self.pin
+    }
+
+    /// Takes ownership of `config.json` and starts sharing: reads the configuration **now** (so
+    /// whatever changed while the identity was prepared — peers, revoked devices — is what the
+    /// server enforces, review round 2 finding 10), saves `enabled = true`, binds and accepts.
+    /// Synchronous apart from spawning its tasks: call it inside a tokio runtime, under whatever
+    /// lock serialises the caller's on/off decisions.
+    pub fn activate(self, source: Arc<dyn ShareSource>) -> io::Result<ShareServer> {
+        let PreparedServer {
+            options,
+            acceptor,
+            pin,
+        } = self;
         let private = options.private.clone();
-        let (identity, config) =
-            tokio::task::spawn_blocking(move || -> io::Result<(TlsIdentity, ShareConfig)> {
-                let identity = TlsIdentity::load_or_create(&private)?;
-                let mut config = private
-                    .load_config()
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-                if !config.enabled || !private.config_path().exists() {
-                    config.enabled = true;
-                    private
-                        .save_config(&config)
-                        .map_err(|e| io::Error::other(e.to_string()))?;
-                }
-                Ok((identity, config))
-            })
-            .await
-            .map_err(io::Error::other)??;
-        let tls = crate::tls::server_config(identity.cert.clone(), identity.key.clone_key())
+        let mut config = private
+            .load_config()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        let acceptor = TlsAcceptor::from(tls);
+        if !config.enabled || !private.config_path().exists() {
+            config.enabled = true;
+            private
+                .save_config(&config)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+        }
         let listener = listener(options.bind)?;
         let local_addr = listener.local_addr()?;
         let hub = Arc::new(Hub {
@@ -988,7 +988,7 @@ impl ShareServer {
             }),
             options,
             source,
-            pin: identity.pin,
+            pin,
             next_id: AtomicU64::new(1),
         });
         let accept_hub = hub.clone();
@@ -1014,6 +1014,43 @@ impl ShareServer {
             hub,
             local_addr,
             tasks: vec![accept, sweep],
+        })
+    }
+}
+
+/// A running share server.
+pub struct ShareServer {
+    hub: Arc<Hub>,
+    local_addr: SocketAddr,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl ShareServer {
+    /// Loads (or creates) the identity and config, marks sharing enabled (Swift `setEnabled(true)`),
+    /// binds and starts accepting. Must be called inside a tokio runtime.
+    /// Equivalent to [`prepare`](Self::prepare) followed at once by [`PreparedServer::activate`].
+    pub async fn start(
+        options: ServerOptions,
+        source: Arc<dyn ShareSource>,
+    ) -> io::Result<ShareServer> {
+        Self::prepare(options).await?.activate(source)
+    }
+
+    /// The slow, side-effect-free half of a start: loads or creates the TLS identity and builds the
+    /// TLS configuration. Nothing listens, nothing is authenticated and `config.json` is neither read
+    /// nor written yet, so a caller can still decide not to share (phase 2 review round 2, finding
+    /// 9) without any client having been accepted meanwhile.
+    pub async fn prepare(options: ServerOptions) -> io::Result<PreparedServer> {
+        let private = options.private.clone();
+        let identity = tokio::task::spawn_blocking(move || TlsIdentity::load_or_create(&private))
+            .await
+            .map_err(io::Error::other)??;
+        let tls = crate::tls::server_config(identity.cert.clone(), identity.key.clone_key())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        Ok(PreparedServer {
+            options,
+            acceptor: TlsAcceptor::from(tls),
+            pin: identity.pin,
         })
     }
 

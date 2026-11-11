@@ -550,6 +550,16 @@ fn duration_flag(args: &[String], flag: &str, max: f64) -> Result<Option<f64>, S
     }
 }
 
+/// Before Tauri: refuse bad numbers (exit 2), or run an offline tool and return its exit code.
+/// None = start the app.
+fn preflight(args: &[String]) -> Option<i32> {
+    if let Err(e) = check_numeric_flags(args) {
+        eprintln!("thermo-app: {e}");
+        return Some(2);
+    }
+    offline_tool(args)
+}
+
 /// Every numeric flag of the command line, checked up front.
 fn check_numeric_flags(args: &[String]) -> Result<(), String> {
     duration_flag(args, "--seconds", 3_600.0)?;
@@ -717,6 +727,16 @@ fn drive_host_test(app: &AppHandle) -> Option<String> {
     None
 }
 
+/// What the main window(s) and `latest` get: the selected host's data or its pending state —
+/// never the previously shown host's (review finding 7).
+fn shown_for(selected: &str, local: &Option<Value>, remotes: &Remotes) -> Option<Value> {
+    if selected == "local" {
+        local.clone()
+    } else {
+        Some(remotes.shown_json(selected))
+    }
+}
+
 fn window_shown(app: &AppHandle, label: &str) -> bool {
     app.get_webview_window(label)
         .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
@@ -778,13 +798,7 @@ fn sampler(app: AppHandle) {
             ),
             None => state.remotes.subscribe("", None, false, None),
         }
-        // The selected host's data or its pending state — never the previously shown host's
-        // (review finding 7).
-        let shown: Option<Value> = if selected == "local" {
-            local.clone()
-        } else {
-            Some(state.remotes.shown_json(&selected))
-        };
+        let shown = shown_for(&selected, &local, &state.remotes);
         if let Ok(mut subs) = state.subscribers.lock() {
             subs.retain(|(label, _)| app.get_webview_window(label).is_some());
             let (mut local_text, mut shown_text) = (None, None);
@@ -1007,11 +1021,7 @@ fn open_local(
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if let Err(e) = check_numeric_flags(&args) {
-        eprintln!("thermo-app: {e}");
-        std::process::exit(2);
-    }
-    if let Some(code) = offline_tool(&args) {
+    if let Some(code) = preflight(&args) {
         std::process::exit(code);
     }
     let app = tauri::Builder::default()
@@ -1221,6 +1231,50 @@ mod tests {
                 .unwrap();
             let _ = Duration::from_secs_f64(v);
         }
+    }
+
+    /// Review round 2 (test gap of 6 app): the process entry point refuses NaN with exit 2.
+    #[test]
+    fn preflight_exits_2_on_bad_numbers() {
+        assert_eq!(
+            preflight(&args(&[
+                "thermo-app",
+                "--host-live",
+                "x",
+                "--seconds",
+                "NaN"
+            ])),
+            Some(2)
+        );
+        assert_eq!(
+            preflight(&args(&["thermo-app", "--exit-after", "inf"])),
+            Some(2)
+        );
+        assert_eq!(
+            preflight(&args(&["thermo-app", "--background", "--exit-after", "5"])),
+            None
+        );
+    }
+
+    /// Review round 2 (test gap of 7): with this PC's data at hand, selecting a remote host that
+    /// has delivered nothing gives that host's pending state, not this PC's measurements.
+    #[test]
+    fn selected_remote_never_shows_local_data() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let remotes = Remotes::new(rt.handle().clone());
+        let local = Some(json!({"host": {"id": "LOCAL", "name": "win"}, "cores": [1, 2]}));
+        assert_eq!(shown_for("local", &local, &remotes), local);
+        let v = shown_for("FD4E8D33-F145-4F22-B390-29F0FBBDA878", &local, &remotes).unwrap();
+        assert_eq!(v["pending"], json!(true));
+        assert_eq!(
+            v["host"]["id"],
+            json!("FD4E8D33-F145-4F22-B390-29F0FBBDA878")
+        );
+        assert!(v.get("cores").is_none());
     }
 
     /// Review finding 5: while `instance.lock` is held (a CLI pairing change, or an app in another

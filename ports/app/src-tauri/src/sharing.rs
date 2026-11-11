@@ -253,37 +253,30 @@ impl Sharing {
             selections: self.selections.clone(),
             live: self.live.clone(),
         });
-        let server = ShareServer::start(options, source)
+        // Identity and TLS only: nothing listens and config.json is untouched until activation
+        // (review round 2, findings 9 and 10).
+        let prepared = ShareServer::prepare(options)
             .await
             .map_err(|e| e.to_string())?;
-        crate::log(&format!(
-            "sharing: listening on {} (pin {})",
-            server.local_addr(),
-            server.pin()
-        ));
         #[cfg(test)]
         if let Some(hook) = self.before_install.lock().unwrap().as_ref() {
             hook();
         }
         let life = self.life.lock().unwrap();
-        // The server read config.json when it started; peers changed on disk since then (Settings,
-        // headless flags) win over its copy before it takes ownership of the file.
-        if let Ok(disk) = self.private.load_config() {
-            let _ = server.modify_config(|c| {
-                c.peers = disk.peers.clone();
-                true
-            });
-        }
         if *life != generation || !self.enabled() {
-            // Sharing was turned off (or off and on again) while this start was in flight.
-            if self.enabled() {
-                server.shutdown();
-            } else {
-                let _ = server.disable();
-            }
+            // Sharing was turned off (or off and on again) while this start was in flight: no
+            // client was ever accepted by it, and its disk state was never written.
             crate::log("sharing: a start overtaken by an on/off change was discarded");
             return Ok(());
         }
+        // Under the lifecycle lock: the server reads config.json now (peers saved and devices
+        // signed out while it was being prepared are what it enforces) and only then accepts.
+        let server = prepared.activate(source).map_err(|e| e.to_string())?;
+        crate::log(&format!(
+            "sharing: listening on {} (pin {})",
+            server.local_addr(),
+            server.pin()
+        ));
         *self.server.lock().unwrap() = Some(server);
         *self.last_shared.lock().unwrap() = 0.0;
         Ok(())
@@ -780,12 +773,32 @@ mod tests {
     #[test]
     fn off_during_start_leaves_nothing_listening() {
         let (rt, root, private, sharing, port) = setup("off-race", 4);
+        assert!(!sharing.set_account("tester", "password1").unwrap());
         let (reached, resume) = gate(&sharing);
         sharing.after_sample();
         reached
             .recv_timeout(Duration::from_secs(10))
             .expect("start reached the install step");
         sharing.set_enabled(false).unwrap();
+        // Round 2, finding 9: while that start is still pending, nobody can sign in or connect.
+        let pin = sharing.pin().unwrap();
+        let login = rt.block_on(thermo_share::login(
+            "127.0.0.1",
+            port,
+            &pin,
+            "tester",
+            "password1",
+            "dev",
+        ));
+        assert!(login.is_err(), "login after off: {login:?}");
+        assert!(rt
+            .block_on(thermo_share::fetch_pin("127.0.0.1", port))
+            .is_err());
+        let disk = private.load_config().unwrap();
+        assert!(
+            !disk.enabled && disk.clients.is_empty(),
+            "off on disk, no token issued"
+        );
         resume.send(()).unwrap();
         assert!(wait(|| !sharing.starting.load(Ordering::SeqCst)));
         assert!(!sharing.running(), "no installed server");
@@ -863,6 +876,66 @@ mod tests {
         let disk = private.load_config().unwrap();
         assert_eq!(disk.peers, vec![peer]);
         assert_eq!(disk.clients.len(), 1);
+        sharing.set_enabled(false).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Round 2, finding 10: a device signed out while the server was being prepared stays signed
+    /// out — on disk, in the server, and on the wire — also when sharing went off and on meanwhile.
+    #[test]
+    fn device_revoked_during_start_stays_revoked() {
+        let (rt, root, private, sharing, port) = setup("revoke", 4);
+        assert!(!sharing.set_account("tester", "password1").unwrap());
+        assert!(wait(|| {
+            sharing.after_sample();
+            sharing.running()
+        }));
+        let pin = sharing.pin().unwrap();
+        let invite = rt
+            .block_on(thermo_share::login(
+                "127.0.0.1",
+                port,
+                &pin,
+                "tester",
+                "password1",
+                "dev",
+            ))
+            .unwrap();
+        let hash = thermo_core::accounts::token_hash(&invite.token).unwrap();
+        assert!(private.load_config().unwrap().clients.contains_key(&hash));
+        sharing.set_enabled(false).unwrap();
+        sharing.set_enabled(true).unwrap();
+        let (reached, resume) = gate(&sharing);
+        sharing.after_sample();
+        reached.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(
+            sharing.revoke_device(&hash).unwrap(),
+            "revoked on disk while pending"
+        );
+        // Off → on during the same pending start, too.
+        sharing.set_enabled(false).unwrap();
+        sharing.set_enabled(true).unwrap();
+        resume.send(()).unwrap();
+        assert!(wait(|| !sharing.starting.load(Ordering::SeqCst)));
+        *sharing.before_install.lock().unwrap() = None;
+        assert!(wait(|| {
+            sharing.after_sample();
+            sharing.running()
+        }));
+        assert!(
+            !private.load_config().unwrap().clients.contains_key(&hash),
+            "not restored on disk"
+        );
+        assert!(
+            !sharing.config().unwrap().clients.contains_key(&hash),
+            "not in the server"
+        );
+        let denied = rt.block_on(thermo_share::RemoteConnection::connect(&invite, 0, None));
+        assert!(
+            matches!(denied, Err(thermo_share::ClientError::Denied)),
+            "{:?}",
+            denied.err()
+        );
         sharing.set_enabled(false).unwrap();
         let _ = std::fs::remove_dir_all(root);
     }

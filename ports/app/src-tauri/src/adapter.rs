@@ -376,7 +376,15 @@ impl HostModel {
         if let Some(g) = s.gpu.ok() {
             let age = s.ages_ms.get("gpu").copied().unwrap_or(0.0).max(0.0);
             let at = t.saturating_sub((age * 1e6) as u64);
-            if at > self.last_gpu_scan {
+            // A scan's reconstructed time jitters by milliseconds between held copies (the age is
+            // measured against a later clock read than `t_ns`); a genuinely new scan comes about
+            // one interval later. Half an interval separates the two (review round 2, finding 11).
+            let half = g
+                .interval_ms
+                .filter(|i| *i > 0.0)
+                .map_or(250_000_000, |i| (i * 1e6 / 2.0) as u64);
+            let new_scan = self.last_gpu_scan == 0 || at >= self.last_gpu_scan + half;
+            if new_scan {
                 self.last_gpu_scan = at;
                 if let (Some(interval_ms), Some(total)) =
                     (g.interval_ms.filter(|i| *i > 0.0), gpu_total)
@@ -840,7 +848,9 @@ impl HostModel {
             .and_then(|p| finite(p, 0.0, 100.0));
         // Over the measured scan intervals, ending at the last scan (sample-and-hold at the scan,
         // like the per-process GPU window), not at the sample.
-        s.gpu_rolling = (self.last_gpu_scan > 0)
+        // Only while the GPU source is current (as the per-process rows): a failed GPU query
+        // must age out to "no data", not freeze the last value (review round 2, finding 12).
+        s.gpu_rolling = gpu_fresh
             .then(|| {
                 self.bins
                     .gpu_window
@@ -1604,5 +1614,111 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(ui["nonPagedBytes"], json!(1u64 << 30));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn gpu_sample(i: u64, t: u64, age_ms: f64, pct: Option<f64>) -> Sample {
+        let mut x = sample(i, t, 8);
+        x.interval_ns = Some(250_000_000);
+        match pct {
+            Some(p) => {
+                if let Avail::Ok(g) = &mut x.gpu {
+                    g.total_percent = Some(p);
+                    g.interval_ms = Some(1000.0);
+                    g.processes[0].percent = p;
+                }
+            }
+            None => x.gpu = Avail::unavailable("GPU query failed"),
+        }
+        x.ages_ms.insert("gpu".into(), age_ms);
+        x
+    }
+
+    /// Review round 2, finding 11: a held copy of one GPU scan whose reconstructed time moved by a
+    /// millisecond is the same scan — counted once in rolling and history.
+    #[test]
+    fn held_gpu_scan_with_jittered_age_counts_once() {
+        let (mut m, dir) = model_tagged(8, "gpu-jitter");
+        let seq = [
+            (9_990_000_000u64, 0.0, 100.0),
+            (10_240_000_000, 249.0, 100.0), // the same scan, held, 1 ms "later"
+            (10_990_000_000, 0.0, 0.0),
+        ];
+        for (i, (t, age, pct)) in seq.iter().enumerate() {
+            m.ingest_sample(
+                &gpu_sample(i as u64, *t, *age, Some(*pct)),
+                10.0 + *t as f64 / 1e9,
+            );
+        }
+        let s = m.snapshot(&view(5, vec![], false, false)).unwrap();
+        let total = s.gpu_rolling.unwrap();
+        assert!((total - 50.0).abs() < 1e-6, "total rolling {total}");
+        let five = s
+            .gpu_windows
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|w| w.seconds == 5)
+            .unwrap();
+        assert!(
+            (five.consumers[0].percent - total).abs() < 0.1,
+            "process {} vs total {total}",
+            five.consumers[0].percent
+        );
+        let covered: f64 = m.bins.bins().map(|b| b.gpu_weight).sum();
+        assert!(
+            (covered - 2.0).abs() < 1e-9,
+            "history covers {covered} s, not 2"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Review round 2, finding 12: GPU queries failing for longer than 2.5 s leave no rolling GPU
+    /// value, and after recovery the old busy load is not averaged in.
+    #[test]
+    fn gpu_rolling_ages_out_and_restarts() {
+        let (mut m, dir) = model_tagged(8, "gpu-expire");
+        let t0 = 50_000_000_000u64;
+        let mut i = 0u64;
+        let mut at = |m: &mut HostModel, t: u64, age: f64, pct: Option<f64>| {
+            m.ingest_sample(&gpu_sample(i, t, age, pct), 10.0 + t as f64 / 1e9);
+            i += 1;
+        };
+        at(&mut m, t0, 0.0, Some(100.0));
+        at(&mut m, t0 + 1_000_000_000, 0.0, Some(100.0));
+        assert_eq!(
+            m.snapshot(&view(5, vec![], false, false))
+                .unwrap()
+                .gpu_rolling,
+            Some(100.0)
+        );
+        for k in 1..=160u64 {
+            at(&mut m, t0 + 1_000_000_000 + k * 250_000_000, 0.0, None);
+        }
+        let s = m.snapshot(&view(5, vec![], false, false)).unwrap();
+        assert_eq!(
+            (s.gpu, s.gpu_rolling, s.gpu_consumers.is_some()),
+            (None, None, false)
+        );
+        // Recovery after a 3 s outage (short enough for the old busy second to sit inside 5 s).
+        let (mut m2, dir2) = model_tagged(8, "gpu-recover");
+        let mut j = 0u64;
+        let mut at2 = |m: &mut HostModel, t: u64, pct: Option<f64>| {
+            m.ingest_sample(&gpu_sample(j, t, 0.0, pct), 10.0 + t as f64 / 1e9);
+            j += 1;
+        };
+        at2(&mut m2, t0, Some(100.0));
+        at2(&mut m2, t0 + 1_000_000_000, Some(100.0));
+        for k in 1..=12u64 {
+            at2(&mut m2, t0 + 1_000_000_000 + k * 250_000_000, None);
+        }
+        at2(&mut m2, t0 + 5_000_000_000, Some(0.0));
+        let s = m2.snapshot(&view(5, vec![], false, false)).unwrap();
+        assert_eq!(
+            s.gpu_rolling,
+            Some(0.0),
+            "no stale busy load after recovery"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
     }
 }
