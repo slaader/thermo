@@ -1521,27 +1521,9 @@ mod sim {
             base(&r, &old)?;
             release(env, &r, &old)?;
             entry(env, &r, &pkg(env, 201, unhealthy()))?;
-            expect(
-                &thermo(
-                    env,
-                    &r,
-                    &[
-                        "update",
-                        "--no-wait",
-                        "--timeout",
-                        "8",
-                        "--test-inject",
-                        "crash-after:undo-uninstall",
-                    ],
-                ),
-                0,
-                "start",
-            )?;
-            runner_gone(&r)?;
-            ensure!(
-                !r.layout.install_dir.join("thermo-service.exe").exists(),
-                "the simulated uninstall did not remove the service binary"
-            );
+            // A recorded app session: only SYSTEM can restart it (round 2, finding 11).
+            start_app(&r, false)?;
+            crashed_in_gap(env, &r)?;
             if via == "status" {
                 let o = thermo(env, &r, &["update", "status", "--json"]);
                 expect(&o, 0, "status with the service uninstalled")?;
@@ -1564,7 +1546,206 @@ mod sim {
                 );
             }
             consistent(&r, 200)?;
+            recovered_as_system(&r)?;
         }
+        Ok(())
+    }
+
+    /// An unhealthy 201 rolls back through the downgrade fallback; the runner dies right after the
+    /// uninstall (no product, no service).
+    fn crashed_in_gap(env: &Env, r: &Root) -> R {
+        expect(
+            &thermo(
+                env,
+                r,
+                &[
+                    "update",
+                    "--no-wait",
+                    "--timeout",
+                    "8",
+                    "--test-inject",
+                    "crash-after:undo-uninstall",
+                ],
+            ),
+            0,
+            "start",
+        )?;
+        runner_gone(r)?;
+        ensure!(
+            !r.layout.install_dir.join("thermo-service.exe").exists(),
+            "the simulated uninstall did not remove the service binary"
+        );
+        Ok(())
+    }
+
+    /// Recovery finished (nothing pending), the stopped app is back, and the run was SYSTEM's.
+    fn recovered_as_system(r: &Root) -> R {
+        ensure!(
+            thermo_service::update::txn::Journal::load(&r.layout.journal())
+                .is_some_and(|j| !j.pending()),
+            "still pending"
+        );
+        let apps = sim_processes(&r.root)
+            .into_iter()
+            .filter(|(_, p)| {
+                p.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("thermo.exe"))
+            })
+            .count();
+        ensure!(
+            apps == 1,
+            "{apps} app instances running (expected the restarted one)"
+        );
+        ensure!(
+            log(r).contains("app restarted in session"),
+            "the app was not restarted"
+        );
+        ensure!(
+            !log(r).contains("os error 1314"),
+            "an administrator's run tried to start the app"
+        );
+        Ok(())
+    }
+
+    /// Review phase 3 round 2, finding 11: when the SYSTEM hand-off cannot be set up, an
+    /// administrator's recovery restores the product but cannot restart the app (1314): it stays
+    /// pending (16) — never "signed out" — and the restored service's own recovery completes it.
+    fn c_admin_recovery_without_system(env: &Env) -> R {
+        let r = new_root(env, "admin recovery without SYSTEM")?;
+        let old = pkg(
+            env,
+            200,
+            Behaviour {
+                refuse_downgrade: true,
+                ..ok()
+            },
+        );
+        base(&r, &old)?;
+        release(env, &r, &old)?;
+        entry(env, &r, &pkg(env, 201, unhealthy()))?;
+        start_app(&r, false)?;
+        crashed_in_gap(env, &r)?;
+        let fault = r.layout.sim_dir("scm").unwrap().join("task-fault");
+        std::fs::write(&fault, "exit").map_err(|e| e.to_string())?;
+        let o = Command::new(r.layout.bin().join("thermo-update-recover.exe"))
+            .args(["--update-recover", "--update-sim-root"])
+            .arg(&r.root)
+            .output()
+            .map_err(|e| e.to_string())?;
+        ensure!(
+            o.status.code() == Some(16),
+            "entry point without SYSTEM: exit {:?} (expected 16): {}",
+            o.status.code(),
+            String::from_utf8_lossy(&o.stdout)
+        );
+        ensure!(
+            log(&r).contains("os error 1314"),
+            "no privilege failure logged"
+        );
+        ensure!(
+            !log(&r).contains("signed out"),
+            "1314 treated as signed out"
+        );
+        ensure!(
+            thermo_service::update::txn::Journal::load(&r.layout.journal())
+                .is_some_and(|j| j.pending()),
+            "not pending"
+        );
+        std::fs::remove_file(&fault).map_err(|e| e.to_string())?;
+        expect(
+            &thermo(env, &r, &["update", "status"]),
+            0,
+            "status (the restored service recovers)",
+        )?;
+        consistent(&r, 200)?;
+        ensure!(
+            thermo_service::update::txn::Journal::load(&r.layout.journal())
+                .is_some_and(|j| !j.pending()),
+            "still pending"
+        );
+        Ok(())
+    }
+
+    /// Review phase 3 round 2, finding 12: without the boot-time backstop (Task Scheduler fails to
+    /// start, times out or refuses; the protected entry point cannot be staged) the downgrade
+    /// fallback never uninstalls: the installed product and its service stay. With it, the task is
+    /// SYSTEM's, at start-up, runs exactly the protected entry point, and is removed afterwards.
+    fn c_backstop_required(env: &Env) -> R {
+        let refusing = Behaviour {
+            refuse_downgrade: true,
+            ..ok()
+        };
+        for fault in ["spawn", "timeout", "exit", "image"] {
+            let r = new_root(env, &format!("backstop {fault}"))?;
+            base(&r, &pkg(env, 200, refusing.clone()))?;
+            release(env, &r, &pkg(env, 200, refusing.clone()))?;
+            entry(env, &r, &pkg(env, 201, refusing.clone()))?;
+            expect(&thermo(env, &r, &["update"]), 0, "update")?;
+            std::fs::write(r.layout.sim_dir("scm").unwrap().join("task-fault"), fault)
+                .map_err(|e| e.to_string())?;
+            let o = thermo(env, &r, &["update", "rollback", "--yes"]);
+            ensure!(
+                o.code != 0,
+                "rollback succeeded without a backstop ({fault})"
+            );
+            ensure!(
+                !log(&r).contains("simulated msiexec /x"),
+                "uninstalled without the boot-time backstop ({fault})"
+            );
+            ensure!(
+                log(&r).contains("boot-time recovery could not be set up"),
+                "the missing backstop was not reported ({fault})"
+            );
+            consistent(&r, 201)?;
+        }
+        let r = new_root(env, "backstop registered")?;
+        base(&r, &pkg(env, 200, refusing.clone()))?;
+        release(env, &r, &pkg(env, 200, refusing.clone()))?;
+        entry(env, &r, &pkg(env, 201, refusing.clone()))?;
+        expect(&thermo(env, &r, &["update"]), 0, "update")?;
+        expect(
+            &thermo(
+                env,
+                &r,
+                &[
+                    "update",
+                    "rollback",
+                    "--yes",
+                    "--no-wait",
+                    "--test-inject",
+                    "crash-after:uninstall",
+                ],
+            ),
+            0,
+            "rollback crash",
+        )?;
+        runner_gone(&r)?;
+        let file = effects::sim_task_file(&r.layout, effects::BOOT_TASK).unwrap();
+        let t: effects::SimTask = thermo_service::update::fsutil::read_json(&file, 1 << 16)
+            .ok_or("no boot-time task registered across the uninstall")?;
+        let entry_exe = r.layout.bin().join("thermo-update-recover.exe");
+        ensure!(
+            t.principal == "SYSTEM"
+                && t.trigger == "onstart"
+                && Path::new(&t.exe) == entry_exe
+                && t.args == ["--update-recover"],
+            "task {t:?}"
+        );
+        ensure!(
+            std::fs::read(&entry_exe).ok()
+                == std::fs::read(r.root.join("payload").join("thermo-service.exe")).ok(),
+            "the protected entry point is not the runner image"
+        );
+        expect(
+            &thermo(env, &r, &["update", "status"]),
+            0,
+            "status after the crash",
+        )?;
+        consistent(&r, 201)?;
+        ensure!(
+            !file.exists(),
+            "the boot-time task was not removed afterwards"
+        );
         Ok(())
     }
 
@@ -1981,7 +2162,7 @@ mod sim {
                 Box::new(c_planted_root),
             ),
             (
-                "review 2: crash after the downgrade uninstall is recovered (status, entry point)".into(),
+                "review 2: crash after the downgrade uninstall is recovered as SYSTEM (status, entry point)".into(),
                 Box::new(c_crash_after_uninstall),
             ),
             (
@@ -2003,6 +2184,14 @@ mod sim {
             (
                 "review 7: update rollback recovers a pending transaction first".into(),
                 Box::new(c_rollback_recovers_first),
+            ),
+            (
+                "round 2 review 11: administrator recovery without SYSTEM stays pending (16)".into(),
+                Box::new(c_admin_recovery_without_system),
+            ),
+            (
+                "round 2 review 12: no uninstall without the boot-time backstop; task as SYSTEM".into(),
+                Box::new(c_backstop_required),
             ),
             (
                 "planted junction / hard link in the store are removed, not followed".into(),

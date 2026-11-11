@@ -11,6 +11,7 @@
 
 use super::effects::WinEffects;
 use super::fsutil::{now_iso, read_json, write_json, Lock};
+use super::layout::Layout;
 use super::proto::{RunOptions, RunResult};
 use super::service::{self, finalize, layout, pending_journal, trusted_keys};
 use super::store::{Store, KEEP};
@@ -166,7 +167,7 @@ pub fn main(args: &[String]) -> i32 {
     // The boot-time recovery task exists only while a transaction may be between the downgrade
     // fallback's uninstall and its install.
     if pending_journal().is_none() {
-        super::effects::recovery_task(l, false);
+        super::effects::remove_boot_task(l);
     }
     drop(lock);
     code
@@ -372,11 +373,18 @@ fn transaction(
     }
 }
 
-/// `thermo-update-recover.exe --update-recover [--update-sim-root <dir>]` (the protected copy in the
-/// SYSTEM-only store, review phase 3 finding 2): an administrator (or the boot-time task created
-/// across the downgrade fallback's uninstall/install gap) finishes an interrupted transaction without
-/// any service or installed product. Prints the result; exit code = the result's.
+/// `thermo-update-recover.exe --update-recover [--update-run <id>] [--update-sim-root <dir>]` (the
+/// protected copy in the SYSTEM-only store, review phase 3 finding 2): an administrator (or the
+/// boot-time task created across the downgrade fallback's uninstall/install gap) finishes an
+/// interrupted transaction without any service or installed product. Prints the result; exit code =
+/// the result's.
+///
+/// Only LocalSystem can restart the apps in their user sessions, so an administrator hands the run
+/// to the one-off SYSTEM task [`NOW_TASK`] and waits for its result (round 2, finding 11); only if
+/// that task cannot be set up does it recover itself, and a stopped app it cannot restart then
+/// leaves the recovery pending (16) for the service or the boot task.
 pub fn recover_entry(args: &[String]) -> i32 {
+    use super::effects::{is_system, task_delete, NOW_TASK};
     let sim = value(args, "--update-sim-root");
     if let Some(r) = &sim {
         match super::layout::simulation_root(r) {
@@ -394,22 +402,59 @@ pub fn recover_entry(args: &[String]) -> i32 {
         return 1;
     }
     let l = layout();
+    let handed = value(args, "--update-run").filter(|id| {
+        id.starts_with("recover-")
+            && id.len() < 80
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
     if pending_journal().is_none() {
-        super::effects::recovery_task(l, false);
+        super::effects::remove_boot_task(l);
+        if handed.is_some() {
+            let _ = task_delete(l, NOW_TASK);
+        }
         println!("nothing to recover");
         return 0;
     }
-    let id = format!("recover-{}", super::fsutil::new_run_id());
-    if let Err(e) = write_json(&l.run_request(&id), &RunRequest::recover(&id)) {
-        eprintln!("{e}");
-        return 1;
+    let id = handed
+        .clone()
+        .unwrap_or_else(|| format!("recover-{}", super::fsutil::new_run_id()));
+    if !l.run_request(&id).exists() {
+        if let Err(e) = write_json(&l.run_request(&id), &RunRequest::recover(&id)) {
+            eprintln!("{e}");
+            return 1;
+        }
+    }
+    if handed.is_none() && !is_system(l) {
+        match recover_as_system(l, &id) {
+            Ok(()) => {
+                println!("recovering as SYSTEM (task {NOW_TASK}, run {id})");
+                return print_result(wait_result(l, &id));
+            }
+            Err(e) => {
+                l.log(&format!(
+                    "run {id}: cannot hand the recovery to SYSTEM ({e}); recovering as this administrator (apps cannot be restarted)"
+                ));
+                eprintln!(
+                    "cannot hand the recovery to SYSTEM ({e}); recovering as this administrator"
+                );
+            }
+        }
     }
     let mut a = vec!["--update-runner".to_string(), "--run".into(), id.clone()];
     if let Some(r) = sim {
         a.extend(["--update-sim-root".into(), r]);
     }
     main(&a);
-    match read_json::<RunResult>(&l.run_result(&id), 1 << 20) {
+    if handed.is_some() {
+        if let Err(e) = task_delete(l, NOW_TASK) {
+            l.log(&format!("removing {NOW_TASK}: {e}"));
+        }
+    }
+    print_result(read_json::<RunResult>(&l.run_result(&id), 1 << 20))
+}
+
+fn print_result(r: Option<RunResult>) -> i32 {
+    match r {
         Some(r) => {
             println!("{}: {}", r.result, r.message);
             r.exit_code
@@ -419,4 +464,41 @@ pub fn recover_entry(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// Registers and starts the one-off SYSTEM task that runs the protected entry point for run `id`
+/// (its request already written). The entry point is staged first when this process is one of the
+/// store's runner images.
+pub fn recover_as_system(l: &Layout, id: &str) -> Result<(), String> {
+    use super::effects::{task_create, task_run, NOW_TASK};
+    let entry = l.bin().join(super::layout::RECOVER_EXE);
+    if !entry.is_file() {
+        return Err(format!("{} is missing", entry.display()));
+    }
+    task_create(
+        l,
+        NOW_TASK,
+        false,
+        &["--update-recover", "--update-run", id],
+    )?;
+    task_run(l, NOW_TASK)
+}
+
+/// Waits (≤ 30 min) for the result of a run started elsewhere; gives up after a minute in which
+/// no runner took the update lock (the task did not start).
+pub fn wait_result(l: &Layout, id: &str) -> Option<RunResult> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let mut started = false;
+    while start.elapsed() < Duration::from_secs(1800) {
+        if let Some(r) = read_json::<RunResult>(&l.run_result(id), 1 << 20) {
+            return Some(r);
+        }
+        started |= Lock::held(&l.lock());
+        if !started && start.elapsed() > Duration::from_secs(60) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    None
 }

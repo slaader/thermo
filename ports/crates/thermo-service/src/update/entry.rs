@@ -4,8 +4,9 @@
 //! thermo-service --print-version [--update-sim-root <dir>]      {"version":…,"build":…} (the runner's probe of the installed build)
 //! thermo-service --update-runner --run <id> [--update-sim-root <dir>]   (started by the service only)
 //! thermo-service --update-sim-scm start|stop|status --update-sim-root <dir>   (simulation harness)
-//! thermo-update-recover.exe --update-recover [--update-sim-root <dir>]   administrators: finish an
-//!                                          interrupted update with no service (or no product) left
+//! thermo-update-recover.exe --update-recover [--update-run <id>] [--update-sim-root <dir>]
+//!                                          administrators (handed to a SYSTEM task) and the boot task:
+//!                                          finish an interrupted update with no service (or no product) left
 //! thermo-service --console --update-sim-root <dir> […]          a simulation service on its own pipe
 //! ```
 

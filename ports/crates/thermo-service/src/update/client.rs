@@ -633,6 +633,32 @@ mod win {
             j.id,
             exe.display()
         ));
+        // Only LocalSystem can restart the stopped apps in their sessions: the run goes to the
+        // one-off SYSTEM task (review phase 3 round 2, finding 11); only if that cannot be set up
+        // does this administrator run it (a stopped app then keeps the recovery pending, 16).
+        if !crate::update::effects::is_system(l) {
+            let entry = l.bin().join(crate::update::layout::RECOVER_EXE);
+            let handed = (|| {
+                if !entry.is_file() {
+                    std::fs::copy(&exe, &entry).map_err(|e| format!("{}: {e}", entry.display()))?;
+                }
+                crate::update::fsutil::write_json(
+                    &l.run_request(&id),
+                    &crate::update::runner::RunRequest::recover(&id),
+                )
+                .map_err(|e| e.to_string())?;
+                crate::update::runner::recover_as_system(l, &id)
+            })();
+            match handed {
+                Ok(()) => {
+                    s.log(&format!("run {id}: handed to SYSTEM ({})", crate::update::effects::NOW_TASK));
+                    return Ok(Some(id));
+                }
+                Err(e) => s.log(&format!(
+                    "run {id}: cannot hand the recovery to SYSTEM ({e}); recovering as this administrator"
+                )),
+            }
+        }
         crate::update::service::spawn_runner(
             l,
             &exe,

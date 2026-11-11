@@ -14,7 +14,8 @@
 //! rollback {to, expect_current, options} → started {run_id}
 //! recover                        → started {run_id} | result (nothing to do)
 //! result {run_id}                → result | pending
-//! quit_apps {run_id}             → apps_notified      (the runner asks running apps to quit)
+//! list_apps {run_id}             → apps_notified      (the connected apps; nothing is sent)
+//! quit_apps {run_id, pids}       → apps_notified      (the runner asks exactly these apps to quit)
 //! ```
 
 use serde::{Deserialize, Serialize};
@@ -106,8 +107,11 @@ pub enum UpdateRequest {
     Result {
         run_id: String,
     },
+    /// Tells exactly the listed app instances (by pid) to quit.
     QuitApps {
         run_id: String,
+        #[serde(default)]
+        pids: Vec<u32>,
     },
     /// The connected apps, without telling them anything (journaled before `quit_apps`).
     ListApps {

@@ -469,7 +469,7 @@ impl PipeSession {
                     }
                 }
             }
-            UpdateRequest::QuitApps { run_id } => {
+            UpdateRequest::QuitApps { run_id, pids } => {
                 if !Lock::held(&l.lock()) {
                     err(1, "no update is running")
                 } else {
@@ -478,7 +478,7 @@ impl PipeSession {
                         self.pid
                     ));
                     UpdateResponse::AppsNotified {
-                        apps: super::apps::quit_all(&run_id),
+                        apps: super::apps::quit(&run_id, &pids),
                     }
                 }
             }

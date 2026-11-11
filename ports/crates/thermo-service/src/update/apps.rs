@@ -1,5 +1,5 @@
 //! App instances connected to this service (`hello` with client `thermo-app`). Before the MSI runs,
-//! the runner asks the service to tell them to quit ([`quit_all`]: `ServerMessage::UpdateQuit`);
+//! the runner asks the service to tell them to quit ([`quit`]: `ServerMessage::UpdateQuit`);
 //! each app saves whether its window was open and exits, and the runner restarts it in the same
 //! session afterwards. The pid and session come from the pipe (`GetNamedPipeClientProcessId`), not
 //! from the client.
@@ -66,8 +66,9 @@ pub fn list() -> Vec<AppSession> {
     out
 }
 
-/// Tells every connected app to quit for update `run_id`; returns who was told.
-pub fn quit_all(run_id: &str) -> Vec<AppSession> {
+/// Tells the connected apps among `pids` to quit for update `run_id` (an app that connected after
+/// the runner journaled its list is not among them); returns who was told.
+pub fn quit(run_id: &str, pids: &[u32]) -> Vec<AppSession> {
     let m = ServerMessage::UpdateQuit {
         run_id: run_id.to_string(),
     };
@@ -75,7 +76,7 @@ pub fn quit_all(run_id: &str) -> Vec<AppSession> {
         return vec![];
     };
     let mut out = Vec::new();
-    for app in a.iter() {
+    for app in a.iter().filter(|x| pids.contains(&x.pid)) {
         (app.notify)(&m);
         if !out.iter().any(|x: &AppSession| x.pid == app.pid) {
             out.push(AppSession {

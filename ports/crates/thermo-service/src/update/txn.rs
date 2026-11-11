@@ -166,8 +166,9 @@ pub trait Effects {
     /// The app instances connected now (nothing is told yet). The transaction journals them
     /// durably before any of them is asked to quit (review phase 3, finding 5).
     fn list_apps(&self, j: &Journal) -> Vec<AppSession>;
-    /// Ask the running apps to quit; returns who was told.
-    fn quit_apps(&self, j: &Journal) -> Vec<AppSession>;
+    /// Ask exactly these apps (by pid) to quit — never one that connected after the list was
+    /// journaled (review phase 3 round 2, finding 10).
+    fn quit_apps(&self, j: &Journal, targets: &[AppSession]);
     /// Wait for the recorded apps (and any this run restarted) to exit; terminate stragglers.
     fn wait_apps(&self, j: &Journal) -> Result<(), String>;
     /// Restart the recorded app instances in their sessions (best effort); returns the instances
@@ -536,19 +537,44 @@ impl<'a> Transaction<'a> {
     }
 
     /// Records the connected apps in the journal — durably, before any is told to quit — then asks
-    /// them to quit and waits (they are restarted in their sessions afterwards).
+    /// exactly those to quit and waits (they are restarted in their sessions afterwards). An app
+    /// that connects meanwhile is found by the next listing and journaled before it is told
+    /// (at most three rounds). Only an app whose session is in the durable journal is ever told:
+    /// a forward run whose journal write fails stops; an undo leaves apps of new sessions running.
     fn stop_apps_journaled(&mut self, undo: bool) -> Result<(), Step> {
-        let found = self.effects.list_apps(&self.journal);
-        self.merge_apps(found);
-        if undo {
-            self.persist_soft();
-        } else {
-            self.persist(false)
-                .map_err(|e| Step::Failed(format!("cannot write the journal ({e})")))?;
-        }
-        let told = self.effects.quit_apps(&self.journal);
-        if self.merge_apps(told) {
-            self.persist_soft();
+        let mut told: Vec<u32> = vec![];
+        for _ in 0..3 {
+            let fresh: Vec<AppSession> = self
+                .effects
+                .list_apps(&self.journal)
+                .into_iter()
+                .filter(|a| !told.contains(&a.pid))
+                .collect();
+            if fresh.is_empty() {
+                break;
+            }
+            let durable: Vec<u32> = self.journal.apps.iter().map(|a| a.session).collect();
+            if self.merge_apps(fresh.clone()) {
+                if let Err(e) = self.persist(false) {
+                    if !undo {
+                        return Err(Step::Failed(format!("cannot write the journal ({e})")));
+                    }
+                    self.journal.apps.retain(|a| durable.contains(&a.session));
+                    self.effects.log(&format!(
+                        "journal write failed ({e}); apps of sessions not journaled are left running"
+                    ));
+                }
+            }
+            let sessions: Vec<u32> = self.journal.apps.iter().map(|a| a.session).collect();
+            let targets: Vec<AppSession> = fresh
+                .into_iter()
+                .filter(|a| sessions.contains(&a.session))
+                .collect();
+            if targets.is_empty() {
+                break;
+            }
+            self.effects.quit_apps(&self.journal, &targets);
+            told.extend(targets.iter().map(|a| a.pid));
         }
         self.after(if undo { "undo-quit-apps" } else { "quit-apps" })?;
         self.effects.wait_apps(&self.journal).map_err(Step::Failed)
@@ -849,6 +875,17 @@ mod tests {
         bad: RefCell<Vec<String>>,
         installs: RefCell<u32>,
         log: RefCell<Vec<String>>,
+        /// Richer app model (when set): the connected apps, apps that connect right after the
+        /// next listing, the journal on disk (checked at every quit), who was told, violations.
+        connected: RefCell<Option<Vec<AppSession>>>,
+        late: RefCell<Vec<AppSession>>,
+        /// The listing after which `late` connects (0 = the first).
+        late_at: RefCell<u32>,
+        listings: RefCell<u32>,
+        journal_path: RefCell<Option<PathBuf>>,
+        told: RefCell<Vec<AppSession>>,
+        violations: RefCell<Vec<String>>,
+        restarted_sessions: RefCell<Vec<u32>>,
     }
 
     fn v(b: i64) -> InstalledVersion {
@@ -866,21 +903,64 @@ mod tests {
             self.installed.borrow().clone()
         }
         fn list_apps(&self, _j: &Journal) -> Vec<AppSession> {
+            if let Some(c) = self.connected.borrow_mut().as_mut() {
+                let now = c.clone();
+                *self.listings.borrow_mut() += 1;
+                // Another session's app connects between this listing and the quit.
+                if *self.listings.borrow() >= (*self.late_at.borrow()).max(1) {
+                    c.append(&mut self.late.borrow_mut());
+                }
+                return now;
+            }
             if *self.apps_running.borrow() > 0 {
                 vec![AppSession { pid: 1, session: 1 }]
             } else {
                 vec![]
             }
         }
-        fn quit_apps(&self, j: &Journal) -> Vec<AppSession> {
-            let told = self.list_apps(j);
-            *self.apps_running.borrow_mut() = 0;
-            told
+        fn quit_apps(&self, _j: &Journal, targets: &[AppSession]) {
+            if let Some(c) = self.connected.borrow_mut().as_mut() {
+                // The service delivers to whoever it is asked to tell; a crash may follow at once,
+                // so every app told must already have its session in the journal on disk.
+                let path = self.journal_path.borrow().clone().unwrap();
+                let disk = Journal::load(&path).map(|j| j.apps).unwrap_or_default();
+                for t in targets {
+                    if let Some(i) = c.iter().position(|a| a.pid == t.pid) {
+                        let a = c.remove(i);
+                        if !disk.iter().any(|d| d.session == a.session) {
+                            self.violations.borrow_mut().push(format!(
+                                "session {} told before it was journaled",
+                                a.session
+                            ));
+                        }
+                        self.told.borrow_mut().push(a);
+                    }
+                }
+                return;
+            }
+            if !targets.is_empty() {
+                *self.apps_running.borrow_mut() = 0;
+            }
         }
         fn wait_apps(&self, _j: &Journal) -> Result<(), String> {
             Ok(())
         }
         fn start_apps(&self, j: &Journal) -> Vec<(u32, u64)> {
+            if let Some(c) = self.connected.borrow_mut().as_mut() {
+                let mut sessions: Vec<u32> = j.apps.iter().map(|a| a.session).collect();
+                sessions.sort_unstable();
+                sessions.dedup();
+                for s in sessions {
+                    if !c.iter().any(|a| a.session == s) {
+                        c.push(AppSession {
+                            pid: 100 + s,
+                            session: s,
+                        });
+                        self.restarted_sessions.borrow_mut().push(s);
+                    }
+                }
+                return vec![];
+            }
             *self.apps_running.borrow_mut() = j.apps.len() as u32;
             j.apps.iter().map(|a| (a.pid + 1000, 1)).collect()
         }
@@ -1133,6 +1213,56 @@ mod tests {
         let j = r.recover().unwrap();
         assert!(!j.pending());
         assert_eq!(*m.apps_running.borrow(), 1, "restarted exactly once");
+    }
+
+    fn two_sessions(m: &Machine, path: &Path) {
+        *m.connected.borrow_mut() = Some(vec![AppSession { pid: 1, session: 1 }]);
+        *m.late.borrow_mut() = vec![AppSession { pid: 2, session: 2 }];
+        *m.journal_path.borrow_mut() = Some(path.to_path_buf());
+    }
+
+    /// Review phase 3 round 2, finding 10: an app in a second session connects between the
+    /// listing and the quit; the runner dies right after the quits are delivered. Every app told
+    /// was journaled first, and recovery brings both sessions back exactly once.
+    #[test]
+    fn an_app_connecting_during_shutdown_is_journaled_before_it_is_told() {
+        let m = machine();
+        let d = dir();
+        let path = d.join("state.json");
+        two_sessions(&m, &path);
+        let mut t = Transaction::new(&path, &m, journal(Mode::Install));
+        t.faults = Faults::parse("crash-after:quit-apps").unwrap();
+        assert!(matches!(t.run(), Err(RunError::Crash(_))));
+        assert_eq!(*m.violations.borrow(), Vec::<String>::new());
+        assert_eq!(m.told.borrow().len(), 2, "both apps stopped");
+        let disk = Journal::load(&path).unwrap();
+        let mut r = Transaction::new(&path, &m, disk);
+        let j = r.recover().unwrap();
+        assert!(!j.pending());
+        let mut back = m.restarted_sessions.borrow().clone();
+        back.sort_unstable();
+        assert_eq!(back, vec![1, 2], "every session restarted exactly once");
+    }
+
+    /// The same in an undo whose journal cannot be written: the second session's app connects
+    /// during the undo's listing, its session cannot be journaled, so it is never told to quit
+    /// (the restarted app of the journaled session is).
+    #[test]
+    fn undo_never_tells_an_app_it_could_not_journal() {
+        let m = machine();
+        m.unhealthy.borrow_mut().push(117);
+        let d = dir();
+        let path = d.join("state.json");
+        two_sessions(&m, &path);
+        // Forward: listings 1 and 2; the undo lists third.
+        *m.late_at.borrow_mut() = 3;
+        let mut t = Transaction::new(&path, &m, journal(Mode::Install));
+        t.faults = Faults::parse("fail:journal-write@undoing").unwrap();
+        let _ = t.run();
+        assert_eq!(*m.violations.borrow(), Vec::<String>::new());
+        let told: Vec<u32> = m.told.borrow().iter().map(|a| a.pid).collect();
+        assert_eq!(told, vec![1, 101], "the unjournaled session-2 app was told");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

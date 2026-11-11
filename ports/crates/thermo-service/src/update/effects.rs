@@ -283,38 +283,188 @@ pub fn run_bounded(exe: &Path, args: &[&str], timeout: Duration) -> Result<(i32,
     }
 }
 
-/// The boot-time recovery task `\Thermo\UpdateRecovery` (SYSTEM, at start-up) running the protected
-/// entry point: created right before the downgrade fallback removes the product (no service exists
-/// until the reinstall), removed when no transaction is pending. Real installation only.
-pub fn recovery_task(l: &Layout, create: bool) {
-    if l.simulate() {
-        return;
+/// The boot-time recovery task (SYSTEM, at start-up) running the protected entry point: created
+/// right before the downgrade fallback removes the product (no service exists until the reinstall),
+/// removed when no transaction is pending.
+pub const BOOT_TASK: &str = r"Thermo\UpdateRecovery";
+/// A one-off task an administrator's recovery hands its work to: only LocalSystem may start apps in
+/// user sessions (`WTSQueryUserToken` needs SeTcbPrivilege; review phase 3 round 2, finding 11).
+pub const NOW_TASK: &str = r"Thermo\UpdateRecoveryNow";
+
+/// What a simulation records instead of registering a real task (`<sim>\scm\tasks\<name>.json`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SimTask {
+    pub name: String,
+    pub principal: String,
+    pub trigger: String,
+    pub exe: String,
+    pub args: Vec<String>,
+}
+
+pub fn sim_task_file(l: &Layout, name: &str) -> Option<PathBuf> {
+    let leaf = name.rsplit('\\').next().unwrap_or(name);
+    Some(l.sim_dir("scm")?.join("tasks").join(format!("{leaf}.json")))
+}
+
+/// Simulation test hook `<sim>\scm\task-fault`: `spawn`, `timeout` or `exit` (Task Scheduler) or
+/// `image` (the protected entry point cannot be staged).
+fn sim_task_fault(l: &Layout) -> Option<String> {
+    let f = l.sim_dir("scm")?.join("task-fault");
+    std::fs::read_to_string(f)
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+fn schtasks(args: &[&str]) -> Result<(), String> {
+    match run_bounded(
+        &system32().join("schtasks.exe"),
+        args,
+        Duration::from_secs(30),
+    ) {
+        Ok((0, _)) => Ok(()),
+        Ok((c, out)) => Err(format!("schtasks {} exit {c}: {}", args[0], out.trim())),
+        Err(e) => Err(format!("schtasks: {e}")),
     }
-    let schtasks = system32().join("schtasks.exe");
+}
+
+/// Registers `name` (SYSTEM, highest privileges) running the protected entry point with `args`, at
+/// start-up or on demand. Fails unless Task Scheduler confirms (exit 0).
+pub fn task_create(l: &Layout, name: &str, onstart: bool, args: &[&str]) -> Result<(), String> {
     let entry = l.bin().join(super::layout::RECOVER_EXE);
-    let tr = format!("{} --update-recover", entry.display());
-    let args: Vec<&str> = if create {
-        vec![
-            "/Create",
-            "/F",
-            "/RU",
-            "SYSTEM",
-            "/SC",
-            "ONSTART",
-            "/RL",
-            "HIGHEST",
-            "/TN",
-            r"Thermo\UpdateRecovery",
-            "/TR",
-            &tr,
-        ]
-    } else {
-        vec!["/Delete", "/F", "/TN", r"Thermo\UpdateRecovery"]
-    };
-    let r = run_bounded(&schtasks, &args, Duration::from_secs(30));
-    if create {
-        l.log(&format!("boot-time recovery task: {r:?}"));
+    if l.simulate() {
+        match sim_task_fault(l).as_deref() {
+            Some("spawn") => {
+                return Err("schtasks: cannot start schtasks.exe (os error 2) [simulated]".into())
+            }
+            Some("timeout") => {
+                return Err("schtasks: did not finish within 30 s (killed) [simulated]".into())
+            }
+            Some("exit") => {
+                return Err("schtasks /Create exit 1: ERROR: Access is denied. [simulated]".into())
+            }
+            _ => {}
+        }
+        let f = sim_task_file(l, name).ok_or("not a simulation")?;
+        if let Some(d) = f.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        let t = SimTask {
+            name: name.into(),
+            principal: "SYSTEM".into(),
+            trigger: if onstart { "onstart" } else { "demand" }.into(),
+            exe: entry.display().to_string(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+        };
+        return super::fsutil::write_json(&f, &t).map_err(|e| e.to_string());
     }
+    let tr = format!("{} {}", entry.display(), args.join(" "));
+    let mut a = vec![
+        "/Create", "/F", "/RU", "SYSTEM", "/RL", "HIGHEST", "/TN", name, "/TR", &tr,
+    ];
+    if onstart {
+        a.extend(["/SC", "ONSTART"]);
+    } else {
+        // Started with /Run only (a start time in the past is accepted with a warning).
+        a.extend(["/SC", "ONCE", "/ST", "00:00"]);
+    }
+    schtasks(&a)
+}
+
+/// Starts a registered task now. A simulation starts the recorded command itself, as the
+/// simulated SYSTEM (`THERMO_SIM_SYSTEM`).
+pub fn task_run(l: &Layout, name: &str) -> Result<(), String> {
+    if !l.simulate() {
+        return schtasks(&["/Run", "/TN", name]);
+    }
+    let f = sim_task_file(l, name).ok_or("not a simulation")?;
+    let t: SimTask = super::fsutil::read_json(&f, 1 << 16).ok_or("no such task")?;
+    let root = l.sim.as_ref().ok_or("not a simulation")?;
+    let out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(l.logs().join("runner.out"))
+        .map_err(|e| e.to_string())?;
+    no_inherit_std();
+    let spawn = |flags: u32| {
+        Command::new(&t.exe)
+            .args(&t.args)
+            .arg("--update-sim-root")
+            .arg(root)
+            .env("THERMO_SIM_SYSTEM", "1")
+            .current_dir(&l.root)
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().map(Stdio::from).unwrap_or(Stdio::null()))
+            .stderr(out.try_clone().map(Stdio::from).unwrap_or(Stdio::null()))
+            .creation_flags(flags)
+            .spawn()
+    };
+    spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+        .or_else(|_| spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP))
+        .map(|_| ())
+        .map_err(|e| format!("{}: {e}", t.exe))
+}
+
+/// Removes a task if it exists; a failure is reported (the caller logs it and retries later).
+pub fn task_delete(l: &Layout, name: &str) -> Result<(), String> {
+    if l.simulate() {
+        return match sim_task_file(l, name) {
+            Some(f) if f.exists() => std::fs::remove_file(f).map_err(|e| e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    if schtasks(&["/Query", "/TN", name]).is_err() {
+        return Ok(()); // not registered
+    }
+    schtasks(&["/Delete", "/F", "/TN", name])
+}
+
+/// The protected entry point `Updates\bin\thermo-update-recover.exe` is a copy of this (admin-only)
+/// runner image, checked byte for byte.
+pub fn stage_recover_entry(l: &Layout) -> Result<PathBuf, String> {
+    let entry = l.bin().join(super::layout::RECOVER_EXE);
+    if l.simulate() && sim_task_fault(l).as_deref() == Some("image") {
+        return Err(format!(
+            "{}: Access is denied. (os error 5) [simulated]",
+            entry.display()
+        ));
+    }
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let want = std::fs::read(&me).map_err(|e| format!("{}: {e}", me.display()))?;
+    if std::fs::read(&entry).ok().as_deref() != Some(&want[..]) {
+        std::fs::copy(&me, &entry).map_err(|e| format!("{}: {e}", entry.display()))?;
+        if std::fs::read(&entry).ok().as_deref() != Some(&want[..]) {
+            return Err(format!("{}: the copy differs", entry.display()));
+        }
+    }
+    Ok(entry)
+}
+
+/// The boot-time backstop for the downgrade fallback's uninstall/install gap: the protected entry
+/// point staged and the SYSTEM start-up task registered — or an error, and the product is not
+/// removed (review phase 3 round 2, finding 12).
+pub fn boot_backstop(l: &Layout) -> Result<(), String> {
+    stage_recover_entry(l)?;
+    task_create(l, BOOT_TASK, true, &["--update-recover"])?;
+    l.log(&format!("boot-time recovery task {BOOT_TASK} registered"));
+    Ok(())
+}
+
+/// Removes the boot-time task once nothing is pending (logged on failure, retried next time).
+pub fn remove_boot_task(l: &Layout) {
+    if let Err(e) = task_delete(l, BOOT_TASK) {
+        l.log(&format!(
+            "removing the boot-time recovery task: {e} (retried at the next run)"
+        ));
+    }
+}
+
+/// Whether this process may start apps in user sessions: it runs as LocalSystem. In a simulation:
+/// started by the simulated service or the simulated Task Scheduler (`THERMO_SIM_SYSTEM`).
+pub fn is_system(l: &Layout) -> bool {
+    if l.simulate() {
+        return std::env::var_os("THERMO_SIM_SYSTEM").is_some();
+    }
+    crate::win::security::current_user_sid().as_deref() == Some("S-1-5-18")
 }
 
 /// The package open with only read sharing: nobody can write, replace or delete it while held.
@@ -514,6 +664,7 @@ pub fn sim_service_start(l: &Layout) -> Result<u32, String> {
         Command::new(&exe)
             .args(["--console", "--update-sim-root"])
             .arg(root)
+            .env("THERMO_SIM_SYSTEM", "1")
             .current_dir(&dir)
             .stdin(Stdio::null())
             .stdout(log.try_clone().map(Stdio::from).unwrap_or(Stdio::null()))
@@ -828,6 +979,10 @@ impl WinEffects {
         let image = self.app_image();
         if self.sim() {
             let root = self.layout.sim.as_ref().unwrap();
+            // The real path's WTSQueryUserToken fails first for anyone but LocalSystem.
+            if !is_system(&self.layout) {
+                return Err("WTSQueryUserToken: A required privilege is not held by the client. (os error 1314) [simulated]".into());
+            }
             if root.join("User").join("signed-out").exists() {
                 return Ok(None);
             }
@@ -988,10 +1143,11 @@ impl Effects for WinEffects {
         })
     }
 
-    fn quit_apps(&self, _j: &Journal) -> Vec<AppSession> {
+    fn quit_apps(&self, _j: &Journal, targets: &[AppSession]) {
         self.apps_request(UpdateRequest::QuitApps {
             run_id: self.run_id.clone(),
-        })
+            pids: targets.iter().map(|a| a.pid).collect(),
+        });
     }
 
     fn wait_apps(&self, j: &Journal) -> Result<(), String> {
@@ -1141,6 +1297,9 @@ impl Effects for WinEffects {
         let _hold = hold(package)?;
         self.verify(package, expected(package, j))?;
         if self.sim() {
+            boot_backstop(&self.layout).map_err(|e| {
+                format!("the boot-time recovery could not be set up ({e}); the installed product is kept")
+            })?;
             self.log(&format!("simulated msiexec /x ({step})"));
             sim_service_stop(&self.layout)?;
             let moved = self.move_aside_in_use();
@@ -1161,8 +1320,13 @@ impl Effects for WinEffects {
             }
         }
         // From here until the reinstall no service exists: a crash or power loss is recovered at the
-        // next boot by the protected entry point (review phase 3, finding 2).
-        recovery_task(&self.layout, true);
+        // next boot by the protected entry point (review phase 3, finding 2) — so without that
+        // backstop the product is not removed (round 2, finding 12).
+        boot_backstop(&self.layout).map_err(|e| {
+            format!(
+                "the boot-time recovery could not be set up ({e}); the installed product is kept"
+            )
+        })?;
         let code = msi::property(package, "UpgradeCode")?;
         let products = msi::related(&code);
         if products.is_empty() {
