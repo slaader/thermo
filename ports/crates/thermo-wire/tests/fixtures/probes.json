@@ -1,0 +1,598 @@
+{
+  "base64" : [
+    {
+      "input" : "AAAA",
+      "result" : "000000"
+    },
+    {
+      "input" : "AAA",
+      "result" : "nil"
+    },
+    {
+      "input" : "AA==",
+      "result" : "00"
+    },
+    {
+      "input" : "AA=",
+      "result" : "nil"
+    },
+    {
+      "input" : "A A=",
+      "result" : "nil"
+    },
+    {
+      "input" : "AAAA\n",
+      "result" : "nil"
+    },
+    {
+      "input" : "QQ",
+      "result" : "nil"
+    },
+    {
+      "input" : "QR==",
+      "result" : "41"
+    },
+    {
+      "input" : "QQ==",
+      "result" : "41"
+    },
+    {
+      "input" : "\/\/\/\/",
+      "result" : "ffffff"
+    },
+    {
+      "input" : "-_-_",
+      "result" : "nil"
+    },
+    {
+      "input" : "AAAAAA==",
+      "result" : "00000000"
+    }
+  ],
+  "controlCharacters" : [
+    {
+      "input" : "0-1F",
+      "result" : "true"
+    },
+    {
+      "input" : "7F-9F",
+      "result" : "true"
+    },
+    {
+      "input" : "AD-AD",
+      "result" : "true"
+    },
+    {
+      "input" : "600-605",
+      "result" : "true"
+    },
+    {
+      "input" : "61C-61C",
+      "result" : "true"
+    },
+    {
+      "input" : "6DD-6DD",
+      "result" : "true"
+    },
+    {
+      "input" : "70F-70F",
+      "result" : "true"
+    },
+    {
+      "input" : "890-891",
+      "result" : "true"
+    },
+    {
+      "input" : "8E2-8E2",
+      "result" : "true"
+    },
+    {
+      "input" : "180E-180E",
+      "result" : "true"
+    },
+    {
+      "input" : "200B-200F",
+      "result" : "true"
+    },
+    {
+      "input" : "202A-202E",
+      "result" : "true"
+    },
+    {
+      "input" : "2060-2064",
+      "result" : "true"
+    },
+    {
+      "input" : "2066-206F",
+      "result" : "true"
+    },
+    {
+      "input" : "FEFF-FEFF",
+      "result" : "true"
+    },
+    {
+      "input" : "FFF9-FFFB",
+      "result" : "true"
+    },
+    {
+      "input" : "110BD-110BD",
+      "result" : "true"
+    },
+    {
+      "input" : "110CD-110CD",
+      "result" : "true"
+    },
+    {
+      "input" : "13430-1343F",
+      "result" : "true"
+    },
+    {
+      "input" : "1BCA0-1BCA3",
+      "result" : "true"
+    },
+    {
+      "input" : "1D173-1D17A",
+      "result" : "true"
+    },
+    {
+      "input" : "E0001-E0001",
+      "result" : "true"
+    },
+    {
+      "input" : "E0020-E007F",
+      "result" : "true"
+    }
+  ],
+  "fingerprint" : [
+    {
+      "input" : "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "result" : "0123 4567 89AB CDEF 0123 4567 89AB CDEF 0123 4567 89AB CDEF 0123 4567 89AB CDEF"
+    },
+    {
+      "input" : "abc",
+      "result" : "ABC"
+    }
+  ],
+  "label" : [
+    {
+      "input" : "x",
+      "result" : "true"
+    },
+    {
+      "input" : "a:b",
+      "result" : "false"
+    },
+    {
+      "input" : "tab\t",
+      "result" : "false"
+    },
+    {
+      "input" : "emoji 😀",
+      "result" : "true"
+    },
+    {
+      "input" : "zero​width",
+      "result" : "false"
+    },
+    {
+      "input" : "rtl‮",
+      "result" : "false"
+    },
+    {
+      "input" : "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+      "result" : "true"
+    },
+    {
+      "input" : "lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+      "result" : "false"
+    },
+    {
+      "input" : "",
+      "result" : "false"
+    },
+    {
+      "input" : "ščř",
+      "result" : "true"
+    }
+  ],
+  "os" : [
+    {
+      "input" : "15",
+      "result" : "15.0.0"
+    },
+    {
+      "input" : "15.0",
+      "result" : "15.0.0"
+    },
+    {
+      "input" : "15.0.1",
+      "result" : "15.0.1"
+    },
+    {
+      "input" : "15.0.1.2",
+      "result" : "nil"
+    },
+    {
+      "input" : "15.x",
+      "result" : "nil"
+    },
+    {
+      "input" : "",
+      "result" : "nil"
+    },
+    {
+      "input" : "15.-1",
+      "result" : "nil"
+    },
+    {
+      "input" : "+15",
+      "result" : "15.0.0"
+    },
+    {
+      "input" : "15..1",
+      "result" : "nil"
+    }
+  ],
+  "password" : [
+    {
+      "input" : "12345678",
+      "result" : "true"
+    },
+    {
+      "input" : "1234567",
+      "result" : "false"
+    },
+    {
+      "input" : "12345678\n",
+      "result" : "false"
+    },
+    {
+      "input" : "12345678",
+      "result" : "false"
+    },
+    {
+      "input" : "ěščřžýáí",
+      "result" : "true"
+    },
+    {
+      "input" : "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+      "result" : "true"
+    },
+    {
+      "input" : "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
+      "result" : "false"
+    },
+    {
+      "input" : "pass​word",
+      "result" : "true"
+    }
+  ],
+  "pbkdf2" : [
+    {
+      "input" : "password|salt|1",
+      "result" : "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+    },
+    {
+      "input" : "password|salt|2",
+      "result" : "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+    },
+    {
+      "input" : "correct horse battery|AQgPFh0kKzI5QEdOVVxjag==|100000",
+      "result" : "bc0d74a7b1b6259b2c38794af549a173d59ec3f4089e795aa0bc2cefe9c1cb7c"
+    },
+    {
+      "input" : "Heslo s háčky ěščř 🔑|paWlpaWlpaWlpaWlpaWlpQ==|600000",
+      "result" : "6d5cfe8c470222fde0c33c9aa1183c643fcca2dfa4611d70608b4161f225d055"
+    }
+  ],
+  "publickey" : [
+    {
+      "input" : "\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/\/8=",
+      "result" : "true"
+    },
+    {
+      "input" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "result" : "true"
+    },
+    {
+      "input" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+      "result" : "false"
+    },
+    {
+      "input" : "A6EHv\/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "result" : "true"
+    },
+    {
+      "input" : " A6EHv\/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=\n",
+      "result" : "true"
+    },
+    {
+      "input" : "nope",
+      "result" : "false"
+    }
+  ],
+  "semver" : [
+    {
+      "input" : "0.14.0",
+      "result" : "0.14.0"
+    },
+    {
+      "input" : "1.2",
+      "result" : "nil"
+    },
+    {
+      "input" : "01.2.3",
+      "result" : "nil"
+    },
+    {
+      "input" : "1.2.3+b",
+      "result" : "nil"
+    },
+    {
+      "input" : "1.2.3-",
+      "result" : "nil"
+    },
+    {
+      "input" : "1.2.3-01",
+      "result" : "nil"
+    },
+    {
+      "input" : "1.2.3-alpha.1",
+      "result" : "1.2.3-alpha.1"
+    },
+    {
+      "input" : "1.2.3--x",
+      "result" : "1.2.3--x"
+    },
+    {
+      "input" : "1.2.3-a.-5",
+      "result" : "1.2.3-a.-5"
+    },
+    {
+      "input" : "999999.0.0",
+      "result" : "999999.0.0"
+    },
+    {
+      "input" : "1000000.0.0",
+      "result" : "nil"
+    },
+    {
+      "input" : "1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result" : "nil"
+    },
+    {
+      "input" : "1.2.3-a..b",
+      "result" : "nil"
+    }
+  ],
+  "semver-order" : [
+    {
+      "input" : "1.0.0-alpha<1.0.0-alpha.1",
+      "result" : "true"
+    },
+    {
+      "input" : "1.0.0-alpha.1<1.0.0-alpha.beta",
+      "result" : "true"
+    },
+    {
+      "input" : "1.0.0-beta.2<1.0.0-beta.11",
+      "result" : "true"
+    },
+    {
+      "input" : "1.0.0-rc.1<1.0.0",
+      "result" : "true"
+    },
+    {
+      "input" : "1.0.0<1.0.0",
+      "result" : "false"
+    },
+    {
+      "input" : "1.0.0-a.-5<1.0.0-a.1",
+      "result" : "true"
+    },
+    {
+      "input" : "1.0.0-a<1.0.0-B",
+      "result" : "false"
+    },
+    {
+      "input" : "0.13.9<0.14.0",
+      "result" : "true"
+    }
+  ],
+  "stamp" : [
+    {
+      "input" : "1762870000.123",
+      "result" : "1762870000123"
+    },
+    {
+      "input" : "1700000000.5",
+      "result" : "1700000000500"
+    },
+    {
+      "input" : "1.0005",
+      "result" : "1001"
+    },
+    {
+      "input" : "1762870000.1235",
+      "result" : "1762870000124"
+    },
+    {
+      "input" : "0.0004999",
+      "result" : "0"
+    }
+  ],
+  "url" : [
+    {
+      "input" : "releases\/1\/T.zip",
+      "result" : "true"
+    },
+    {
+      "input" : "https:\/\/x\/y.zip",
+      "result" : "true"
+    },
+    {
+      "input" : "https:\/\/",
+      "result" : "true"
+    },
+    {
+      "input" : "..\/x",
+      "result" : "false"
+    },
+    {
+      "input" : ".\/x",
+      "result" : "false"
+    },
+    {
+      "input" : "a\/\/b",
+      "result" : "false"
+    },
+    {
+      "input" : "a\/",
+      "result" : "false"
+    },
+    {
+      "input" : "\/abs",
+      "result" : "false"
+    },
+    {
+      "input" : "http:\/\/x",
+      "result" : "false"
+    },
+    {
+      "input" : "a b",
+      "result" : "false"
+    },
+    {
+      "input" : "a?b",
+      "result" : "false"
+    },
+    {
+      "input" : "a#b",
+      "result" : "false"
+    },
+    {
+      "input" : "a\\b",
+      "result" : "false"
+    },
+    {
+      "input" : "c:\/x",
+      "result" : "false"
+    },
+    {
+      "input" : "https:\/\/exa mple.org\/x",
+      "result" : "false"
+    },
+    {
+      "input" : "https:\/\/example.org\/ü.zip",
+      "result" : "true"
+    },
+    {
+      "input" : "https:\/\/[::1]\/x",
+      "result" : "true"
+    }
+  ],
+  "username" : [
+    {
+      "input" : "abc",
+      "result" : "true"
+    },
+    {
+      "input" : "abc\n",
+      "result" : "false"
+    },
+    {
+      "input" : "abc\r\n",
+      "result" : "false"
+    },
+    {
+      "input" : "abc\n\n",
+      "result" : "false"
+    },
+    {
+      "input" : "abc\r",
+      "result" : "false"
+    },
+    {
+      "input" : "abc ",
+      "result" : "false"
+    },
+    {
+      "input" : "abc",
+      "result" : "false"
+    },
+    {
+      "input" : "abc\u000b",
+      "result" : "false"
+    },
+    {
+      "input" : "\nabc",
+      "result" : "false"
+    },
+    {
+      "input" : "a-b.c_d",
+      "result" : "true"
+    },
+    {
+      "input" : "abc ",
+      "result" : "false"
+    },
+    {
+      "input" : "ábc",
+      "result" : "false"
+    },
+    {
+      "input" : "x:y",
+      "result" : "false"
+    },
+    {
+      "input" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result" : "true"
+    },
+    {
+      "input" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+      "result" : "false"
+    },
+    {
+      "input" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "result" : "false"
+    },
+    {
+      "input" : "0",
+      "result" : "true"
+    },
+    {
+      "input" : "_a",
+      "result" : "false"
+    }
+  ],
+  "uuid" : [
+    {
+      "input" : "0F8E6C3A-5B1D-4C2E-9A7F-112233445566",
+      "result" : "0F8E6C3A-5B1D-4C2E-9A7F-112233445566"
+    },
+    {
+      "input" : "0f8e6c3a-5b1d-4c2e-9a7f-112233445566",
+      "result" : "0F8E6C3A-5B1D-4C2E-9A7F-112233445566"
+    },
+    {
+      "input" : "{0F8E6C3A-5B1D-4C2E-9A7F-112233445566}",
+      "result" : "nil"
+    },
+    {
+      "input" : "0F8E6C3A5B1D4C2E9A7F112233445566",
+      "result" : "nil"
+    },
+    {
+      "input" : "0F8E6C3A-5B1D-4C2E-9A7F-11223344556",
+      "result" : "nil"
+    },
+    {
+      "input" : "0F8E6C3A-5B1D-4C2E-9A7F-11223344556G",
+      "result" : "nil"
+    },
+    {
+      "input" : " 0F8E6C3A-5B1D-4C2E-9A7F-112233445566",
+      "result" : "nil"
+    }
+  ]
+}

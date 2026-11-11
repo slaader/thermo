@@ -2,8 +2,17 @@
 name = "thermo-core"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# std::fs::File::lock (accounts.lock, the same flock the Mac uses) needs 1.89.
+rust-version = "1.89"
 license.workspace = true
 publish = false
+description = "Platform-neutral Thermo logic: accounts, update verification, readings, rolling windows, history."
 
 [dependencies]
+thermo-wire = { path = "../thermo-wire" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ring = "0.17"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -1,1 +1,26 @@
-//! thermo-core — see Docs/PORTS.md
+//! thermo-core — platform-neutral Thermo logic, ported from the Swift reference.
+//!
+//! | Module | Swift source |
+//! | --- | --- |
+//! | [`accounts`] | `ThermoCore/Accounts.swift` (`AccountCrypto`, `LoginThrottle`), tokens from `ThermoApp/Sharing.swift` |
+//! | [`private_files`] | `PrivateFiles` in `ThermoApp/Sharing.swift` (config.json, accounts.json + lock) |
+//! | [`update`] | `ThermoCore/Updates.swift` (`UpdateSignature`, `UpdateHash`, `UpdateArchive`) |
+//! | [`remote_update`] | `ThermoCore/RemoteUpdate.swift` |
+//! | [`readings`] | `ThermoCore/Readings.swift`, `TrendRing`, `ThermoApp/History.swift` (`MinuteStore`, `HistoryEngine`) |
+//! | [`rolling`] | `ThermoApp/Rolling.swift`, `ThermoCore/CounterWindow.swift`, `ThermoCore/TraceDemand.swift` |
+//! | [`history`] | `HistoryBin` (`ThermoApp/Models.swift`) and the bin + snapshot logic of `ThermoApp/Telemetry.swift` |
+//! | [`clock`] | `ContinuousTime` |
+//!
+//! The collector input types ([`rolling::CoreFrame`], [`rolling::TraceFrame`], [`readings::Sample`])
+//! are documented in [`rolling`] and [`history`].
+
+pub mod accounts;
+pub mod clock;
+pub mod history;
+pub mod private_files;
+pub mod readings;
+pub mod remote_update;
+pub mod rolling;
+pub mod update;
+
+pub use thermo_wire as wire;

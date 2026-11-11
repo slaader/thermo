@@ -1,0 +1,7 @@
+//! Scheduler attribution: OS-neutral frame accounting and event payload decoders. The ETW session
+//! that feeds them lives in `crate::windows::trace`.
+
+pub mod accounting;
+pub mod payload;
+
+pub use accounting::{check_frame, Accountant, AccountingCounters};
