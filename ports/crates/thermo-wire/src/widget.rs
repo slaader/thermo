@@ -76,9 +76,9 @@ impl Default for PowerSnapshot {
 }
 
 impl PowerSnapshot {
-    /// Mac 0.14 rules ([`crate::Rules::MAC_0_14`]).
+    /// The current Mac rules (0.15, [`crate::Rules::MAC_0_15`]).
     pub fn validate(&self) -> Result<(), WireError> {
-        self.validate_rules(crate::Rules::MAC_0_14)
+        self.validate_rules(crate::Rules::MAC_0_15)
     }
     /// With [`crate::Rules::MAC_0_15`] any source label and a measured block are accepted.
     pub fn validate_rules(&self, rules: crate::Rules) -> Result<(), WireError> {

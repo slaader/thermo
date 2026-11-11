@@ -1,1 +1,1 @@
-{"hostID":"11111111-2222-3333-4444-555555555555","token":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","major":1,"pin":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","name":"mini","port":49286,"hostname":"mini.home.sgdovin.xyz"}
+{"name":"mini","token":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","major":1,"hostname":"mini.home.sgdovin.xyz","pin":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","hostID":"11111111-2222-3333-4444-555555555555","port":49286}

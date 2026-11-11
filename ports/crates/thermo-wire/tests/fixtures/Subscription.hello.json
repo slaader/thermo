@@ -1,1 +1,1 @@
-{"windowSeconds":5,"major":1,"nonce":"7D2C6B3A-1111-2222-3333-444455556666","token":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=","type":"hello","minor":0,"cadenceMS":250,"selection":{"pid":4242,"kind":"application","birth":1762600000123456}}
+{"cadenceMS":250,"minor":0,"windowSeconds":5,"nonce":"7D2C6B3A-1111-2222-3333-444455556666","major":1,"selection":{"kind":"application","pid":4242,"birth":1762600000123456},"token":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=","type":"hello"}

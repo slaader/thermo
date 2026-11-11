@@ -34,10 +34,9 @@ use thermo_core::rolling::{
 };
 use thermo_sys::model as sys;
 use thermo_wire::{
-    CoreGroupInfo, CoreHistory, DiskSpace, DisksReply, GpuProcessReading, GpuWindowReading,
-    HostInfo, MemoryBreakdown, MemoryReading, MinutesReply, OwnerIdentity, OwnerInfo, PowerValues,
-    ProcessReading, ProcessWindow, ReadingCursor, Rules, SamplesReply, SharedSnapshot,
-    WidgetProcess,
+    CoreGroupInfo, CoreHistory, DisksReply, GpuProcessReading, GpuWindowReading, HostInfo,
+    MemoryReading, MinutesReply, OwnerIdentity, OwnerInfo, PowerValues, ProcessReading,
+    ProcessWindow, ReadingCursor, Rules, SamplesReply, SharedSnapshot, WidgetProcess,
 };
 
 const SECOND: u64 = 1_000_000_000;
@@ -334,8 +333,11 @@ impl HostModel {
             .ok()
             .and_then(|g| g.total_percent)
             .and_then(|p| finite(p, 0.0, 100.0));
+        // Temperature is a reading: sample-and-hold. GPU % is a rate over the GPU scan interval and
+        // goes in below, once per scan, over that interval (review finding 4).
         self.bins
-            .add_sensor(t, hottest.filter(|_| sensors_fresh), gpu_total);
+            .add_sensor(t, hottest.filter(|_| sensors_fresh), None);
+        let mut gpu_reading = None;
         // Processes (sample-and-hold at the scan cadence).
         if let Some(list) = s.processes.ok() {
             let age = s.ages_ms.get("processes").copied().unwrap_or(0.0).max(0.0);
@@ -376,6 +378,15 @@ impl HostModel {
             let at = t.saturating_sub((age * 1e6) as u64);
             if at > self.last_gpu_scan {
                 self.last_gpu_scan = at;
+                if let (Some(interval_ms), Some(total)) =
+                    (g.interval_ms.filter(|i| *i > 0.0), gpu_total)
+                {
+                    let span = (interval_ms * 1e6) as u64;
+                    self.bins
+                        .add_gpu_interval(at.saturating_sub(span), at, total);
+                    // A 1 s reading counts each GPU scan once, not every held copy of it.
+                    gpu_reading = Some(total);
+                }
                 if let Some(interval_ms) = g.interval_ms.filter(|i| *i > 0.0) {
                     let rows: Vec<(OwnerIdentity, String, f64)> = g
                         .processes
@@ -404,25 +415,47 @@ impl HostModel {
                 }
             }
         }
-        // Power (CPU package RAPL + GPU ADL/NVML), measured.
+        // Power (CPU package RAPL + GPU ADL/NVML), measured. The wire's `PowerValues` needs every
+        // component, so a block is formed only while both are measured; a missing one is never a
+        // measured 0 W, and a change of availability or source starts the 5 s mean over (review
+        // finding 3). A single measured component is shown locally only (`localPower`).
         let interval_s = s.interval_ns.map(|d| d as f64 / 1e9);
-        let cpu_w = s.power.cpu.ok();
-        let gpu_w = s.power.gpu.ok();
-        if cpu_w.is_some() || gpu_w.is_some() {
-            let mut sources: Vec<&'static str> = vec![];
-            for r in [cpu_w, gpu_w].into_iter().flatten() {
-                if let Some(x) = power_source(&r.source) {
-                    if !sources.contains(&x) {
-                        sources.push(x);
+        let cpu_w = s
+            .power
+            .cpu
+            .ok()
+            .filter(|p| p.watts.is_finite() && p.watts >= 0.0);
+        let gpu_w = s
+            .power
+            .gpu
+            .ok()
+            .filter(|p| p.watts.is_finite() && p.watts >= 0.0);
+        let both = cpu_w.zip(gpu_w);
+        let sources: Vec<&'static str> = match both {
+            Some((c, g)) => {
+                let mut v: Vec<&'static str> = vec![];
+                for x in [power_source(&c.source), power_source(&g.source)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !v.contains(&x) {
+                        v.push(x);
                     }
                 }
+                v
             }
+            None => vec![],
+        };
+        if sources != self.power_sources {
+            self.power = PowerAccumulator::default();
             self.power_sources = sources;
-            if let Some(dt) = interval_s {
+        }
+        if let (Some((c, g)), Some(dt)) = (both, interval_s) {
+            if !self.power_sources.is_empty() {
                 self.power.ingest(
                     PowerValues {
-                        cpu: cpu_w.map_or(0.0, |p| p.watts.max(0.0)),
-                        gpu: gpu_w.map_or(0.0, |p| p.watts.max(0.0)),
+                        cpu: c.watts,
+                        gpu: g.watts,
                         ane: 0.0,
                     },
                     dt,
@@ -436,12 +469,13 @@ impl HostModel {
             let measured = s.unix_ms as f64 / 1000.0 - age / 1000.0;
             if self.disks_measured.is_none_or(|m| measured > m + 0.5) {
                 self.disks_measured = Some(measured);
-                self.readings.set_disks(Self::disks(d), measured);
+                self.readings
+                    .set_disks(thermo_core::mapping::disk_spaces(d), measured);
             }
         }
         // 1 s readings ring + minute files (Home Hub pull API).
-        let memory = s.memory.ok();
-        let mem_used = memory.map(|m| m.in_use.unwrap_or(m.total.saturating_sub(m.available)));
+        let memory = s.memory.ok().filter(|m| m.total > 0);
+        let mem_used = memory.map(thermo_core::mapping::mem_used);
         self.readings.ingest(&ReadingSample {
             unix: s.unix_ms as f64 / 1000.0,
             weight: Some(interval_s.unwrap_or(1.0 / self.hz.max(1) as f64)),
@@ -449,13 +483,14 @@ impl HostModel {
                 .cpu
                 .as_ref()
                 .and_then(|c| finite(c.total.busy, 0.0, 100.0)),
-            gpu: gpu_total,
+            gpu: gpu_reading,
             cpu_temp: cpu_temp.filter(|_| sensors_fresh),
             gpu_temp: gpu_temp.filter(|_| sensors_fresh),
             mem_used: memory.and(mem_used),
             mem_total: memory.map(|m| m.total),
-            power: (cpu_w.is_some() || gpu_w.is_some())
-                .then(|| cpu_w.map_or(0.0, |p| p.watts) + gpu_w.map_or(0.0, |p| p.watts))
+            // The unqualified total only when every component is measured.
+            power: both
+                .map(|(c, g)| c.watts + g.watts)
                 .and_then(|w| finite(w, 0.0, 2000.0)),
             gpu_mem: None,
             gpu_mem_alloc: None,
@@ -473,32 +508,6 @@ impl HostModel {
             .filter(|x| x.kind == kind && x.celsius > 0.0)
             .filter_map(|x| finite(x.celsius, -30.0, 150.0))
             .reduce(f64::max)
-    }
-
-    fn disks(list: &[sys::Disk]) -> Vec<DiskSpace> {
-        list.iter()
-            .take(32)
-            .map(|d| {
-                let name = if d.label.trim().is_empty() {
-                    d.mount.clone()
-                } else {
-                    d.label.clone()
-                };
-                let mut x = DiskSpace::new(
-                    &name.chars().take(64).collect::<String>(),
-                    &d.mount,
-                    &d.fs.chars().take(32).collect::<String>(),
-                    d.total,
-                    d.free,
-                );
-                // The physical disk's identity, like the Mac's BSD device: volumes on one drive
-                // share it (same rule as the CLI's `thermo disks`).
-                x.physical_device = d.physical_disk.map(|n| format!("PhysicalDrive{n}"));
-                x.temperature = d.temperature.and_then(|c| finite(c, -30.0, 150.0));
-                x
-            })
-            .filter(|d| d.validate().is_ok())
-            .collect()
     }
 
     /// One 250 ms attribution frame from the service. Returns false when it was not accepted.
@@ -829,9 +838,17 @@ impl HostModel {
             .ok()
             .and_then(|g| g.total_percent)
             .and_then(|p| finite(p, 0.0, 100.0));
+        // Over the measured scan intervals, ending at the last scan (sample-and-hold at the scan,
+        // like the per-process GPU window), not at the sample.
+        s.gpu_rolling = (self.last_gpu_scan > 0)
+            .then(|| {
+                self.bins
+                    .gpu_window
+                    .average(self.last_gpu_scan, window as u64)
+            })
+            .flatten();
         s.gpu_rolling =
-            thermo_core::readings::percent(self.bins.gpu_window.average(t, window as u64))
-                .and_then(|x| finite(x, 0.0, 100.0));
+            thermo_core::readings::percent(s.gpu_rolling).and_then(|x| finite(x, 0.0, 100.0));
         let sensor_age = last.ages_ms.get("sensors").map(|a| a / 1000.0);
         let fresh = sensor_age.is_none_or(|a| a <= (1.5 / self.hz.max(1) as f64).max(1.0));
         if fresh {
@@ -850,49 +867,29 @@ impl HostModel {
             0.0
         };
         s.history = self.bins.readings();
-        // Memory.
+        // Memory (the shared mapping in thermo_core::mapping, the same rows `thermo sensors` prints).
         if let Some(m) = last.memory.ok().filter(|m| m.total > 0) {
-            let used = m
-                .in_use
-                .unwrap_or(m.total.saturating_sub(m.available))
-                .min(m.total);
             s.memory = Some(MemoryReading {
-                used_bytes: used,
+                used_bytes: thermo_core::mapping::mem_used(m),
                 total_bytes: m.total,
             });
-            let mut b = MemoryBreakdown::new(m.total, used);
-            b.compressed = m.compressed.filter(|c| *c <= m.total);
-            b.cached = m.cached.filter(|c| *c <= m.total);
-            b.free = m.free.filter(|c| *c <= m.total);
-            b.wired = Some(m.kernel_nonpaged).filter(|c| *c > 0 && *c <= m.total);
-            b.swap_used = m.page_file_used;
-            if view.extended_sources {
-                // System RAM the GPUs hold (WDDM shared segment) and their budget for it.
-                if let Some(g) = last.gpu.ok() {
-                    let held: u64 = g
-                        .adapters
-                        .iter()
-                        .filter(|a| !a.software)
-                        .filter_map(|a| a.shared_used)
-                        .sum();
-                    let limit: u64 = g
-                        .adapters
-                        .iter()
-                        .filter(|a| !a.software)
-                        .filter_map(|a| a.shared_total)
-                        .sum();
-                    if limit > 0 {
-                        b.gpu_held = Some(held.min(m.total));
-                        b.gpu_limit = Some(limit.min(m.total));
-                        b.gpu_limit_source = Some("wddm".into());
-                    }
-                }
-            }
-            s.memory_breakdown = Some(b);
+            // System RAM the GPUs hold (WDDM shared segment) and their budget for it, opt-in.
+            let wddm = view
+                .extended_sources
+                .then(|| last.gpu.ok())
+                .flatten()
+                .map(|g| {
+                    let hw = || g.adapters.iter().filter(|a| !a.software);
+                    (
+                        hw().filter_map(|a| a.shared_used).sum::<u64>(),
+                        hw().filter_map(|a| a.shared_total).sum::<u64>(),
+                    )
+                });
+            s.memory_breakdown = thermo_core::mapping::memory_breakdown_with_gpu(m, wddm);
         }
         s.trends = Some(self.readings.trends());
         if let Some(d) = last.disks.ok() {
-            s.disks = Some(Self::disks(d));
+            s.disks = Some(thermo_core::mapping::disk_spaces(d));
         }
         if let Some((w, end)) = &self.top30 {
             let mut w = w.clone();
@@ -922,6 +919,17 @@ impl HostModel {
                 .iter()
                 .find(|g| g.kind == sys::SensorKind::Cpu)
                 .map(|g| g.reason.clone());
+            // UI-only: the non-paged pool (the shared mapping leaves `wired` out) and a single
+            // measured power component when the wire's all-components block cannot be formed.
+            if let Some(m) = last.memory.ok().filter(|m| m.kernel_nonpaged > 0) {
+                v["nonPagedBytes"] = json!(m.kernel_nonpaged);
+            }
+            let watts = |p: &sys::Avail<sys::PowerReading>| {
+                p.ok()
+                    .map(|r| r.watts)
+                    .filter(|w| w.is_finite() && *w >= 0.0)
+            };
+            v["localPower"] = json!({"cpu": watts(&last.power.cpu), "gpu": watts(&last.power.gpu)});
             v["portStatus"] = status.clone();
             if let Some(r) = cpu_gap {
                 v["portStatus"]["cpuTemperatureReason"] = json!(r);
@@ -1094,6 +1102,7 @@ pub(crate) mod tests {
                 free: 1 << 40,
                 used: 1 << 40,
                 temperature: Some(55.0),
+                physical_disk: Some(0),
                 ..Default::default()
             }]),
             sensors: vec![
@@ -1372,13 +1381,228 @@ pub(crate) mod tests {
                 .as_deref(),
             Some("wddm")
         );
-        assert!(s.validate(None).is_err(), "a 0.14 Mac rejects it");
+        assert!(
+            s.validate_rules(None, Rules::MAC_0_14).is_err(),
+            "a 0.14 Mac rejects it"
+        );
         s.validate_rules(None, Rules::MAC_0_15).unwrap();
         // Pull API.
         let r = m.samples(None, 600);
         r.validate().unwrap();
         assert!(r.readings.len() >= 8);
         assert!(m.disks_reply().disks.len() == 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn model_tagged(cores: u32, tag: &str) -> (HostModel, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("thermo-adapter-{}-{tag}", std::process::id()));
+        let mut m = HostModel::new(
+            "0F8E6C3A-5B1D-4C2E-9A7F-112233445566".into(),
+            "TEST-PC".into(),
+            dir.clone(),
+        );
+        m.set_topology(&topology(cores));
+        (m, dir)
+    }
+
+    fn unavailable() -> Avail<PowerReading> {
+        Avail::unavailable("no RAPL counter")
+    }
+
+    /// Review finding 3: a missing power component is never a measured 0 W — no block, no total in
+    /// the readings, and a component that disappears mid-window restarts the 5 s mean.
+    #[test]
+    fn missing_power_component_is_not_zero_watts() {
+        for (case, cpu_ok, gpu_ok) in [("gpu-only", false, true), ("cpu-only", true, false)] {
+            let (mut m, dir) = model_tagged(8, case);
+            for i in 0..40u64 {
+                let mut x = sample(i, 5_000_000_000 + i * 250_000_000, 8);
+                if !cpu_ok {
+                    x.power.cpu = unavailable();
+                }
+                if !gpu_ok {
+                    x.power.gpu = unavailable();
+                }
+                m.ingest_sample(&x, 50.0 + i as f64 * 0.25);
+            }
+            let s = m.snapshot(&view(5, vec![], false, true)).unwrap();
+            assert!(s.power.is_none(), "{case}: no all-components block");
+            assert!(
+                m.samples(None, 600)
+                    .readings
+                    .iter()
+                    .all(|r| r.power.is_none()),
+                "{case}: no partial total"
+            );
+            let ui = m
+                .ui_json(&view(5, vec![], false, true), &json!({}))
+                .unwrap();
+            assert_eq!(
+                ui["localPower"]["cpu"],
+                if cpu_ok { json!(60.0) } else { Value::Null },
+                "{case}"
+            );
+            assert_eq!(
+                ui["localPower"]["gpu"],
+                if gpu_ok { json!(120.0) } else { Value::Null },
+                "{case}"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        // Both measured, then the CPU reading disappears halfway through the 5 s window.
+        let (mut m, dir) = model_tagged(8, "power-drop");
+        for i in 0..40u64 {
+            m.ingest_sample(
+                &sample(i, 5_000_000_000 + i * 250_000_000, 8),
+                50.0 + i as f64 * 0.25,
+            );
+        }
+        let p = m
+            .snapshot(&view(5, vec![], false, true))
+            .unwrap()
+            .power
+            .unwrap();
+        assert_eq!(p.values.map(|v| (v.cpu, v.gpu)), Some((60.0, 120.0)));
+        for i in 40..50u64 {
+            let mut x = sample(i, 5_000_000_000 + i * 250_000_000, 8);
+            x.power.cpu = unavailable();
+            m.ingest_sample(&x, 50.0 + i as f64 * 0.25);
+        }
+        let s = m.snapshot(&view(5, vec![], false, true)).unwrap();
+        assert!(
+            s.power.as_ref().is_none_or(|p| p.values.is_none()),
+            "{:?}",
+            s.power
+        );
+        // Measured 0 W stays a measurement.
+        let (mut m0, dir0) = model_tagged(8, "power-zero");
+        for i in 0..40u64 {
+            let mut x = sample(i, 5_000_000_000 + i * 250_000_000, 8);
+            if let Avail::Ok(r) = &mut x.power.gpu {
+                r.watts = 0.0;
+            }
+            m0.ingest_sample(&x, 50.0 + i as f64 * 0.25);
+        }
+        let v = m0
+            .snapshot(&view(5, vec![], false, true))
+            .unwrap()
+            .power
+            .unwrap()
+            .values
+            .unwrap();
+        assert_eq!((v.cpu, v.gpu), (60.0, 0.0));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir0);
+    }
+
+    /// Review finding 4: total GPU is a rate over the GPU scan interval; rolling and the 10 s
+    /// columns put it in that interval (0 → 100 → 0 at 1/2/4 Hz, across a column boundary).
+    #[test]
+    fn gpu_total_lands_in_its_measured_interval() {
+        for hz in [1u64, 2, 4] {
+            let (mut m, dir) = model_tagged(8, &format!("gpu-{hz}"));
+            let dt = 1_000_000_000 / hz;
+            // Start 4 s before a 10 s boundary; GPU scans once a second, 100 % during [t0+4, t0+8).
+            let t0 = 96_000_000_000u64;
+            let mut last = None;
+            for i in 0..(12 * hz) {
+                let t = t0 + i * dt;
+                let mut x = sample(i, t, 8);
+                x.interval_ns = (i > 0).then_some(dt);
+                let on_scan = (t - t0).is_multiple_of(1_000_000_000);
+                let sec = (t - t0) / 1_000_000_000; // the scan at `sec` measured [sec-1, sec)
+                let busy = (5..=8).contains(&sec);
+                let pct = if busy { 100.0 } else { 0.0 };
+                if let Avail::Ok(g) = &mut x.gpu {
+                    g.total_percent = Some(pct);
+                    g.interval_ms = Some(1000.0);
+                    g.processes[0].percent = pct;
+                }
+                x.ages_ms
+                    .insert("gpu".into(), ((t - t0) % 1_000_000_000) as f64 / 1e6);
+                m.ingest_sample(&x, 100.0 + (t - t0) as f64 / 1e9);
+                if on_scan && sec == 8 {
+                    let s = m.snapshot(&view(1, vec![], false, false)).unwrap();
+                    assert_eq!(s.gpu, Some(100.0), "hz {hz}");
+                    assert_eq!(
+                        s.gpu_rolling,
+                        Some(100.0),
+                        "hz {hz}: 1 s rolling of a fully busy second"
+                    );
+                    let game = s
+                        .gpu_windows
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .find(|w| w.seconds == 1)
+                        .unwrap();
+                    assert!((game.consumers[0].percent - 100.0).abs() < 1e-9);
+                    let five = m.snapshot(&view(5, vec![], false, false)).unwrap();
+                    assert!(
+                        (five.gpu_rolling.unwrap() - 80.0).abs() < 1e-9,
+                        "hz {hz}: 4 busy of 5 s"
+                    );
+                }
+                last = Some(t);
+            }
+            let _ = last;
+            // Columns: [90,100) holds 0 % except [99,100)? busy = [t0+4, t0+8) = [100, 104) s.
+            let h = m.bins.readings();
+            let col = |id: u64| h.iter().find(|r| r.id == id).and_then(|r| r.gpu);
+            assert_eq!(
+                col(9),
+                Some(0.0),
+                "hz {hz}: nothing busy before the boundary"
+            );
+            let c10 = col(10).unwrap();
+            // [100,108): 4 s busy of the 7 covered seconds so far.
+            assert!(
+                (c10 - 400.0 / 7.0).abs() < 1e-6,
+                "hz {hz}: column 10 = {c10}"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Review finding 8: snapshot, pull API and the CLI use one mapping for disks and memory.
+    #[test]
+    fn disks_and_memory_use_the_shared_mapping() {
+        let (mut m, dir) = model_tagged(8, "mapping");
+        let mut x = sample(1, 5_000_000_000, 8);
+        if let Avail::Ok(d) = &mut x.disks {
+            d[0].device = Some("Samsung SSD".into());
+            d[0].label = "Data".into();
+            d.push(Disk {
+                mount: "E:\\".into(),
+                total: 0,
+                ..Default::default()
+            });
+        }
+        m.ingest_sample(&x, 10.0);
+        let raw_disks = x.disks.ok().unwrap();
+        let raw_mem = x.memory.ok().unwrap();
+        let s = m.snapshot(&view(5, vec![], false, false)).unwrap();
+        assert_eq!(
+            s.disks.as_ref().unwrap(),
+            &thermo_core::mapping::disk_spaces(raw_disks)
+        );
+        assert_eq!(s.disks.as_ref().unwrap()[0].name, "Samsung SSD");
+        assert_eq!(
+            m.disks_reply().disks,
+            thermo_core::mapping::disk_spaces(raw_disks)
+        );
+        assert_eq!(
+            s.memory_breakdown,
+            thermo_core::mapping::memory_breakdown(raw_mem)
+        );
+        assert_eq!(
+            s.memory.unwrap().used_bytes,
+            thermo_core::mapping::mem_used(raw_mem)
+        );
+        let ui = m
+            .ui_json(&view(5, vec![], false, false), &json!({}))
+            .unwrap();
+        assert_eq!(ui["nonPagedBytes"], json!(1u64 << 30));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

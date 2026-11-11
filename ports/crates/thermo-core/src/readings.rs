@@ -51,6 +51,9 @@ pub struct Stat {
     pub sum: f64,
     pub weight: f64,
     pub max: Option<f64>,
+    /// Smallest and largest value averaged (not `max`, which `add_average` takes from the maxima).
+    low: Option<f64>,
+    high: Option<f64>,
 }
 
 impl Stat {
@@ -61,6 +64,11 @@ impl Stat {
         self.sum += x * w;
         self.weight += w;
         self.max = Some(self.max.map_or(x, |m| m.max(x)));
+        self.bound(x);
+    }
+    fn bound(&mut self, x: f64) {
+        self.low = Some(self.low.map_or(x, |l| l.min(x)));
+        self.high = Some(self.high.map_or(x, |h| h.max(x)));
     }
     pub fn add_average(&mut self, x: Option<f64>, m: Option<f64>, w: f64) {
         let Some(x) = x.filter(|x| x.is_finite()) else {
@@ -71,20 +79,33 @@ impl Stat {
         }
         self.sum += x * w;
         self.weight += w;
+        self.bound(x);
         if let Some(m) = m.filter(|m| m.is_finite()) {
             self.max = Some(self.max.map_or(m, |old| old.max(m)));
         }
     }
+    /// Swift 0.15.1 `Stat.mean`: a weighted mean lies between its smallest and largest value, but
+    /// with fractional weights (jittered 250 ms samples) `sum / weight` can land one ulp outside —
+    /// 100 % for a whole second gave 100.00000000000001, which every 0…100 validator rejects. The
+    /// rounding is clamped back (Mac commit dca487b). Covers seconds, minutes, trends, temperatures
+    /// and power alike.
     pub fn mean(&self) -> Option<f64> {
-        (self.weight > 0.0).then(|| self.sum / self.weight)
+        if self.weight <= 0.0 {
+            return None;
+        }
+        let m = self.sum / self.weight;
+        Some(match (self.low, self.high) {
+            (Some(l), Some(h)) => m.max(l).min(h),
+            _ => m,
+        })
     }
 }
 
 /// A time-weighted mean of values in 0…100 can land a few ULPs above 100 (`100.00000000000001`
 /// for a GPU at 100 %); every validator — the Mac's included — rejects that, and with it the whole
 /// snapshot or reply. Only floating-point dust is clamped (as `history::bounded_percent_mean`); a
-/// real out-of-range value stays and is rejected. Thermo 0.14 for Mac has this bug in its own
-/// `TrendRing` (`gpuPeak` of a one-second mean): see Reports/ports/phase2a-integration.md.
+/// real out-of-range value stays and is rejected. Readings use the producer-side clamp in
+/// [`Stat::mean`] (Mac 0.15.1); this is for the other rolling means (counter window, GPU window).
 pub fn percent(v: Option<f64>) -> Option<f64> {
     v.map(|x| {
         if x.is_finite() && (100.0..=100.0 + 1e-7).contains(&x) {
@@ -192,9 +213,9 @@ impl SecondAggregator {
         }
         let mut r = Reading::new(second as f64, self.n.min(8));
         r.covered = Some(2f64.min((self.covered * 1000.0).round() / 1000.0));
-        r.cpu = percent(self.cpu.mean());
+        r.cpu = self.cpu.mean();
         r.cpu_max = self.cpu.max;
-        r.gpu = percent(self.gpu.mean());
+        r.gpu = self.gpu.mean();
         r.gpu_max = self.gpu.max;
         r.cpu_temp = self.cpu_temp.mean();
         r.cpu_temp_max = self.cpu_temp.max;
@@ -378,9 +399,9 @@ impl MinuteAggregator {
             return None;
         }
         let mut row = MinuteRow::new(minute as f64 * 60.0, self.seconds.min(61));
-        row.cpu = percent(self.cpu.mean());
+        row.cpu = self.cpu.mean();
         row.cpu_max = self.cpu.max;
-        row.gpu = percent(self.gpu.mean());
+        row.gpu = self.gpu.mean();
         row.gpu_max = self.gpu.max;
         row.cpu_temp = self.cpu_temp.mean();
         row.cpu_temp_max = self.cpu_temp.max;
@@ -633,9 +654,9 @@ impl TrendRing {
         s[2].add(r.mem_used.map(|x| x as f64), 1.0);
         s[3].add(r.gpu_mem_alloc.map(|x| x as f64), 1.0);
         s[4].add(r.gpu_mem.map(|x| x as f64), 1.0);
-        p.cpu = percent(s[0].mean());
+        p.cpu = s[0].mean();
         p.cpu_peak = s[0].max;
-        p.gpu = percent(s[1].mean());
+        p.gpu = s[1].mean();
         p.gpu_peak = s[1].max;
         p.memory_used = s[2].mean().map(|x| x as u64);
         p.gpu_held = s[3].mean().map(|x| x as u64);
@@ -772,5 +793,78 @@ mod percent_tests {
             Some(100.1),
             "a real excess is kept (and rejected)"
         );
+    }
+}
+
+#[cfg(test)]
+mod stat_clamp_tests {
+    use super::*;
+
+    /// Mac 0.15.1 (dca487b): every weighted mean stays within its inputs — CPU/GPU %, temperatures
+    /// and power, in seconds, minute rows and trends. Jittered 4 Hz weights of a constant value
+    /// must give exactly that value.
+    #[test]
+    fn constant_inputs_give_exactly_that_mean() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            0.248 + (seed % 4000) as f64 / 1e6
+        };
+        let mut outside = 0;
+        for x in [100.0, 61.0, 126.7, 0.3, 59.43] {
+            for _ in 0..2000 {
+                let mut st = Stat::default();
+                for _ in 0..4 {
+                    st.add(Some(x), next());
+                }
+                let m = st.mean().unwrap();
+                outside += (m != x) as u32;
+                let mut avg = Stat::default();
+                avg.add_average(Some(x), Some(x), next());
+                avg.add_average(Some(x), Some(x), next());
+                assert_eq!(avg.mean(), Some(x));
+            }
+        }
+        assert_eq!(outside, 0);
+        // Through the engine: seconds, minute rows and trends of temperatures and power.
+        let dir = std::env::temp_dir().join(format!("thermo-stat-{}", std::process::id()));
+        let mut e = ReadingsEngine::new(&dir);
+        let mut t = 1_800_000_000.0;
+        let mut rows = vec![];
+        while t < 1_800_000_000.0 + 130.0 {
+            let w = next();
+            let mut s = Sample::at(t);
+            s.weight = Some(w);
+            s.gpu = Some(100.0);
+            s.gpu_temp = Some(61.0);
+            s.cpu_temp = Some(59.43);
+            s.power = Some(126.7);
+            if let Some(r) = e.ingest(&s) {
+                rows.push(r);
+            }
+            t += w;
+        }
+        let r = e.samples(None, "A1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF", 600, t);
+        for x in &r.readings {
+            assert_eq!(
+                (x.gpu, x.gpu_temp, x.cpu_temp, x.power),
+                (Some(100.0), Some(61.0), Some(59.43), Some(126.7))
+            );
+        }
+        assert!(!rows.is_empty());
+        for row in &rows {
+            row.validate().unwrap();
+            assert_eq!(
+                (row.gpu, row.gpu_temp, row.power),
+                (Some(100.0), Some(61.0), Some(126.7))
+            );
+        }
+        for p in e.trends() {
+            p.validate().unwrap();
+            assert_eq!((p.gpu, p.gpu_peak), (Some(100.0), Some(100.0)));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

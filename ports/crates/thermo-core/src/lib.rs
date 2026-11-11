@@ -10,6 +10,7 @@
 //! | [`rolling`] | `ThermoApp/Rolling.swift`, `ThermoCore/CounterWindow.swift`, `ThermoCore/TraceDemand.swift` |
 //! | [`history`] | `HistoryBin` (`ThermoApp/Models.swift`) and the bin + snapshot logic of `ThermoApp/Telemetry.swift` |
 //! | [`clock`] | `ContinuousTime` |
+//! | [`mapping`] | collector disk / memory → wire rows (`DiskSampler`, `MemoryBreakdown.capture`), one definition for app and CLI |
 //! | [`monitoring`] | `PowerAccumulator`, `GPUProcessWindow` (rate sources) |
 //! | [`overview`] | `AccountOverview` (Settings → Users & devices) |
 //! | [`paths`] | per-user Sharing and History directories (app + CLI) |
@@ -20,6 +21,7 @@
 pub mod accounts;
 pub mod clock;
 pub mod history;
+pub mod mapping;
 pub mod monitoring;
 pub mod overview;
 pub mod paths;

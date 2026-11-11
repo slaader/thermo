@@ -532,9 +532,35 @@ fn handle_args(app: &AppHandle, args: &[String], first: bool) {
     }
 }
 
+/// A duration flag in seconds: None when absent; an error for a malformed, non-finite, zero,
+/// negative or too large value (review finding 6: `NaN` used to reach `Duration::from_secs_f64`
+/// and panic). The app refuses such a command line with exit code 2 before it starts anything.
+fn duration_flag(args: &[String], flag: &str, max: f64) -> Result<Option<f64>, String> {
+    let Some(i) = args.iter().position(|a| a == flag) else {
+        return Ok(None);
+    };
+    let text = args
+        .get(i + 1)
+        .ok_or_else(|| format!("{flag} needs a number of seconds"))?;
+    match text.trim().parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 && v <= max => Ok(Some(v)),
+        _ => Err(format!(
+            "{flag} {text}: expected a number of seconds in (0, {max}]"
+        )),
+    }
+}
+
+/// Every numeric flag of the command line, checked up front.
+fn check_numeric_flags(args: &[String]) -> Result<(), String> {
+    duration_flag(args, "--seconds", 3_600.0)?;
+    duration_flag(args, "--exit-after", 86_400.0)?;
+    Ok(())
+}
+
 /// The headless verification flags of the first instance (see the module docs).
 fn headless(app: &AppHandle, args: &[String]) {
-    if let Some(secs) = value(args, "--exit-after").and_then(|v| v.parse::<f64>().ok()) {
+    // Validated in main() before anything started (`duration_flag`): present = finite, in range.
+    if let Some(secs) = duration_flag(args, "--exit-after", 86_400.0).ok().flatten() {
         let h = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs_f64(secs));
@@ -562,8 +588,9 @@ fn headless(app: &AppHandle, args: &[String]) {
         None
     };
     let (user, pin) = (value(args, "--username"), value(args, "--accept-pin"));
-    let seconds = value(args, "--seconds")
-        .and_then(|v| v.parse::<f64>().ok())
+    let seconds = duration_flag(args, "--seconds", 3_600.0)
+        .ok()
+        .flatten()
         .unwrap_or(15.0);
     let remove = args.iter().any(|a| a == "--then-remove");
     let app = app.clone();
@@ -751,10 +778,12 @@ fn sampler(app: AppHandle) {
             ),
             None => state.remotes.subscribe("", None, false, None),
         }
+        // The selected host's data or its pending state — never the previously shown host's
+        // (review finding 7).
         let shown: Option<Value> = if selected == "local" {
             local.clone()
         } else {
-            state.remotes.snapshot_json(&selected)
+            Some(state.remotes.shown_json(&selected))
         };
         if let Ok(mut subs) = state.subscribers.lock() {
             subs.retain(|(label, _)| app.get_webview_window(label).is_some());
@@ -783,9 +812,7 @@ fn sampler(app: AppHandle) {
             }
         }
         if let Ok(mut l) = state.latest.lock() {
-            if shown.is_some() {
-                *l = shown;
-            }
+            *l = shown;
         }
         ui::expire_flyout(&app);
         if let Ok(mut m) = state.loop_ms.lock() {
@@ -922,17 +949,35 @@ fn offline_tool(args: &[String]) -> Option<i32> {
 }
 
 /// The local host (Windows collector) unless simulating; the stable host ID of this PC.
-fn local_host(settings: &Settings, private: &PrivateDir) -> (Option<LocalHost>, Option<String>) {
-    let simulate = std::env::args().any(|a| a == "--simulate") || !cfg!(windows);
-    if simulate {
-        return (None, None);
-    }
+/// Why the local host could not be opened (review finding 5).
+#[derive(Debug, PartialEq)]
+enum OpenError {
+    /// `instance.lock` stayed held: another Thermo (any logon session) or a CLI pairing change.
+    Busy,
+    /// The lock could not be taken at all (fail closed).
+    Lock(String),
+}
+
+/// `instance.lock` first — before config.json is read, created or saved — waiting up to `wait` for
+/// a CLI pairing change to finish, then the local host (stable host ID, model, control). Nothing
+/// that owns the sharing files starts without the lifetime lock.
+fn open_local(
+    settings: &Settings,
+    private: &PrivateDir,
+    history: PathBuf,
+    wait: Duration,
+) -> Result<(LocalHost, String, std::fs::File), OpenError> {
+    let deadline = Instant::now() + wait;
+    let lock = loop {
+        match private.lock_instance() {
+            Ok(Some(f)) => break f,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(250)),
+            Ok(None) => return Err(OpenError::Busy),
+            Err(e) => return Err(OpenError::Lock(e.to_string())),
+        }
+    };
     // A stable host ID needs config.json: create it (sharing off) if this PC has none yet.
-    let config = private
-        .prepare()
-        .map_err(|e| e.to_string())
-        .and_then(|_| private.load_config().map_err(|e| e.to_string()));
-    let host_id = match config {
+    let host_id = match private.load_config() {
         Ok(c) => {
             if !private.config_path().exists() {
                 if let Err(e) = private.save_config(&c) {
@@ -946,22 +991,26 @@ fn local_host(settings: &Settings, private: &PrivateDir) -> (Option<LocalHost>, 
             thermo_core::accounts::new_uuid()
         }
     };
-    let history = thermo_core::paths::history_dir().unwrap_or_else(|| PathBuf::from("History"));
     let _ = std::fs::create_dir_all(&history);
     let mut model = HostModel::new(host_id.clone(), String::new(), history);
     model.hz = settings.sample_hz;
     let control = Control::new(settings.sample_hz, settings.trace_always);
-    (
-        Some(LocalHost {
+    Ok((
+        LocalHost {
             model: Arc::new(Mutex::new(model)),
             control,
-        }),
-        Some(host_id),
-    )
+        },
+        host_id,
+        lock,
+    ))
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Err(e) = check_numeric_flags(&args) {
+        eprintln!("thermo-app: {e}");
+        std::process::exit(2);
+    }
     if let Some(code) = offline_tool(&args) {
         std::process::exit(code);
     }
@@ -1019,21 +1068,19 @@ fn main() {
             let private = PrivateDir::new(
                 thermo_core::paths::sharing_dir().unwrap_or_else(|| dir.join("Sharing")),
             );
-            let (local, host_id) = local_host(&settings, &private);
-            let instance = if local.is_some() {
-                match private.lock_instance() {
-                    Ok(Some(f)) => Some(f),
-                    Ok(None) => {
-                        log("instance.lock is held by another Thermo or a CLI pairing change");
-                        None
-                    }
+            let simulate = std::env::args().any(|a| a == "--simulate") || !cfg!(windows);
+            let (local, host_id, instance) = if simulate {
+                (None, None, None)
+            } else {
+                let history = thermo_core::paths::history_dir().unwrap_or_else(|| dir.join("History"));
+                match open_local(&settings, &private, history, Duration::from_secs(30)) {
+                    Ok((l, id, lock)) => (Some(l), Some(id), Some(lock)),
                     Err(e) => {
-                        log(&format!("instance.lock: {e}"));
-                        None
+                        // Never run the collector/sharing side without the lifetime lock.
+                        log(&format!("cannot start: {e:?} on {} (another Thermo or a `thermo` pairing change holds it)", private.instance_lock_path().display()));
+                        std::process::exit(if e == OpenError::Busy { 5 } else { 1 });
                     }
                 }
-            } else {
-                None
             };
             let sim: Option<Mutex<Box<dyn DataSource>>> = if local.is_none() {
                 let mut s: Box<dyn DataSource> = Box::new(sim::Simulator::new());
@@ -1133,4 +1180,96 @@ fn main() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Review finding 6 (app): NaN, infinities, garbage, zero and negative durations are refused
+    /// (exit 2 in main) instead of panicking in `Duration::from_secs_f64`.
+    #[test]
+    fn duration_flags_are_checked() {
+        for bad in [
+            "NaN", "nan", "inf", "-inf", "1e400", "abc", "", "0", "-5", "3601",
+        ] {
+            let a = args(&["thermo-app", "--host-live", "x", "--seconds", bad]);
+            assert!(check_numeric_flags(&a).is_err(), "--seconds {bad:?}");
+            let a = args(&["thermo-app", "--exit-after", bad]);
+            if bad != "3601" {
+                assert!(check_numeric_flags(&a).is_err(), "--exit-after {bad:?}");
+            }
+        }
+        assert!(check_numeric_flags(&args(&["thermo-app", "--seconds"])).is_err());
+        assert_eq!(
+            duration_flag(&args(&["a", "--seconds", "15"]), "--seconds", 3600.0),
+            Ok(Some(15.0))
+        );
+        assert_eq!(
+            duration_flag(&args(&["a", "--seconds", "3600"]), "--seconds", 3600.0),
+            Ok(Some(3600.0))
+        );
+        assert_eq!(duration_flag(&args(&["a"]), "--seconds", 3600.0), Ok(None));
+        // Whatever passed the check converts without a panic.
+        for ok in ["0.001", "15", "86400"] {
+            let v = duration_flag(&args(&["a", "--exit-after", ok]), "--exit-after", 86_400.0)
+                .unwrap()
+                .unwrap();
+            let _ = Duration::from_secs_f64(v);
+        }
+    }
+
+    /// Review finding 5: while `instance.lock` is held (a CLI pairing change, or an app in another
+    /// logon session) the app neither reads nor creates config.json, and starts nothing.
+    #[test]
+    fn local_host_waits_for_the_instance_lock() {
+        let root = std::env::temp_dir().join(format!("thermo-open-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let private = PrivateDir::new(root.join("Sharing"));
+        let held = private
+            .lock_instance()
+            .unwrap()
+            .expect("test holds the lock");
+        let settings = Settings::default();
+        let t = Instant::now();
+        let r = open_local(
+            &settings,
+            &private,
+            root.join("History"),
+            Duration::from_millis(600),
+        );
+        assert_eq!(r.err(), Some(OpenError::Busy));
+        assert!(
+            t.elapsed() >= Duration::from_millis(500),
+            "it waited for the holder"
+        );
+        assert!(
+            !private.config_path().exists(),
+            "config.json untouched while the lock is held"
+        );
+        assert!(!root.join("History").exists());
+        // A second app instance on the same data directory is refused the same way.
+        drop(held);
+        let (_, id, lock) =
+            open_local(&settings, &private, root.join("History"), Duration::ZERO).unwrap();
+        assert!(private.config_path().exists());
+        let second = open_local(&settings, &private, root.join("History"), Duration::ZERO);
+        assert_eq!(second.err(), Some(OpenError::Busy));
+        drop(lock);
+        let (_, id2, _) =
+            open_local(&settings, &private, root.join("History"), Duration::ZERO).unwrap();
+        assert_eq!(id, id2, "stable host ID");
+        // Acquisition error (the sharing directory is a file): fail closed.
+        let bad = PrivateDir::new(root.join("not-a-dir"));
+        std::fs::write(root.join("not-a-dir"), b"x").unwrap();
+        assert!(matches!(
+            open_local(&settings, &bad, root.join("H2"), Duration::ZERO),
+            Err(OpenError::Lock(_))
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

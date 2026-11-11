@@ -189,8 +189,21 @@ addEventListener("keydown", (e) => {
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { applyChrome(settings); schedule(); });
 
 // MARK: data
+/** The selected host has no data yet (Rust `Remotes::pending_json`): its name and state only. */
+interface Pending { pending: true; host: { id: string; name: string }; portStatus?: { state?: string; stateEn?: string } }
+function showPending(p: Pending): void {
+  if (latest) { presentation.select(undefined); selectCore(undefined); presentation.coreHistory = undefined; }
+  latest = undefined;
+  const state = tr(p.portStatus?.state ?? "", p.portStatus?.stateEn ?? p.portStatus?.state ?? "") || tr("Připojování…", "Connecting…");
+  dash.clear(`${p.host.name || tr("Hostitel", "Host")} · ${state}`);
+  texts();
+  schedule();
+}
 function accept(textValue: string): void {
-  const s = parseWire<SharedSnapshot>(textValue);
+  const raw = parseWire<SharedSnapshot | Pending>(textValue);
+  if ("pending" in raw && raw.pending) { showPending(raw); return; }
+  const s = raw as SharedSnapshot;
+  dash.pending = undefined;
   const hostChanged = s.host.id !== latest?.host.id || s.host.name !== latest?.host.name;
   if (hostChanged && latest) { presentation.select(undefined); selectCore(undefined); presentation.coreHistory = undefined; }
   latest = s;
@@ -206,6 +219,11 @@ await api.onSettings((next) => {
   language.set(next.language); rate.set(next.sampleHz); windows.set(next.windowSeconds);
   const hostChanged = hosts.selected !== next.selectedHost;
   hosts.selected = next.selectedHost;
+  // Another host: never keep showing the previous one's measurements until its data arrives.
+  if (hostChanged && latest && latest.host.id !== next.selectedHost) {
+    const name = hosts.hosts.find((h) => h.hostID === next.selectedHost)?.name ?? hosts.local.name;
+    showPending({ pending: true, host: { id: next.selectedHost, name } });
+  }
   if (languageChanged || hostChanged) texts();
   refresh();
 });

@@ -76,6 +76,11 @@ export interface SharedSnapshot {
   sampleHz?: number;
   /** UI-local (never on the wire): GPU junction sensor, °C. */
   gpuHotspotTemperature?: number;
+  /** UI-local (never on the wire): one measured power component, when the wire's all-components
+   *  `power` block cannot be formed (e.g. GPU power without a CPU RAPL counter). null = unavailable. */
+  localPower?: { cpu?: number | null; gpu?: number | null };
+  /** UI-local (never on the wire): Windows non-paged pool, bytes. */
+  nonPagedBytes?: number;
   /** UI-local (never on the wire): where this snapshot came from and why a breakdown is missing. */
   portStatus?: PortStatus;
 }

@@ -352,21 +352,26 @@ impl System for RealSystem {
         find_on_path(&["thermo.exe"])
     }
 
-    fn set_echo(&self, on: bool) -> bool {
+    fn suppress_echo(&self) -> Result<EchoGuard, String> {
         unsafe {
-            let Ok(h) = GetStdHandle(STD_INPUT_HANDLE) else {
-                return false;
-            };
-            let mut mode = CONSOLE_MODE::default();
-            if GetConsoleMode(h, &mut mode).is_err() {
-                return false;
+            let h = GetStdHandle(STD_INPUT_HANDLE).map_err(|e| format!("GetStdHandle: {e}"))?;
+            if h.is_invalid() || h.0.is_null() {
+                return Err("stdin has no handle".into());
             }
-            let next = if on {
-                mode.0 | ENABLE_ECHO_INPUT.0
-            } else {
-                mode.0 & !ENABLE_ECHO_INPUT.0
-            };
-            SetConsoleMode(h, CONSOLE_MODE(next)).is_ok()
+            let mut old = CONSOLE_MODE::default();
+            GetConsoleMode(h, &mut old)
+                .map_err(|e| format!("stdin is not a Windows console ({e})"))?;
+            SetConsoleMode(h, CONSOLE_MODE(old.0 & !ENABLE_ECHO_INPUT.0))
+                .map_err(|e| format!("SetConsoleMode: {e}"))?;
+            // From here on the exact previous mode is restored on every path.
+            let guard = EchoGuard::new(move || {
+                let _ = SetConsoleMode(h, old);
+            });
+            let mut now = CONSOLE_MODE::default();
+            if GetConsoleMode(h, &mut now).is_err() || now.0 & ENABLE_ECHO_INPUT.0 != 0 {
+                return Err("echo is still on after SetConsoleMode".into());
+            }
+            Ok(guard)
         }
     }
 

@@ -21,6 +21,8 @@ struct Fake {
     pipe: PipeState,
     firewall: FirewallState,
     path: Option<String>,
+    /// Some = echo suppression works and is logged ("off", "restored"); None = it fails.
+    echo: Option<std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>>,
 }
 
 impl System for Fake {
@@ -46,8 +48,12 @@ impl System for Fake {
     fn cli_on_path(&self) -> Option<String> {
         self.path.clone()
     }
-    fn set_echo(&self, _on: bool) -> bool {
-        false
+    fn suppress_echo(&self) -> Result<EchoGuard, String> {
+        let Some(log) = self.echo.clone() else {
+            return Err("GetConsoleMode failed (test console)".into());
+        };
+        log.borrow_mut().push("off");
+        Ok(EchoGuard::new(move || log.borrow_mut().push("restored")))
     }
     fn computer_name(&self) -> String {
         "TEST-PC".into()
@@ -1379,4 +1385,224 @@ fn hosts_login_to_nothing_fails_with_2() {
         .code,
         2
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review phase 2, finding 2: a password is never read from a terminal with echo on
+// ---------------------------------------------------------------------------------------------
+
+/// Runs with stdin claimed to be a terminal; returns the result and how many input bytes were read.
+fn run_interactive(root: &Path, system: &dyn System, args: &[&str], stdin: &str) -> (Out, u64) {
+    let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut input = std::io::Cursor::new(stdin.as_bytes().to_vec());
+    let mut ctx = Ctx {
+        out: &mut out,
+        err: &mut err,
+        input: &mut input,
+        interactive: true,
+        paths: Ok(thermo_cli::Paths::under(root)),
+        system,
+        legacy: false,
+    };
+    let code = thermo_cli::run(&argv, &mut ctx);
+    drop(ctx);
+    let consumed = input.position();
+    (
+        Out {
+            code,
+            out: String::from_utf8(out).unwrap(),
+            err: String::from_utf8(err).unwrap(),
+        },
+        consumed,
+    )
+}
+
+#[test]
+fn terminal_password_is_refused_when_echo_cannot_be_disabled() {
+    let r = Root::new("noecho");
+    let f = Fake::default(); // its console refuses echo suppression
+    for args in [
+        &["accounts", "add", "homehub"][..],
+        &["--add-account", "homehub"],
+    ] {
+        let (o, consumed) = run_interactive(&r.0, &f, args, "correct horse 1\n");
+        assert_eq!(o.code, 2, "{args:?}: {}", o.err);
+        assert_eq!(consumed, 0, "{args:?}: the password must not be read");
+        assert!(o.err.contains("echo"), "{args:?}: {}", o.err);
+        assert!(!r.sharing().accounts_path().exists(), "{args:?}");
+    }
+    // hosts login: the fingerprint step may run, the password-bearing login must not.
+    let srv = TestServer::start();
+    let (port, pin) = (srv.port(), srv.server.pin().to_string());
+    let before = srv.server.config().clients.len();
+    let (o, consumed) = run_interactive(
+        &r.0,
+        &f,
+        &[
+            "hosts",
+            "login",
+            "127.0.0.1",
+            "--port",
+            &port,
+            "--username",
+            "cli-interop",
+            "--accept-pin",
+            &pin,
+        ],
+        "correct horse battery\n",
+    );
+    assert_eq!(o.code, 2, "{}", o.err);
+    assert_eq!(consumed, 0);
+    assert!(o.err.contains("echo"), "{}", o.err);
+    assert!(!r.sharing().config_path().exists(), "nothing saved");
+    assert_eq!(srv.server.config().clients.len(), before, "no token issued");
+    // Redirected stdin (not a terminal) still works without any console call.
+    let o = run_with(
+        &r.0,
+        &f,
+        &["accounts", "add", "homehub"],
+        "correct horse 1\n",
+    );
+    assert_eq!(o.code, 0, "{}", o.err);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review phase 2, finding 6: numeric options are finite and in range, checked before any network
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn numeric_options_are_validated_before_any_network() {
+    let r = Root::new("numbers");
+    // A saved peer on a port nothing listens on: a test that got past validation would run.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut c = ShareConfig::new(HOST.into());
+    let mut p = invite(MINI, "mini");
+    p.hostname = "127.0.0.1".into();
+    p.port = port as i64;
+    c.peers = vec![p];
+    r.sharing().save_config(&c).unwrap();
+    let ps = port.to_string();
+    let mut cases: Vec<Vec<&str>> = vec![];
+    for v in [
+        "NaN", "nan", "inf", "-inf", "infinity", "abc", "", "0", "-5", "4.9", "601", "1e400",
+    ] {
+        cases.push(vec!["hosts", "test", "mini", "--seconds", v]);
+    }
+    for v in ["NaN", "abc", "0", "-1", "1.5", "99999999999"] {
+        cases.push(vec!["hosts", "test", "mini", "--select-pid", v]);
+    }
+    for v in ["NaN", "inf", "abc", "0", "-1", "4", "3601"] {
+        cases.push(vec!["hosts", "pull-test", "mini", "--seconds", v]);
+    }
+    for v in ["NaN", "-inf", "abc", "0", "0.4", "61"] {
+        cases.push(vec!["hosts", "pull-test", "mini", "--interval", v]);
+    }
+    for v in ["NaN", "abc", "0", "-1", "601", "1.5"] {
+        cases.push(vec!["samples", "--host", "mini", "--limit", v]);
+    }
+    for v in ["NaN", "inf", "-inf", "abc", "0", "-1"] {
+        cases.push(vec!["minutes", "--last", v]);
+    }
+    for v in ["NaN", "abc", "0", "-1", "1.5"] {
+        cases.push(vec!["minutes", "--limit", v]);
+    }
+    for v in ["NaN", "abc", "0", "-1", "65536"] {
+        cases.push(vec![
+            "hosts",
+            "login",
+            "127.0.0.1",
+            "--username",
+            "u",
+            "--test",
+            "--port",
+            v,
+        ]);
+    }
+    // The legacy spellings go through the same checks.
+    cases.push(vec!["--network-test", MINI, "--seconds", "NaN"]);
+    cases.push(vec!["--pull-test", MINI, "--interval", "NaN"]);
+    for args in &cases {
+        let t = std::time::Instant::now();
+        let o = std::panic::catch_unwind(|| run(&r.0, args))
+            .unwrap_or_else(|_| panic!("{args:?} panicked"));
+        assert_eq!(o.code, 2, "{args:?}: {} {}", o.out, o.err);
+        assert!(o.err.starts_with("thermo: "), "{args:?}: {}", o.err);
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "{args:?} reached the network"
+        );
+    }
+    // Boundary values are accepted (minutes is local, so it can run here).
+    for args in [
+        &["minutes", "--last", "0.5", "--limit", "1"][..],
+        &["minutes", "--last", "1e5", "--limit", "20000", "--json"],
+    ] {
+        assert_eq!(run(&r.0, args).code, 0, "{args:?}");
+    }
+    let _ = ps;
+}
+
+/// Echo suppression works: the password is read, the prompt goes to stderr, the mode is restored —
+/// also when stdin ends early or the read itself fails.
+#[test]
+fn terminal_password_with_echo_off_and_restored() {
+    let r = Root::new("echo-ok");
+    let log = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let f = Fake {
+        echo: Some(log.clone()),
+        ..Default::default()
+    };
+    let (o, consumed) = run_interactive(
+        &r.0,
+        &f,
+        &["accounts", "add", "homehub"],
+        "correct horse 1\n",
+    );
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert_eq!(consumed, 16);
+    assert_eq!(o.err, "Password for homehub: \n");
+    assert_eq!(*log.borrow(), ["off", "restored"]);
+    // EOF: nothing typed → exit 2, mode restored.
+    log.borrow_mut().clear();
+    let (o, _) = run_interactive(&r.0, &f, &["accounts", "add", "mini"], "");
+    assert_eq!(o.code, 2);
+    assert_eq!(*log.borrow(), ["off", "restored"]);
+    // A failing read restores the mode too.
+    struct Broken;
+    impl std::io::Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("console gone"))
+        }
+    }
+    impl std::io::BufRead for Broken {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            Err(std::io::Error::other("console gone"))
+        }
+        fn consume(&mut self, _: usize) {}
+    }
+    log.borrow_mut().clear();
+    let (mut out, mut err, mut input) = (Vec::new(), Vec::new(), Broken);
+    let mut ctx = Ctx {
+        out: &mut out,
+        err: &mut err,
+        input: &mut input,
+        interactive: true,
+        paths: Ok(thermo_cli::Paths::under(&r.0)),
+        system: &f,
+        legacy: false,
+    };
+    let code = thermo_cli::run(&words(&["accounts", "add", "mini"]), &mut ctx);
+    assert_eq!(code, 2);
+    assert_eq!(*log.borrow(), ["off", "restored"]);
+    assert!(r
+        .sharing()
+        .load_accounts()
+        .unwrap()
+        .record("mini")
+        .is_none());
 }

@@ -90,6 +90,14 @@ pub struct Sharing {
     pub last_error: Mutex<Option<String>>,
     /// Listening address (default `[::]:49286`); tests bind a free loopback port.
     pub bind: Mutex<Option<std::net::SocketAddr>>,
+    /// Lifecycle lock + generation of the wanted sharing state (review finding 1). Every on/off,
+    /// every config change made while no server is installed, and the installation of a started
+    /// server run under it; a start whose generation is no longer current is thrown away, so an
+    /// "off" can never be overtaken by a start that was already in flight.
+    life: Mutex<u64>,
+    /// Test hook: runs after a server started and before it is installed.
+    #[cfg(test)]
+    pub before_install: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Sharing {
@@ -116,6 +124,9 @@ impl Sharing {
             published: AtomicU64::new(0),
             last_error: Mutex::new(None),
             bind: Mutex::new(None),
+            life: Mutex::new(0),
+            #[cfg(test)]
+            before_install: Mutex::new(None),
         })
     }
 
@@ -135,6 +146,15 @@ impl Sharing {
     }
 
     fn change_config(
+        &self,
+        change: impl FnOnce(&mut ShareConfig) -> bool,
+    ) -> Result<ShareConfig, String> {
+        let _life = self.life.lock().unwrap();
+        self.change_config_locked(change)
+    }
+
+    /// [`change_config`](Self::change_config) with the lifecycle lock already held.
+    fn change_config_locked(
         &self,
         change: impl FnOnce(&mut ShareConfig) -> bool,
     ) -> Result<ShareConfig, String> {
@@ -226,6 +246,7 @@ impl Sharing {
         }
         options.app_version = Some(APP_VERSION.into());
         options.app_build = None;
+        let generation = *self.life.lock().unwrap();
         let source = Arc::new(Source {
             model: self.model.clone(),
             control: self.control.clone(),
@@ -240,8 +261,27 @@ impl Sharing {
             server.local_addr(),
             server.pin()
         ));
-        if !self.enabled() {
-            let _ = server.disable();
+        #[cfg(test)]
+        if let Some(hook) = self.before_install.lock().unwrap().as_ref() {
+            hook();
+        }
+        let life = self.life.lock().unwrap();
+        // The server read config.json when it started; peers changed on disk since then (Settings,
+        // headless flags) win over its copy before it takes ownership of the file.
+        if let Ok(disk) = self.private.load_config() {
+            let _ = server.modify_config(|c| {
+                c.peers = disk.peers.clone();
+                true
+            });
+        }
+        if *life != generation || !self.enabled() {
+            // Sharing was turned off (or off and on again) while this start was in flight.
+            if self.enabled() {
+                server.shutdown();
+            } else {
+                let _ = server.disable();
+            }
+            crate::log("sharing: a start overtaken by an on/off change was discarded");
             return Ok(());
         }
         *self.server.lock().unwrap() = Some(server);
@@ -251,11 +291,13 @@ impl Sharing {
 
     /// Settings: sharing on/off (Swift `toggleSharing` / `setEnabled`).
     pub fn set_enabled(self: &Arc<Self>, on: bool) -> Result<(), String> {
+        let mut life = self.life.lock().unwrap();
+        *life += 1;
         self.enabled.store(on, Ordering::SeqCst);
         if on {
             // The server saves enabled=true when it starts (next sample).
             if !self.running() {
-                self.change_config(|c| {
+                self.change_config_locked(|c| {
                     c.enabled = true;
                     true
                 })?;
@@ -266,12 +308,13 @@ impl Sharing {
         match server {
             Some(s) => s.disable(),
             None => self
-                .change_config(|c| {
+                .change_config_locked(|c| {
                     c.enabled = false;
                     true
                 })
                 .map(|_| ()),
         }?;
+        drop(life);
         self.live.store(false, Ordering::SeqCst);
         self.control.set_remote(false);
         crate::log("sharing: off");
@@ -496,6 +539,7 @@ pub fn computer_name() -> String {
 mod tests {
     use super::*;
     use crate::adapter::tests::{sample, topology, trace_frame};
+    use std::path::PathBuf;
     use std::time::Instant;
     use thermo_share::{RemoteConnection, RemoteEvent};
     use thermo_wire::Subscription;
@@ -654,6 +698,172 @@ mod tests {
         assert!(!sharing.running() && !private.load_config().unwrap().enabled);
         stop.store(true, Ordering::SeqCst);
         feeder.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn setup(
+        tag: &str,
+        cores: u32,
+    ) -> (
+        tokio::runtime::Runtime,
+        PathBuf,
+        PrivateDir,
+        Arc<Sharing>,
+        u16,
+    ) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let root =
+            std::env::temp_dir().join(format!("thermo-sharing-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let private = PrivateDir::new(root.join("Sharing"));
+        private.prepare().unwrap();
+        let mut config = private.load_config().unwrap();
+        config.enabled = true;
+        private.save_config(&config).unwrap();
+        let mut model = HostModel::new(
+            config.host_id.clone(),
+            "TEST-PC".into(),
+            root.join("History"),
+        );
+        model.set_topology(&topology(cores));
+        model.ingest_sample(&sample(1, 9_000_000_000, cores as usize), 1.0);
+        let model = Arc::new(Mutex::new(model));
+        let sharing = Sharing::new(
+            rt.handle().clone(),
+            private.clone(),
+            model,
+            Control::new(4, false),
+            true,
+            false,
+        );
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        *sharing.bind.lock().unwrap() = Some(std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+        (rt, root, private, sharing, port)
+    }
+
+    /// Pauses the next start between "server started" and "installed".
+    fn gate(sharing: &Sharing) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached_tx, reached) = std::sync::mpsc::channel::<()>();
+        let (resume, resume_rx) = std::sync::mpsc::channel::<()>();
+        let resume_rx = Mutex::new(resume_rx);
+        *sharing.before_install.lock().unwrap() = Some(Box::new(move || {
+            let _ = reached_tx.send(());
+            let _ = resume_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        }));
+        (reached, resume)
+    }
+
+    fn wait(cond: impl Fn() -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(5) {
+            if cond() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        cond()
+    }
+
+    /// Review finding 1: "off" while a start is in flight wins — no installed server, enabled=false
+    /// on disk, and no listener accepting TLS.
+    #[test]
+    fn off_during_start_leaves_nothing_listening() {
+        let (rt, root, private, sharing, port) = setup("off-race", 4);
+        let (reached, resume) = gate(&sharing);
+        sharing.after_sample();
+        reached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("start reached the install step");
+        sharing.set_enabled(false).unwrap();
+        resume.send(()).unwrap();
+        assert!(wait(|| !sharing.starting.load(Ordering::SeqCst)));
+        assert!(!sharing.running(), "no installed server");
+        assert!(!private.load_config().unwrap().enabled, "disk says off");
+        assert!(
+            wait(|| rt
+                .block_on(thermo_share::fetch_pin("127.0.0.1", port))
+                .is_err()),
+            "the started listener was closed"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Off → on while an earlier start is still pending: the stale start is discarded, the next
+    /// sample starts a fresh server, and the disk says on.
+    #[test]
+    fn off_then_on_during_start_ends_with_one_running_server() {
+        let (_rt, root, private, sharing, _port) = setup("off-on", 4);
+        let (reached, resume) = gate(&sharing);
+        sharing.after_sample();
+        reached.recv_timeout(Duration::from_secs(10)).unwrap();
+        sharing.set_enabled(false).unwrap();
+        sharing.set_enabled(true).unwrap();
+        resume.send(()).unwrap();
+        assert!(wait(|| !sharing.starting.load(Ordering::SeqCst)));
+        assert!(!sharing.running(), "the overtaken start is not installed");
+        *sharing.before_install.lock().unwrap() = None;
+        assert!(wait(|| {
+            sharing.after_sample();
+            sharing.running()
+        }));
+        assert!(private.load_config().unwrap().enabled);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A peer saved while the server was starting survives its installation and later token saves.
+    #[test]
+    fn peer_added_during_start_survives() {
+        let (rt, root, private, sharing, port) = setup("peer", 4);
+        assert!(!sharing.set_account("tester", "password1").unwrap());
+        // set_account turned sharing on through set_enabled (already on): nothing running yet.
+        let (reached, resume) = gate(&sharing);
+        sharing.after_sample();
+        reached.recv_timeout(Duration::from_secs(10)).unwrap();
+        let peer = PeerInvite {
+            major: 1,
+            host_id: "FD4E8D33-F145-4F22-B390-29F0FBBDA878".into(),
+            name: "studio".into(),
+            hostname: "192.168.50.151".into(),
+            pin: "9".repeat(64).replace('9', "a"),
+            token: thermo_core::accounts::new_token().unwrap().0,
+            port: 49286,
+        };
+        let p2 = peer.clone();
+        sharing
+            .change_config(move |c| {
+                c.peers.push(p2);
+                true
+            })
+            .unwrap();
+        resume.send(()).unwrap();
+        assert!(wait(|| sharing.running()));
+        assert_eq!(sharing.peers(), vec![peer.clone()]);
+        // A sign-in makes the server save config.json (token + seen time).
+        let pin = sharing.pin().unwrap();
+        rt.block_on(thermo_share::login(
+            "127.0.0.1",
+            port,
+            &pin,
+            "tester",
+            "password1",
+            "dev",
+        ))
+        .unwrap();
+        let disk = private.load_config().unwrap();
+        assert_eq!(disk.peers, vec![peer]);
+        assert_eq!(disk.clients.len(), 1);
+        sharing.set_enabled(false).unwrap();
         let _ = std::fs::remove_dir_all(root);
     }
 }

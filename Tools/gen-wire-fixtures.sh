@@ -8,15 +8,20 @@
 # The tool is Tools/wire-fixtures/main.swift compiled with Sources/ThermoCore/*.swift as module
 # "ThermoCore" (so internal helpers such as UpdateManifest.validURL are reachable). Sources/ is not
 # modified. The Rust test `swift_interop` runs the verify step automatically when the binary exists.
+#
+# THERMO_SWIFT_SOURCES=<dir> compiles against another checkout's Sources (e.g. the Mac release the port
+# mirrors: `git archive origin/main Sources | tar -x -C <tmp>`, then THERMO_SWIFT_SOURCES=<tmp>/Sources),
+# without changing this branch's Sources. The binary is then always rebuilt.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
+sources="${THERMO_SWIFT_SOURCES:-$root/Sources}"
 out="$root/Build/wire-fixtures"
 bin="$out/thermo-wire-fixtures"
 fixtures="$root/ports/crates/thermo-wire/tests/fixtures"
 mkdir -p "$out"
-newest=$(ls -t "$root"/Sources/ThermoCore/*.swift "$root/Tools/wire-fixtures/main.swift" | head -1)
-if [ ! -x "$bin" ] || [ "$newest" -nt "$bin" ]; then
-  xcrun swiftc -O -module-name ThermoCore -o "$bin" "$root"/Sources/ThermoCore/*.swift "$root/Tools/wire-fixtures/main.swift"
+newest=$(ls -t "$sources"/ThermoCore/*.swift "$root/Tools/wire-fixtures/main.swift" | head -1)
+if [ ! -x "$bin" ] || [ "$newest" -nt "$bin" ] || [ -n "${THERMO_SWIFT_SOURCES:-}" ]; then
+  xcrun swiftc -O -module-name ThermoCore -o "$bin" "$sources"/ThermoCore/*.swift "$root/Tools/wire-fixtures/main.swift"
 fi
 case "${1:-}" in
   --build-only) echo "$bin" ;;

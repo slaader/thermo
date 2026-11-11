@@ -1,58 +1,30 @@
 //! thermo-sys model → Mac wire/JSON shapes. OS-neutral (thermo-sys' model compiles everywhere),
 //! so the golden tests run on every OS.
 //!
-//! TODO(move to thermo-core): [`disk_space`] and [`memory_breakdown`] are what the app's
-//! `ShareSource::disks` / snapshot memory need too; one shared mapping keeps `thermo disks` and the
-//! pull API identical.
+//! Disk and memory rows come from the one shared mapping in `thermo_core::mapping` (the app's
+//! snapshot and Home Hub pull API use the same functions; phase 2 review finding 8).
 
 use serde_json::{json, Map, Value};
 use thermo_sys::model::{Avail, Disk, PowerReading, Sample, SensorKind};
 use thermo_wire::{DiskSpace, MemoryBreakdown};
 
-/// One volume as Home Hub receives it (Mac `DiskSampler`: name = device model, else the volume
-/// label, else the mount). Windows reports per fixed volume (`C:\`, `D:\`); `physicalDevice` names
-/// the backing disk (`PhysicalDrive1`) when the volume maps to exactly one, and the NVMe temperature
-/// is that disk's own sensor. Invalid rows are dropped, at most 32.
+/// One volume as Home Hub receives it (`thermo_core::mapping::disk_space`).
 pub fn disk_space(d: &Disk) -> Option<DiskSpace> {
-    let name = [d.device.as_deref(), Some(d.label.as_str())]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|s| !s.is_empty())
-        .unwrap_or(d.mount.as_str());
-    let name: String = name.chars().filter(|c| !c.is_control()).take(128).collect();
-    let mut row = DiskSpace::new(&name, &d.mount, &d.fs, d.total, d.free);
-    row.physical_device = d.physical_disk.map(|n| format!("PhysicalDrive{n}"));
-    row.temperature = d
-        .temperature
-        .filter(|t| d.physical_disk.is_some() && (-30.0..=150.0).contains(t));
-    (row.total > 0 && row.validate().is_ok()).then_some(row)
+    thermo_core::mapping::disk_space(d)
 }
 
 pub fn disk_spaces(disks: &[Disk]) -> Vec<DiskSpace> {
-    disks.iter().filter_map(disk_space).take(32).collect()
+    thermo_core::mapping::disk_spaces(disks)
 }
 
-/// "Memory used" as the Mac means it: Task Manager's In use (total − available − modified), else
-/// total − available.
+/// "Memory used" as the Mac means it (`thermo_core::mapping::mem_used`).
 pub fn mem_used(m: &thermo_sys::model::Memory) -> u64 {
-    m.in_use
-        .unwrap_or(m.total.saturating_sub(m.available))
-        .min(m.total)
+    thermo_core::mapping::mem_used(m)
 }
 
-/// `MemoryBreakdown` for Windows: no GPU split (dedicated VRAM is not system memory), no pressure
-/// level (Windows has none — never guessed), swap = page file in use.
+/// `MemoryBreakdown` for Windows (`thermo_core::mapping::memory_breakdown`).
 pub fn memory_breakdown(m: &thermo_sys::model::Memory) -> Option<MemoryBreakdown> {
-    if m.total == 0 {
-        return None;
-    }
-    let mut b = MemoryBreakdown::new(m.total, mem_used(m));
-    b.swap_used = m.page_file_used;
-    b.compressed = m.compressed.filter(|c| *c <= m.total);
-    b.cached = m.cached.filter(|c| *c <= m.total);
-    b.free = m.free.filter(|c| *c <= m.total);
-    b.validate().ok().map(|_| b)
+    thermo_core::mapping::memory_breakdown(m)
 }
 
 fn hardware_gpus(s: &Sample) -> Vec<&thermo_sys::model::GpuAdapter> {

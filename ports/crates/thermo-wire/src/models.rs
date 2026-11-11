@@ -319,9 +319,9 @@ impl SharedSnapshot {
         (x.is_finite() && x >= low && x <= high).then_some(x)
     }
 
-    /// Swift `validate(expectedHost:)`, rule for rule (Mac 0.14 source rules).
+    /// Swift `validate(expectedHost:)`, rule for rule (Mac 0.15 source rules, origin/main 6373f3e).
     pub fn validate(&self, expected_host: Option<&str>) -> Result<(), WireError> {
-        self.validate_rules(expected_host, crate::Rules::MAC_0_14)
+        self.validate_rules(expected_host, crate::Rules::MAC_0_15)
     }
 
     /// [`validate`](Self::validate) with the given source-name rules ([`crate::Rules`]).
@@ -854,8 +854,8 @@ pub struct WidgetHost {
 mod rules_tests {
     use crate::{MemoryBreakdown, PowerSnapshot, PowerValues, Rules};
 
-    /// Mac 0.15 (`SourceLabel`): measured `rapl+adl` power and a `wddm` GPU budget are valid; a Mac
-    /// up to 0.14 rejects both, which is what `validate` (the default rules) still says.
+    /// Mac 0.15 (`SourceLabel`, the default rules now): measured `rapl+adl` power and a `wddm` GPU
+    /// budget are valid; a Mac up to 0.14 rejects both (`Rules::MAC_0_14`).
     #[test]
     fn extended_sources_only_with_0_15_rules() {
         let power = PowerSnapshot {
@@ -870,12 +870,12 @@ mod rules_tests {
             covered_seconds: 5.0,
             history: vec![],
         };
-        assert!(power.validate().is_err());
-        assert!(power.validate_rules(Rules::MAC_0_15).is_ok());
+        assert!(power.validate_rules(Rules::MAC_0_14).is_err());
+        assert!(power.validate().is_ok());
         let mut m = MemoryBreakdown::new(64 << 30, 20 << 30);
         m.gpu_limit_source = Some("wddm".into());
-        assert!(m.validate().is_err());
-        assert!(m.validate_rules(Rules::MAC_0_15).is_ok());
+        assert!(m.validate_rules(Rules::MAC_0_14).is_err());
+        assert!(m.validate().is_ok());
         for bad in ["", "rapl adl", "rápl", &"x".repeat(33)] {
             assert!(!crate::source_label_valid(bad), "{bad:?}");
         }

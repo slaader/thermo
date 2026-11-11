@@ -119,23 +119,33 @@ pub fn runtime() -> Result<tokio::runtime::Runtime, CliError> {
         .map_err(|e| CliError::failed(format!("runtime: {e}")))
 }
 
-/// One line from stdin, or a no-echo prompt on a terminal. Never from arguments.
-pub fn read_secret(ctx: &mut Ctx, prompt: &str) -> Option<String> {
-    let quiet = ctx.interactive && ctx.system.set_echo(false);
-    if quiet {
+/// One line from stdin, or a no-echo prompt on a terminal. Never from arguments, and never from a
+/// terminal whose echo could not be turned off (review phase 2, finding 2): then nothing is read
+/// and the command fails with exit 2. The terminal's previous mode is restored on every path.
+pub fn read_secret(ctx: &mut Ctx, prompt: &str) -> Result<Option<String>, CliError> {
+    let guard = if ctx.interactive {
+        let g = ctx.system.suppress_echo().map_err(|e| {
+            CliError::Usage(format!(
+                "cannot turn off echo on this terminal ({e}); the password was not read. \
+                 Pass it on stdin instead, e.g. printf '%s\\n' \"$PW\" | thermo ... (PowerShell: $pw | thermo ...)"
+            ))
+        })?;
         let _ = write!(ctx.err, "{prompt}");
         let _ = ctx.err.flush();
-    }
+        Some(g)
+    } else {
+        None
+    };
     let mut line = String::new();
     let r = ctx.input.read_line(&mut line);
-    if quiet {
-        ctx.system.set_echo(true);
+    if guard.is_some() {
+        drop(guard);
         let _ = writeln!(ctx.err);
     }
-    match r {
+    Ok(match r {
         Ok(n) if n > 0 => Some(line.trim_end_matches(['\r', '\n']).to_string()),
         _ => None,
-    }
+    })
 }
 
 /// Mac `HostFormController.label()`: `thermo-<computer name>` (no `:` or control characters, 48).
@@ -230,7 +240,7 @@ pub fn hosts_login(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         return Err(fail(thermo_share::LoginError::PinChanged));
     }
     let Some(secret) =
-        read_secret(ctx, &format!("Password for {user}@{host}: ")).filter(|s| !s.is_empty())
+        read_secret(ctx, &format!("Password for {user}@{host}: "))?.filter(|s| !s.is_empty())
     else {
         return Err(CliError::Failed(
             "Password expected on stdin.".into(),
@@ -287,6 +297,12 @@ fn percentile(sorted: &[f64], q: f64) -> f64 {
 /// `hosts test` = Mac `--network-test`: streams for `--seconds` (5–600, default 20) and prints one
 /// JSON report; exit 3 when no snapshot arrived.
 pub fn hosts_test(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    // Numbers first: nothing is loaded or connected for an invalid value.
+    let seconds = a.number("--seconds", 20.0, 5.0, 600.0)?;
+    let select_pid = match a.opt("--select-pid") {
+        Some(_) => Some(a.integer("--select-pid", 0, 1, i32::MAX as i64)?),
+        None => None,
+    };
     let mut invite = peer(ctx, a.word(0, "host")?)?;
     if a.flag("--bad-token") {
         let t = PrivateDir::random(32).map_err(|e| CliError::failed(e.to_string()))?;
@@ -295,12 +311,6 @@ pub fn hosts_test(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     if a.flag("--bad-pin") {
         invite.pin = "0".repeat(64);
     }
-    let seconds = a
-        .opt("--seconds")
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(20.0)
-        .clamp(5.0, 600.0);
-    let select_pid = a.opt("--select-pid").and_then(|s| s.parse::<i64>().ok());
     let cycling = a.flag("--subscription-cycle");
     let verbose = a.flag("--verbose");
     let rt = runtime()?;
@@ -462,10 +472,9 @@ pub fn hosts_test(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
 /// default 15) for `--seconds` (5–3600, default 45), then `minutes` and `disks`. Exit 4 when a poll
 /// failed, the stream had a gap or the sequence broke.
 pub fn hosts_pull_test(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    let seconds = a.number("--seconds", 45.0, 5.0, 3600.0)?;
+    let interval = a.number("--interval", 15.0, 0.5, 60.0)?;
     let invite = peer(ctx, a.word(0, "host")?)?;
-    let num = |k: &str, d: f64| a.opt(k).and_then(|s| s.parse::<f64>().ok()).unwrap_or(d);
-    let seconds = num("--seconds", 45.0).clamp(5.0, 3600.0);
-    let interval = num("--interval", 15.0).clamp(0.5, 60.0);
     let rt = runtime()?;
     let (report, ok) = rt.block_on(async {
         let began = Instant::now();
@@ -566,14 +575,8 @@ pub fn hosts_pull_test(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
 }
 
 pub fn samples(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    let limit = a.integer("--limit", 60, 1, 600)? as usize;
     let invite = peer(ctx, a.need("--host")?)?;
-    let limit = a
-        .opt("--limit")
-        .unwrap_or("60")
-        .parse::<usize>()
-        .ok()
-        .filter(|l| (1..=600).contains(l))
-        .ok_or_else(|| CliError::Usage("--limit must be 1–600".into()))?;
     let name = invite.name.clone();
     let rt = runtime()?;
     let readings = rt.block_on(async {
@@ -661,11 +664,8 @@ pub fn accounts_add(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         )));
     }
     let prompt = format!("Password for {user}: ");
-    let secret = if ctx.legacy {
-        read_line(ctx)
-    } else {
-        read_secret(ctx, &prompt)
-    };
+    // Legacy `--add-account` too: a terminal gets the no-echo prompt (the Mac's readLine echoes).
+    let secret = read_secret(ctx, &prompt)?;
     let Some(secret) = secret.filter(|s| !s.is_empty()) else {
         return Err(CliError::Usage("password expected on stdin".into()));
     };
@@ -679,14 +679,6 @@ pub fn accounts_add(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         .map_err(|e| file_error(&dir, "could not save the account", e))?;
     ctx.line(format!("Account {user} saved"));
     Ok(exit::OK)
-}
-
-fn read_line(ctx: &mut Ctx) -> Option<String> {
-    let mut line = String::new();
-    match ctx.input.read_line(&mut line) {
-        Ok(n) if n > 0 => Some(line.trim_end_matches(['\r', '\n']).to_string()),
-        _ => None,
-    }
 }
 
 pub fn accounts_remove(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {

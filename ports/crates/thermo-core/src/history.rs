@@ -216,6 +216,26 @@ impl HistoryBins {
         self.previous_hot = hottest.filter(|h| h.is_finite());
         self.previous_gpu = gpu.filter(|g| g.is_finite());
     }
+    /// A GPU load **measured over** `[start, end)` (a rate, e.g. Windows `GPU Engine` utilisation over
+    /// the scan interval) into the rolling GPU window and the 10 s columns over exactly that
+    /// interval. Unlike [`add_sensor`](Self::add_sensor) (sample-and-hold, right for an instantaneous
+    /// reading such as a temperature or the Mac's IOKit utilisation) nothing is held forward, so the
+    /// work stays in the interval and column where it happened (phase 2 review, finding 4). Intervals
+    /// longer than 2.5 s are not trusted.
+    pub fn add_gpu_interval(&mut self, start: u64, end: u64, gpu: f64) {
+        if end <= start || end - start > 2_500_000_000 || !gpu.is_finite() {
+            return;
+        }
+        self.gpu_window.add(start, end, gpu);
+        let mut parts = vec![];
+        Self::pieces(start, end, |id, ns| parts.push((id, ns)));
+        for (id, ns) in parts {
+            let b = self.bin(id);
+            let w = ns as f64 / 1e9;
+            b.gpu += gpu * w;
+            b.gpu_weight += w;
+        }
+    }
     /// Telemetry `addTrace`: the frame must not straddle a 10 s boundary; it goes into `rolling`,
     /// and the bin is compacted from the rolling store when the frame closes it.
     pub fn add_trace(

@@ -229,6 +229,16 @@ func generate(_ dir:URL)throws{
  snap("top30-source-counters"){$0.topProcesses30?.source="counters"}
  snap("memory-used-over-total"){$0.memory=MemoryReading(usedBytes:2,totalBytes:1)}
  snap("breakdown-source"){$0.memoryBreakdown?.gpuLimitSource="windows"}
+ // Since Mac 0.15.0 (6373f3e) a source is any SourceLabel: 1–32 ASCII letters, digits or + . _ -
+ snap("power-source-rapl-adl-measured"){$0.power?.source="rapl+adl";$0.power?.estimated=false}
+ snap("power-source-space"){$0.power?.source="rapl adl"}
+ snap("power-source-empty"){$0.power?.source=""}
+ snap("power-source-33"){$0.power?.source=String(repeating:"a",count:33)}
+ snap("power-source-32"){$0.power?.source=String(repeating:"a",count:32)}
+ snap("power-source-nonascii"){$0.power?.source="rápl"}
+ snap("power-source-slash"){$0.power?.source="rapl/adl"}
+ snap("breakdown-source-wddm"){$0.memoryBreakdown?.gpuLimitSource="wddm"}
+ snap("breakdown-source-colon"){$0.memoryBreakdown?.gpuLimitSource="wddm:x"}
  snap("breakdown-pressure-3"){$0.memoryBreakdown?.pressure=3}
  snap("breakdown-active-over-held"){$0.memoryBreakdown?.gpuActive=9_000_000_000}
  snap("trend-seconds-0"){$0.trends?[1].seconds=0}

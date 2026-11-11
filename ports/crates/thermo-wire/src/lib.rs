@@ -67,12 +67,13 @@ impl std::error::Error for WireError {}
 
 /// Which validation rules apply to measurement-source names (power `source`, `gpuLimitSource`).
 ///
-/// * [`Rules::MAC_0_14`] (the default of every `validate()`): exactly what a Mac up to 0.14 accepts —
-///   power only `powermetrics` + `estimated`, `gpuLimitSource` only the three macOS sources. A host
-///   checks its own outgoing snapshot with these while it may be viewed by such Macs.
-/// * [`Rules::MAC_0_15`]: Thermo 0.15 for Mac (`SourceLabel` in `Sources/ThermoCore/Models.swift` of
-///   that release) accepts any [`source_label_valid`] name and a measured (`estimated == false`) power
-///   block. Every size, range and finite-number check is the same. Viewers use these.
+/// * [`Rules::MAC_0_15`] (the default of every `validate()`, mirroring origin/main 6373f3e / 0.15.x):
+///   `SourceLabel` in `Sources/ThermoCore/Models.swift` accepts any [`source_label_valid`] name and a
+///   measured (`estimated == false`) power block. Every size, range and finite-number check is the
+///   same, and `PowerValues.ane` stays required (a non-Mac host sends 0).
+/// * [`Rules::MAC_0_14`]: exactly what a Mac up to 0.14 accepts — power only `powermetrics` +
+///   `estimated`, `gpuLimitSource` only the three macOS sources. A host checks its own outgoing
+///   snapshot with these while it may be viewed by such Macs (`send_extended_sources` off).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rules {
     pub extended_sources: bool,
@@ -89,7 +90,7 @@ impl Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        Rules::MAC_0_14
+        Rules::MAC_0_15
     }
 }
 

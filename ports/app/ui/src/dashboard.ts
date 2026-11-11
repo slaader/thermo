@@ -84,7 +84,7 @@ export class Dashboard {
     this.t = theme;
     this.rowHits = []; this.coreHits = []; this.headerHits = []; this.historyHits = []; this.tipHits = [];
     const v = this.view;
-    if (!v) { this.p.label(tr("Připojování…", "Connecting…"), 20, 58, 12, theme.muted); return; }
+    if (!v) { this.p.label(this.pending ?? tr("Připojování…", "Connecting…"), 20, 58, 12, theme.muted); return; }
     this.resolveSelectedColor();
     const t = theme, p = this.p;
     const groups = v.groups;
@@ -237,7 +237,7 @@ export class Dashboard {
   private cpuCard(r: R): void {
     this.card(r);
     const t = this.t, v = this.view!, p = this.p;
-    this.header("CPU", r, v.cpuTemp, v.s.power?.values?.cpu, this.cpuTemperatureReason());
+    this.header("CPU", r, v.cpuTemp, v.s.power?.values?.cpu ?? v.s.localPower?.cpu ?? undefined, this.cpuTemperatureReason());
     this.bigValue(this.bigCPU, r.x + 18, r.y + 40, v.traceAvailable && v.rolling.attributionCoverage < 0.9999);
     p.label(v.traceAvailable ? tr(`průměr ${this.windowS} s`, `average ${this.windowS} s`) : tr("teď · čítače CPU", "now · CPU counters"), r.x + 18, r.y + 100, 11, t.muted, 400, 200);
     const peakCore = v.traceAvailable ? Math.max(-1, ...v.rolling.cores.map((c) => c.busy)) : Math.max(-1, ...v.coresLive);
@@ -251,7 +251,7 @@ export class Dashboard {
   private gpuCard(r: R): void {
     this.card(r);
     const t = this.t, v = this.view!, p = this.p;
-    const right = this.header("GPU", r, v.gpuTemp, v.s.power?.values?.gpu);
+    const right = this.header("GPU", r, v.gpuTemp, v.s.power?.values?.gpu ?? v.s.localPower?.gpu ?? undefined);
     if (finite(v.hotspot)) this.pill(`hotspot ${v.hotspot.toFixed(0)} °C`, right, r.y + 16, tempTint(v.hotspot),
       tr("Nejteplejší místo čipu GPU (junction)", "Hottest spot of the GPU die (junction)"));
     this.bigValue(this.bigGPU, r.x + 18, r.y + 40);
@@ -336,7 +336,7 @@ export class Dashboard {
     const gb = (b?: number): number | undefined => (b === undefined ? undefined : b / 1073741824);
     const pressure = m?.pressure ?? 0;
     const parts: [string, number | undefined, string][] = [
-      [v.windows ? tr("nestránkovaná", "non-paged") : tr("pevná (wired)", "wired"), m?.wired, t.ink],
+      [v.windows ? tr("nestránkovaná", "non-paged") : tr("pevná (wired)", "wired"), v.windows ? (m?.wired ?? v.s.nonPagedBytes) : m?.wired, t.ink],
       [tr("komprimovaná", "compressed"), m?.compressed, pressure >= 2 ? rgba(badTint) : pressure === 1 ? rgba(warnTint) : t.ink],
       [v.windows ? tr("mezipaměť (pohotovostní)", "standby cache") : tr("mezipaměť souborů", "file cache"), m?.cached, t.ink],
     ];
@@ -645,6 +645,10 @@ export class Dashboard {
     p.label(this.versionLabel, 700, y + 20, 10, t.muted, 400, 480, true);
   }
   versionLabel = "Thermo";
+  /** Shown instead of a dashboard while the selected host has no data (name · connection state). */
+  pending?: string;
+  /** Drop the shown host's data (another host was selected). */
+  clear(pending?: string): void { this.view = undefined; this.pending = pending; this.closeBubble(); }
 
   // MARK: core detail bubble
   closeBubble(): void {

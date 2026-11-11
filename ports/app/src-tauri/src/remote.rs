@@ -183,6 +183,37 @@ impl Remotes {
         Some(v)
     }
 
+    /// What a window shows for a selected host that has not delivered a snapshot (yet): its name
+    /// and connection state, no measurements (Mac `selectHost`: `remoteSnapshots[id] ?? Snapshot()`;
+    /// review finding 7). The UI replaces the previous host's dashboard with this.
+    pub fn pending_json(&self, host: &str) -> Value {
+        let name = self
+            .slots
+            .lock()
+            .unwrap()
+            .get(host)
+            .map(|s| s.invite.name.clone())
+            .unwrap_or_default();
+        let (cs, en) = match self.state(host) {
+            Some(st) => {
+                let s = st.lock().unwrap();
+                (s.state_cs.clone(), s.state_en.clone())
+            }
+            None => ("Připojování…".to_string(), "Connecting…".to_string()),
+        };
+        json!({
+            "pending": true,
+            "host": {"id": host, "name": name},
+            "portStatus": {"source": "remote", "state": cs, "stateEn": en},
+        })
+    }
+
+    /// The selected host's snapshot, or its pending state: never another host's data.
+    pub fn shown_json(&self, host: &str) -> Value {
+        self.snapshot_json(host)
+            .unwrap_or_else(|| self.pending_json(host))
+    }
+
     pub fn core_history(&self, host: &str, core: i64) -> Option<CoreHistory> {
         let st = self.state(host)?;
         let s = st.lock().unwrap();
@@ -230,5 +261,59 @@ impl Remotes {
         let st = self.state(host)?;
         let s = st.lock().unwrap();
         Some((s.snapshots, s.snapshot.clone(), s.age, s.connected))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review finding 7: a saved host that never delivered a snapshot shows its own pending state —
+    /// never the previous host's measurements — and so does every newly opened window.
+    #[test]
+    fn selected_host_without_data_is_pending() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let r = Remotes::new(rt.handle().clone());
+        let unreachable = PeerInvite {
+            major: 1,
+            host_id: "FD4E8D33-F145-4F22-B390-29F0FBBDA878".into(),
+            name: "studio".into(),
+            hostname: "127.0.0.1".into(),
+            pin: "a".repeat(64),
+            token: thermo_core::accounts::new_token().unwrap().0,
+            port: 1,
+        };
+        r.sync(std::slice::from_ref(&unreachable));
+        // Before the fix the sampler sent only this, i.e. nothing, and the old dashboard stayed.
+        assert!(r.snapshot_json(&unreachable.host_id).is_none());
+        let v = r.shown_json(&unreachable.host_id);
+        assert_eq!(v["pending"], json!(true));
+        assert_eq!(v["host"]["name"], json!("studio"));
+        assert_eq!(v["host"]["id"], json!(unreachable.host_id));
+        assert!(
+            v.get("cores").is_none() && v.get("processes").is_none(),
+            "no measurements"
+        );
+        assert_eq!(v["portStatus"]["source"], json!("remote"));
+        // A host not started yet (just added) is pending too.
+        let other = r.shown_json("0F8E6C3A-5B1D-4C2E-9A7F-112233445566");
+        assert_eq!(other["pending"], json!(true));
+        // Once the peer gave up connecting the state says so.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let v = r.shown_json(&unreachable.host_id);
+            if v["portStatus"]["stateEn"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Unreachable"))
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("no unreachable state");
     }
 }

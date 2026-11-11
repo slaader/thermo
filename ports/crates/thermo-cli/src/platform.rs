@@ -66,14 +66,33 @@ pub trait System {
     fn firewall(&self) -> FirewallState;
     /// First `thermo.exe` (or `thermo`) on PATH.
     fn cli_on_path(&self) -> Option<String>;
-    /// Turns terminal echo of stdin off or back on (for a password prompt). false = no console.
-    fn set_echo(&self, on: bool) -> bool;
+    /// Turns off echo of the terminal on stdin for a password prompt and verifies that it is off.
+    /// The guard restores the exact previous mode when dropped. Err = echo could not be turned off
+    /// (no console, API failure, mode did not change): the caller must not read a password then.
+    fn suppress_echo(&self) -> Result<EchoGuard, String>;
     fn computer_name(&self) -> String;
     /// Whether this process runs with an elevated (administrator) token. None = unknown.
     fn elevated(&self) -> Option<bool>;
 }
 
 pub struct RealSystem;
+
+/// Restores the terminal mode saved by [`System::suppress_echo`] when dropped (every exit path).
+pub struct EchoGuard(Option<Box<dyn FnOnce()>>);
+
+impl EchoGuard {
+    pub fn new(restore: impl FnOnce() + 'static) -> EchoGuard {
+        EchoGuard(Some(Box::new(restore)))
+    }
+}
+
+impl Drop for EchoGuard {
+    fn drop(&mut self) {
+        if let Some(restore) = self.0.take() {
+            restore();
+        }
+    }
+}
 
 pub fn find_on_path(names: &[&str]) -> Option<String> {
     let path = std::env::var_os("PATH")?;
@@ -136,8 +155,8 @@ impl System for RealSystem {
     fn cli_on_path(&self) -> Option<String> {
         find_on_path(&["thermo"])
     }
-    fn set_echo(&self, on: bool) -> bool {
-        unix_set_echo(on)
+    fn suppress_echo(&self) -> Result<EchoGuard, String> {
+        unix_suppress_echo()
     }
     fn computer_name(&self) -> String {
         std::env::var("HOSTNAME")
@@ -157,22 +176,30 @@ impl System for RealSystem {
     }
 }
 
-/// Terminal echo of stdin (`ECHO` in the termios local flags).
+/// Clears `ECHO` in the termios local flags of stdin, checks it took effect, and restores the
+/// saved termios exactly on drop.
 #[cfg(unix)]
-fn unix_set_echo(on: bool) -> bool {
-    let mut t: libc::termios = unsafe { std::mem::zeroed() };
-    if unsafe { libc::tcgetattr(0, &mut t) } != 0 {
-        return false;
+fn unix_suppress_echo() -> Result<EchoGuard, String> {
+    let mut old: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(0, &mut old) } != 0 {
+        return Err(format!("tcgetattr: {}", std::io::Error::last_os_error()));
     }
-    if on {
-        t.c_lflag |= libc::ECHO;
-    } else {
-        t.c_lflag &= !libc::ECHO;
+    let mut quiet = old;
+    quiet.c_lflag &= !libc::ECHO;
+    if unsafe { libc::tcsetattr(0, libc::TCSANOW, &quiet) } != 0 {
+        return Err(format!("tcsetattr: {}", std::io::Error::last_os_error()));
     }
-    unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) == 0 }
+    let guard = EchoGuard::new(move || unsafe {
+        libc::tcsetattr(0, libc::TCSANOW, &old);
+    });
+    let mut now: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(0, &mut now) } != 0 || now.c_lflag & libc::ECHO != 0 {
+        return Err("echo is still on".into()); // the guard restores the old mode
+    }
+    Ok(guard)
 }
 
 #[cfg(not(any(unix, windows)))]
-fn unix_set_echo(_on: bool) -> bool {
-    false
+fn unix_suppress_echo() -> Result<EchoGuard, String> {
+    Err("no terminal support on this platform".into())
 }

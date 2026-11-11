@@ -248,7 +248,10 @@ mod tests {
         }
         let s = p.snapshot(106.1, "rapl+adl", false);
         s.validate_rules(thermo_wire::Rules::MAC_0_15).unwrap();
-        assert!(s.validate().is_err(), "a 0.14 Mac refuses this source");
+        assert!(
+            s.validate_rules(thermo_wire::Rules::MAC_0_14).is_err(),
+            "a 0.14 Mac refuses this source"
+        );
         let values = s.values.unwrap();
         assert!((values.cpu - 50.0).abs() < 1e-9 && (values.gpu - 100.0).abs() < 1e-9);
         assert_eq!(s.covered_seconds, 5.0);

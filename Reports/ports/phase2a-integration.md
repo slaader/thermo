@@ -65,9 +65,11 @@ Thermo **0.14.0 (build 113)**.
 | `thermo-core/src/overview.rs` | `account_overview()` (Swift `accountsOverview`), for Settings and the CLI. |
 | `thermo-core/src/monitoring.rs` | `PowerAccumulator` (Swift port), `GpuPercentWindow` (GPUProcessWindow for rate sources). |
 | `thermo-core` `private_files` | `PrivateDir::lock_instance()` / `instance_lock_path()` (Mac `instance.lock`; the app holds it, CLI pairing changes refuse); `history_dir()` follows `paths` for the default root. |
-| `thermo-core` `readings`, `rolling` | `readings::percent()`: float dust above 100 % is clamped in 1 s readings, minute rows, trends and the counter window (see "Mac bug found"). |
+| `thermo-core` `readings`, `rolling` | `Stat::mean` clamped to the smallest/largest averaged value (Mac 0.15.1 dca487b) — 1 s readings, minute rows, trends; `readings::percent()` for the counter window and GPU rolling mean (see "Mac bug found"). |
+| `thermo-core/src/mapping.rs` | The one collector → wire mapping for disks and memory, used by the app and the CLI (review round 1, finding 8). |
+| `thermo-core` `history` | `HistoryBins::add_gpu_interval`: a GPU rate over its measured interval (review finding 4). |
 | `thermo-share` | `ShareServer::modify_config` (peers while the server owns config.json), `token_activity` (overview), `disable`; `revoke_invite`; client validates snapshots with Mac 0.15 rules. |
-| `thermo-wire` | `Rules::{MAC_0_14, MAC_0_15}`, `source_label_valid` (Swift 0.15 `SourceLabel`), `validate_rules` on `SharedSnapshot`, `PowerSnapshot`, `MemoryBreakdown`; `validate()` unchanged (0.14), so every fixture verdict stands. |
+| `thermo-wire` | `Rules::{MAC_0_14, MAC_0_15}`, `source_label_valid` (Swift 0.15 `SourceLabel`), `validate_rules` on `SharedSnapshot`, `PowerSnapshot`, `MemoryBreakdown`; since review round 1 `validate()` = Mac 0.15 rules (origin/main), fixtures regenerated against origin/main's Sources. |
 
 ### Power and `gpuLimitSource`
 
@@ -75,8 +77,13 @@ Thermo **0.14.0 (build 113)**.
 Settings → Obecné). On: `power = {source: "rapl+adl", estimated: false, …}` (sources from the collector's
 readings: `rapl`, `adl`, `nvml`, joined with `+`), `memoryBreakdown.gpuHeld/gpuLimit` = WDDM shared segment
 used / budget with `gpuLimitSource: "wddm"`, and the outgoing snapshot is validated with the 0.15 rules
-(identical to `SourceLabel` in `thermo-crossplatform-hosts` 0.15.0). Off: neither is sent and the 0.14 rules
-apply. The local UI always shows both. Flip the default once every Mac runs 0.15.
+(identical to `SourceLabel` in Mac 0.15.0, 6373f3e). Off: neither is sent and the 0.14 rules apply. The
+local UI always shows both. Flip the default once every Mac runs 0.15.
+
+A power block exists only while **both** CPU and GPU power are measured (the wire needs every
+component; `ane` = 0); a missing component is never a measured 0 W, the readings' total `power` is
+omitted too, and a change of availability or source restarts the 5 s mean. A host with only one
+measured component (e.g. GPU via ADL, no RAPL) shows it locally (`localPower`) and sends no power.
 
 ## Verified live (evidence)
 
@@ -131,7 +138,7 @@ All on the PC with `thermo-service --console --stats-every 30` (elevated, detach
 | GPU | 0.17 % | max engine 0.2 % |
 | top process | MsMpEng 0.26 cores (trace, 5 s) | `\Process(msmpeng)` 0.29 (3 s) |
 
-## Mac bug found (needs a Mac fix)
+## Mac bug found (fixed on the Mac in 0.15.1)
 
 **A Mac whose GPU runs at 100 % stops sharing for ten minutes.** studio's
 `Diagnostics/state.json` counted `shared_validation_errors` up to 2713, with every sample failing for
@@ -157,9 +164,10 @@ fail-first test with real 4 Hz intervals reproduces `100.00000000000001` without
    `appBuild` (no Windows build scale yet; the CLI agent uses a constant 114 — decide in phase 3).
 4. **Shared snapshot without trace lists no processes** (as the Mac); the local UI adds counter rows
    (live = cycle-time CPU) so the table is not empty.
-5. **Memory breakdown**: `used` = Task Manager "In use", `wired` = non-paged pool, `cached` = standby +
-   modified, `compressed`, `free`, `swapUsed` = page file in use; no `pressure` (Windows has no level; not
-   derived). GPU-held fields only with extended sources.
+5. **Memory breakdown** (`thermo_core::mapping`, same for the CLI): `used` = Task Manager "In use",
+   `cached` = standby + modified, `compressed`, `free`, `swapUsed` = page file in use; no `wired` (the
+   non-paged pool is only part of it — shown UI-only as `nonPagedBytes`), no `pressure` (Windows has no
+   level; not derived). GPU-held fields only with extended sources.
 6. **GPU per process** from PDH engine utilisation (a measured rate, 100 = whole GPU) through
    `GpuPercentWindow`, not the Mac's queue-time estimate.
 7. **DPC** (only with `--dpc`) is its own owner `(-5, 0, "interrupt", "DPC")`, ISR `(0, 0, "interrupt")`;
@@ -170,12 +178,19 @@ fail-first test with real 4 Hz intervals reproduces `100.00000000000001` without
 10. Hotspot temperature and the CPU-temperature reason are UI-only (`gpuHotspotTemperature`,
     `portStatus`), never on the wire.
 11. Viewer side validates with the 0.15 rules (accepts `rapl+adl`/`wddm` from other PCs).
-12. Disk rows: `name` = volume label (else mount), `physicalDevice` = `PhysicalDriveN` (the CLI uses the
-    drive model as name — see TODO).
+12. Disk rows (`thermo_core::mapping`, same for the CLI): the Mac `DiskSampler` rule — `name` = drive
+    model, else volume label, else mount; one row per volume (two volumes of a drive share the name and
+    differ in `mount`); `physicalDevice` = `PhysicalDriveN`; temperature only with a physical disk.
 13. Add-host: the fingerprint is confirmed inline in the form (no modal sheet); removal and sign-out use the
     Mac's confirmation texts in a `confirm()` dialog.
 14. Headless test entry points (not in the Mac): `--host-login/--host-live/--then-remove/--exit-after/
     --sharing`, offline `--account-add/--account-remove/--sharing-info`.
+15. **GPU total** is a rate over the GPU scan interval: it enters the rolling window and the 10 s columns
+    over `[scan − interval, scan)` (`add_gpu_interval`), not sample-and-hold as on the Mac, whose IOKit
+    reading is instantaneous. `gpuRolling` ends at the last scan.
+16. A selected remote host without data shows "<host> · <state>" (pending), never the previous host.
+17. The app takes `instance.lock` before touching config.json and exits (5 busy / 1 error) when it
+    cannot within 30 s; headless duration flags are validated (exit 2 on NaN/inf/garbage).
 
 ## Firewall (approved; the installer owns it in phase 3)
 
@@ -202,10 +217,10 @@ New-NetFirewallRule -DisplayName "Thermo (TCP 49286)" -Direction Inbound -Protoc
   not put windows on their desktop). Settings panes were checked in the browser preview only; the Tauri
   commands behind them run the same `Sharing` functions the headless flags and the loopback test exercise.
   The "visible window" leg of the trace demand needs that session.
-- **Mac fix** for the percentage dust (above) — coordinate with the Mac agent (0.15.x).
-- **One mapping for app and CLI**: disk rows, memory breakdown, "In use" are implemented twice (adapter and
-  `thermo-cli/src/mapping.rs`, which differs in disk `name` and omits `wired`). Move to a shared module (needs
-  both thermo-sys and thermo-wire; thermo-core does not depend on thermo-sys today).
+- ~~Mac fix for the percentage dust~~ — shipped in Mac 0.15.1 (dca487b); the Rust `Stat` mirrors it.
+- ~~One mapping for app and CLI~~ — done in review round 1 (`thermo_core::mapping`).
+- The CLI's own `instance.lock` code (`thermo-cli/src/share.rs`) could switch to
+  `PrivateDir::lock_instance` (same file and semantics).
 - Build number shared by app/CLI/share server (`appBuild`), decided with the updater (phase 3).
 - App cost: 0.77 % of a core headless — the sampler renders the full UI snapshot at the sample rate even
   with no window (the tray needs a fraction); render only for open windows.

@@ -166,6 +166,47 @@ impl Args {
             .ok_or_else(|| CliError::Usage(format!("missing <{name}>")))
     }
 
+    /// A numeric option: absent → `default`; present → must parse, be finite and lie in
+    /// `lo..=hi`, else a usage error (review phase 2, finding 6: `NaN`/`inf` must never reach a
+    /// `Duration`, and a typo must not silently select a default).
+    pub fn number(&self, name: &str, default: f64, lo: f64, hi: f64) -> Result<f64, CliError> {
+        let Some(s) = self.opt(name) else {
+            return Ok(default);
+        };
+        match s.trim().parse::<f64>() {
+            Ok(v) if v.is_finite() && v >= lo && v <= hi => Ok(v),
+            _ => Err(CliError::Usage(format!(
+                "{name} must be a number from {lo} to {hi} (got '{s}')"
+            ))),
+        }
+    }
+
+    /// [`number`](Self::number) for a positive amount without a natural lower bound: `0 < v ≤ hi`.
+    pub fn positive(&self, name: &str, default: f64, hi: f64) -> Result<f64, CliError> {
+        let Some(s) = self.opt(name) else {
+            return Ok(default);
+        };
+        match s.trim().parse::<f64>() {
+            Ok(v) if v.is_finite() && v > 0.0 && v <= hi => Ok(v),
+            _ => Err(CliError::Usage(format!(
+                "{name} must be a positive number up to {hi} (got '{s}')"
+            ))),
+        }
+    }
+
+    /// An integer option in `lo..=hi` (absent → `default`).
+    pub fn integer(&self, name: &str, default: i64, lo: i64, hi: i64) -> Result<i64, CliError> {
+        let Some(s) = self.opt(name) else {
+            return Ok(default);
+        };
+        match s.trim().parse::<i64>() {
+            Ok(v) if (lo..=hi).contains(&v) => Ok(v),
+            _ => Err(CliError::Usage(format!(
+                "{name} must be a whole number from {lo} to {hi} (got '{s}')"
+            ))),
+        }
+    }
+
     pub fn need(&self, option: &str) -> Result<&str, CliError> {
         match self.options.get(option) {
             Some(v) if !v.is_empty() => Ok(v),
