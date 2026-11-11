@@ -21,9 +21,14 @@ pub fn session_guid(name: &str) -> u128 {
     u
 }
 
-/// Name of the per-session ownership token (a `Global\` named event held by the owning process).
+/// Alias of Thermo's private object namespace for ownership locks (round 3, finding 15). Its
+/// boundary requires BUILTIN\Administrators and High integrity, so a non-elevated process can
+/// neither create nor open it — unlike `Global\`, which any user may populate.
+pub const LOCK_NAMESPACE: &str = "ThermoEtwLocks";
+
+/// Name of the per-session ownership lock inside [`LOCK_NAMESPACE`].
 pub fn owner_token_name(name: &str) -> String {
-    format!(r"Global\Thermo-ETW-{:032x}", session_guid(name))
+    format!(r"{LOCK_NAMESPACE}\Owner-{:032x}", session_guid(name))
 }
 
 #[cfg(test)]
@@ -46,6 +51,10 @@ mod tests {
         assert_eq!((a >> 76) & 0xf, 8, "version 8");
         assert_eq!((a >> 62) & 0b11, 0b10, "RFC variant");
         assert_eq!(owner_token_name("x"), owner_token_name("X"));
-        assert!(owner_token_name("x").starts_with(r"Global\Thermo-ETW-"));
+        assert!(owner_token_name("x").starts_with(r"ThermoEtwLocks\Owner-"));
+        assert!(
+            !owner_token_name("x").starts_with("Global"),
+            "not in the user-writable namespace"
+        );
     }
 }

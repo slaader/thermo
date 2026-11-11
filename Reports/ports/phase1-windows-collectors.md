@@ -294,8 +294,9 @@ was sent. `logman query -ets` showed no Thermo session at the end; every started
   ADL adapter indices report "inactive" there, so `Active_Get` is not used as a filter. To re-verify from the
   real LocalSystem service in phase 2.
 - ~~All Thermo sessions share one `SESSION_GUID`~~ — fixed in review round 2 (finding 14): the GUID is derived
-  from the session name, a `Global\Thermo-ETW-<guid>` ownership token tells a live owner (refused, never stopped)
-  from an orphan (stopped by name and replaced), and `thermo-probe --trace` uses its own session
+  from the session name, an ownership lock (round 3: in Thermo's admin/High-IL-bounded private namespace
+  `ThermoEtwLocks`, not `Global\`) tells a live owner (refused, never stopped) from an orphan (stopped only if it
+  carries Thermo's GUID, through the queried session handle; a foreign same-name session is refused), and `thermo-probe --trace` uses its own session
   "Thermo Probe Trace" (`--session NAME`), so it runs alongside the collector's "Thermo Scheduler Trace".
 - DPC/ISR overlays: held until the CPU's next non-interval event proves no enclosing interval can follow; hard
   bound 1 024 per CPU, beyond which the uncertain gap is Unassigned and counted (`overlay_overflows`; round 2,

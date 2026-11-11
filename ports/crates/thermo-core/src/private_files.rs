@@ -110,15 +110,15 @@ pub fn read_private(path: &Path) -> Result<Vec<u8>, FileError> {
 }
 
 /// Writes atomically (temp file + rename) with owner-only permissions. The temporary file is
-/// created new (never followed through a link) and protected on its own handle before any byte is
-/// written; rename keeps that protection.
+/// **born private** ([`create_private`]): no moment exists in which another principal could open it
+/// and keep a handle that later reads the secret (review round 3, finding 17); rename keeps that
+/// protection.
 pub fn write_private(path: &Path, data: &[u8]) -> Result<(), FileError> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no parent"))?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let temp = dir.join(format!(".{name}.{}.tmp", crate::accounts::new_uuid()));
     let result = (|| {
-        let mut f = private_options().open(&temp)?;
-        secure_handle(&f, &temp, false)?;
+        let mut f = create_private(&temp)?;
         f.write_all(data)?;
         f.sync_all()?;
         drop(f);
@@ -130,20 +130,33 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<(), FileError> {
     result.map_err(Into::into)
 }
 
-fn private_options() -> OpenOptions {
-    let mut o = OpenOptions::new();
-    o.write(true).create_new(true);
+/// Creates a new file that is private from its first instant, for writing: Unix
+/// `O_CREAT | O_EXCL | O_NOFOLLOW` with mode 0600; Windows `CreateFileW(CREATE_NEW)` with the
+/// protected user + SYSTEM security descriptor passed in `SECURITY_ATTRIBUTES` (nothing inherited
+/// from a possibly broad directory) and share mode 0 (no other handle at all while it is written).
+/// Fails if anything already exists at `path`; the result is verified on the handle.
+pub fn create_private(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
-    {
+    let f = {
         use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
+        let mut o = OpenOptions::new();
+        o.write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let f = o.open(path)?;
+        use std::os::unix::fs::PermissionsExt;
+        if f.metadata()?.permissions().mode() & 0o077 != 0 {
+            return Err(refused(path, "created with group/other access"));
+        }
+        f
+    };
     #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        o.access_mode(win::WRITE_ACCESS).share_mode(win::SHARE_FILE);
-    }
-    o
+    let f = win::create_private(path)?;
+    #[cfg(not(any(unix, windows)))]
+    let f = OpenOptions::new().write(true).create_new(true).open(path)?;
+    hook("created", path);
+    Ok(f)
 }
 
 /// Makes `path` a private directory, like the Mac's `chmod 0700`: Unix mode 0700; Windows a
@@ -207,8 +220,9 @@ pub mod test_hooks {
     pub fn fail_repair(on: bool) {
         FAIL_REPAIR.with(|f| f.set(on));
     }
-    /// Called on this thread at `"repair"` (a broad object is about to be repaired, handle open)
-    /// and `"checked"` (a secret passed its check, before it is read from the handle).
+    /// Called on this thread at `"repair"` (a broad object is about to be repaired, handle open),
+    /// `"checked"` (a secret passed its check, before it is read from the handle) and `"created"`
+    /// (a new private file exists, nothing written yet).
     pub fn on_stage(hook: Option<Hook>) {
         AT.with(|h| *h.borrow_mut() = hook);
     }
@@ -228,6 +242,92 @@ pub mod test_hooks {
     #[cfg(windows)]
     pub fn users_can_read(path: &Path) -> bool {
         super::win::users_can_read(path)
+    }
+    /// Windows: such a principal's read handle on `path`, kept open, if it can get one.
+    #[cfg(windows)]
+    pub fn users_open_for_read(path: &Path) -> Option<std::fs::File> {
+        super::win::users_open_for_read(path)
+    }
+
+    /// The finding-17 attack, armed on this thread for writes under `root`: when `root` is
+    /// about to be repaired (inside `prepare`/`pin`), it is renamed aside and replaced by a fresh
+    /// directory; at the first observable new temporary file (`"created"`, or `"repair"` of a
+    /// `.tmp` file in older code) another principal tries to open it for reading and keeps the
+    /// handle. Windows: a token restricted to `BUILTIN\Users`; Unix: only the creation mode is
+    /// recorded (no second principal in a test).
+    pub struct ForeignReader {
+        swap: std::rc::Rc<Cell<Option<bool>>>,
+        temp: std::rc::Rc<RefCell<Option<SeenTemp>>>,
+    }
+
+    /// The temporary file seen, the foreign handle on it (if one was obtained) and its
+    /// protection at that moment (`is_private`, plus `icacls` on Windows).
+    type SeenTemp = (std::path::PathBuf, Option<std::fs::File>, bool, String);
+
+    impl ForeignReader {
+        pub fn arm(root: &Path) -> ForeignReader {
+            let swap = std::rc::Rc::new(Cell::new(None));
+            let temp = std::rc::Rc::new(RefCell::new(None));
+            let (root, sw, tp) = (root.to_path_buf(), swap.clone(), temp.clone());
+            on_stage(Some(Box::new(move |at, path| {
+                if at == "repair" && path == root && sw.get().is_none() {
+                    let aside = root.with_file_name(format!(
+                        "{}.aside",
+                        root.file_name().unwrap().to_string_lossy()
+                    ));
+                    let moved = std::fs::rename(&root, &aside).is_ok();
+                    if moved {
+                        std::fs::create_dir(&root).unwrap();
+                    }
+                    sw.set(Some(!moved));
+                }
+                let is_temp = path.extension().is_some_and(|e| e == "tmp");
+                if (at == "created" || at == "repair") && is_temp && tp.borrow().is_none() {
+                    #[cfg(windows)]
+                    let handle = super::win::users_open_for_read(path);
+                    #[cfg(not(windows))]
+                    let handle = None;
+                    let private = super::is_private(path).unwrap_or(false);
+                    #[cfg(windows)]
+                    let acl = std::process::Command::new("icacls")
+                        .arg(path)
+                        .output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                        .unwrap_or_default();
+                    #[cfg(not(windows))]
+                    let acl = String::new();
+                    *tp.borrow_mut() = Some((path.to_path_buf(), handle, private, acl));
+                }
+            })));
+            ForeignReader { swap, temp }
+        }
+        /// Some(true) = renaming the checked directory was refused; None = never attempted.
+        pub fn swap_refused(&self) -> Option<bool> {
+            self.swap.get()
+        }
+        /// The temporary file seen, if any.
+        pub fn temp(&self) -> Option<std::path::PathBuf> {
+            self.temp.borrow().as_ref().map(|t| t.0.clone())
+        }
+        /// Whether the temporary file was private when it was first observable, and its icacls.
+        pub fn temp_at_creation(&self) -> Option<(bool, String)> {
+            self.temp.borrow().as_ref().map(|t| (t.2, t.3.clone()))
+        }
+        /// Everything the foreign handle can read now (None = it never got a handle).
+        pub fn leaked(&self) -> Option<Vec<u8>> {
+            use std::io::Read;
+            let mut guard = self.temp.borrow_mut();
+            let f = guard.as_mut()?.1.as_mut()?;
+            let mut data = Vec::new();
+            let _ = f.read_to_end(&mut data);
+            Some(data)
+        }
+    }
+
+    impl Drop for ForeignReader {
+        fn drop(&mut self) {
+            on_stage(None);
+        }
     }
 }
 
@@ -295,25 +395,6 @@ fn open_private(path: &Path, dir: bool) -> io::Result<File> {
     }
 }
 
-/// Protects a file this process just created, on its handle (before writing to it).
-fn secure_handle(f: &File, path: &Path, dir: bool) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = (path, dir);
-        f.set_permissions(fs::Permissions::from_mode(0o600))
-    }
-    #[cfg(windows)]
-    {
-        win::ensure_handle(f, path, dir)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (f, path, dir);
-        Ok(())
-    }
-}
-
 /// Windows DACL handling for the private sharing directory (`%APPDATA%\Thermo\Sharing`).
 ///
 /// Granted: the current user (the process token's user) and SYSTEM, full control. Administrators
@@ -363,9 +444,8 @@ pub(crate) mod win {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     const READ_ACCESS: u32 = READ_CONTROL | SYNCHRONIZE | FILE_READ_DATA | FILE_READ_ATTRIBUTES;
-    /// A new temporary secret: write it and protect it on the same handle.
-    pub const WRITE_ACCESS: u32 = READ_CONTROL
-        | WRITE_DAC
+    /// A new secret: write it and verify its protection on the same handle.
+    const WRITE_ACCESS: u32 = READ_CONTROL
         | SYNCHRONIZE
         | FILE_WRITE_DATA
         | FILE_APPEND_DATA
@@ -373,7 +453,7 @@ pub(crate) mod win {
         | FILE_READ_ATTRIBUTES;
     /// Others may read, and our own atomic rename may replace the path, but nobody may write the
     /// object while it is open.
-    pub const SHARE_FILE: u32 = FILE_SHARE_READ | FILE_SHARE_DELETE;
+    const SHARE_FILE: u32 = FILE_SHARE_READ | FILE_SHARE_DELETE;
 
     /// An owned, 4-byte aligned SID.
     pub struct Sid(Vec<u32>);
@@ -447,8 +527,10 @@ pub(crate) mod win {
     fn options(access: u32, dir: bool) -> OpenOptions {
         let mut o = OpenOptions::new();
         o.access_mode(access)
+            // A directory handle does not share delete: while it is open (a pin), nobody can
+            // rename or replace that directory.
             .share_mode(if dir {
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+                FILE_SHARE_READ | FILE_SHARE_WRITE
             } else {
                 SHARE_FILE
             })
@@ -633,9 +715,76 @@ pub(crate) mod win {
         Ok(())
     }
 
+    /// `CreateFileW(CREATE_NEW)` with an explicit protected user + SYSTEM DACL and share mode 0.
+    pub fn create_private(path: &Path) -> io::Result<File> {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Security::{
+            InitializeSecurityDescriptor, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+            SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+        };
+        const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+        let (user, system) = (Sid::current_user()?, Sid::well_known(WinLocalSystemSid)?);
+        let mut entries = vec![(&user, FILE_ALL_ACCESS, 0)];
+        if !user.equals(system.ptr()) {
+            entries.push((&system, FILE_ALL_ACCESS, 0));
+        }
+        let acl = build_acl(&entries)?;
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let handle = unsafe {
+            let mut sd: SECURITY_DESCRIPTOR = std::mem::zeroed();
+            let psd = (&mut sd as *mut SECURITY_DESCRIPTOR).cast();
+            if InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION) == 0
+                || SetSecurityDescriptorDacl(psd, 1, acl.as_ptr() as *const ACL, 0) == 0
+                || SetSecurityDescriptorControl(psd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: psd,
+                bInheritHandle: 0,
+            };
+            CreateFileW(
+                name.as_ptr(),
+                WRITE_ACCESS,
+                0,
+                &sa,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let f = unsafe { File::from_raw_handle(handle as _) };
+        if !inspect_handle(&f)?.private() {
+            return Err(super::refused(path, "not private at creation"));
+        }
+        Ok(f)
+    }
+
+    /// Test helper: a read handle on `path` opened by a token restricted to `BUILTIN\Users`
+    /// (an ordinary other principal), if it can get one. The handle stays usable afterwards.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn users_open_for_read(path: &Path) -> Option<File> {
+        users_try(|| File::open(path).ok())
+    }
+
     /// Test helper: whether a token restricted to `BUILTIN\Users` can open `path` for reading.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn users_can_read(path: &Path) -> bool {
+        users_try(|| File::open(path).ok()).is_some()
+    }
+
+    /// Runs `f` impersonating a token restricted to `BUILTIN\Users` (this thread only).
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn users_try<T>(f: impl FnOnce() -> T) -> T {
         use windows_sys::Win32::Security::{
             CreateRestrictedToken, ImpersonateLoggedOnUser, RevertToSelf, WinBuiltinUsersSid,
             SID_AND_ATTRIBUTES, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_IMPERSONATE,
@@ -672,10 +821,10 @@ pub(crate) mod win {
             );
             CloseHandle(token);
             assert!(ImpersonateLoggedOnUser(restricted) != 0);
-            let readable = File::open(path).is_ok();
+            let result = f();
             assert!(RevertToSelf() != 0);
             CloseHandle(restricted);
-            readable
+            result
         }
     }
 }
@@ -694,8 +843,15 @@ impl PrivateDir {
     /// Creates the directory and makes it private ([`ensure_private_dir`]: 0700 on Unix, a
     /// user + SYSTEM protected DACL on Windows). Fails when it cannot be made private.
     pub fn prepare(&self) -> io::Result<()> {
+        self.pin().map(drop)
+    }
+
+    /// [`prepare`](Self::prepare) and keep the checked directory's handle: while it is held the
+    /// directory cannot be renamed or replaced (Windows: opened without delete sharing), so writes
+    /// under `root` land in the directory that was checked (review round 3, finding 17).
+    pub fn pin(&self) -> io::Result<File> {
         fs::create_dir_all(&self.root)?;
-        ensure_private_dir(&self.root)
+        open_private(&self.root, true)
     }
 
     pub fn config_path(&self) -> PathBuf {
@@ -729,7 +885,7 @@ impl PrivateDir {
 
     /// `PrivateFiles.save`: drops seen times of removed tokens, writes atomically.
     pub fn save_config(&self, c: &ShareConfig) -> Result<(), FileError> {
-        self.prepare()?;
+        let _pin = self.pin()?;
         write_private(
             &self.config_path(),
             &serde_json::to_vec(&c.normalized_for_save())?,
@@ -754,7 +910,7 @@ impl PrivateDir {
         &self,
         change: impl FnOnce(&mut AccountFile) -> Result<T, FileError>,
     ) -> Result<T, FileError> {
-        self.prepare()?;
+        let _pin = self.pin()?;
         let mut o = OpenOptions::new();
         o.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -1156,5 +1312,66 @@ mod tests {
             assert!(PrivateDir::new(&link).prepare().is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Review round 3, finding 17: a broad pre-existing Sharing directory; during `prepare`'s
+    /// repair the directory is swapped, and at the first new temporary file another principal
+    /// tries to open it and keep the handle. Required: the swap is refused (the checked directory
+    /// is pinned) or the write still lands privately, and no foreign handle can read the secret
+    /// written afterwards. Covers config and accounts (the shared `write_private`).
+    #[test]
+    fn foreign_reader_gets_no_handle_on_new_secrets() {
+        for target in ["config", "accounts"] {
+            let parent = broad_dir("pf-reader");
+            let root = parent.join("Sharing");
+            fs::create_dir_all(&root).unwrap();
+            assert!(!is_private(&root).unwrap());
+            let p = PrivateDir::new(&root);
+            let attack = test_hooks::ForeignReader::arm(&root);
+            let marker = "SECRET-MARKER-0123456789";
+            match target {
+                "config" => {
+                    let mut c = ShareConfig::new(CHECKED.into());
+                    c.clients.insert("c".repeat(64), marker.into());
+                    p.save_config(&c).unwrap();
+                }
+                _ => p.set_account("homehub", marker).unwrap(),
+            }
+            let temp = attack.temp().expect("no temporary file observed");
+            println!(
+                "{target}: swap refused {:?}, temp {}",
+                attack.swap_refused(),
+                temp.display()
+            );
+            let (born_private, acl) = attack.temp_at_creation().unwrap();
+            println!("{acl}");
+            if let Some(data) = attack.leaked() {
+                let text = String::from_utf8_lossy(&data).into_owned();
+                assert!(
+                    !text.contains(marker) && !text.contains("homehub"),
+                    "{target}: a handle opened before the DACL repair read {} bytes of the secret",
+                    data.len()
+                );
+                panic!("{target}: another principal got a read handle on the new file");
+            }
+            assert!(
+                born_private,
+                "{target}: temporary file not private when created"
+            );
+            #[cfg(windows)]
+            assert_eq!(
+                attack.swap_refused(),
+                Some(true),
+                "{target}: checked directory not pinned"
+            );
+            let file = if target == "config" {
+                p.config_path()
+            } else {
+                p.accounts_path()
+            };
+            assert!(is_private(&file).unwrap());
+            drop(attack);
+            fs::remove_dir_all(parent).unwrap();
+        }
     }
 }

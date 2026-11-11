@@ -48,10 +48,98 @@ fn session_guid(name: &str) -> GUID {
     GUID::from_u128(crate::trace::session::session_guid(name))
 }
 
-/// Proof that this process owns session `name`: a `Global\` named event that lives exactly as long
-/// as the owning process holds it (the kernel closes it when the process dies). A session of that
-/// name *with* a live token belongs to someone else and is never stopped; one *without* is an
-/// orphan of a crashed run and is recovered.
+/// Thermo's private lock namespace (process-wide handle, opened once and kept for the process).
+/// Boundary: BUILTIN\Administrators + High integrity; DACL: SYSTEM and Administrators only. A
+/// non-elevated or non-admin process can neither create nor open it, so it cannot pre-create a
+/// lock (round 3, finding 15). Only successes are cached.
+fn lock_namespace() -> Result<(), String> {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED};
+    use windows::Win32::Security::{
+        CreateWellKnownSid, WinBuiltinAdministratorsSid, WinHighLabelSid, PSID,
+    };
+    use windows::Win32::System::Threading::{
+        AddIntegrityLabelToBoundaryDescriptor, AddSIDToBoundaryDescriptor,
+        CreateBoundaryDescriptorW, CreatePrivateNamespaceW, DeleteBoundaryDescriptor,
+        OpenPrivateNamespaceW,
+    };
+    static OPEN: Mutex<bool> = Mutex::new(false);
+    let mut open = OPEN
+        .lock()
+        .map_err(|_| "lock namespace mutex poisoned".to_string())?;
+    if *open {
+        return Ok(());
+    }
+    let denied =
+        || "Thermo lock namespace: access denied (needs administrator, High integrity)".to_string();
+    unsafe {
+        let bname = wide("Thermo-ETW-Owners");
+        let mut boundary = CreateBoundaryDescriptorW(PCWSTR(bname.as_ptr()), 0);
+        if boundary.is_invalid() {
+            return Err("CreateBoundaryDescriptor failed".into());
+        }
+        struct Bd(windows::Win32::Foundation::HANDLE);
+        impl Drop for Bd {
+            fn drop(&mut self) {
+                unsafe { DeleteBoundaryDescriptor(self.0) }
+            }
+        }
+        let mut ba = [0u8; 68];
+        let mut ba_len = ba.len() as u32;
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            None,
+            Some(PSID(ba.as_mut_ptr() as _)),
+            &mut ba_len,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut high = [0u8; 68];
+        let mut high_len = high.len() as u32;
+        CreateWellKnownSid(
+            WinHighLabelSid,
+            None,
+            Some(PSID(high.as_mut_ptr() as _)),
+            &mut high_len,
+        )
+        .map_err(|e| e.to_string())?;
+        AddSIDToBoundaryDescriptor(&mut boundary, PSID(ba.as_mut_ptr() as _))
+            .map_err(|e| e.to_string())?;
+        AddIntegrityLabelToBoundaryDescriptor(&mut boundary, PSID(high.as_mut_ptr() as _))
+            .map_err(|e| e.to_string())?;
+        let bd = Bd(boundary);
+        let sd = super::util::SecurityDescriptor::from_sddl("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)")?;
+        let sa = sd.attributes();
+        let alias = wide(crate::trace::session::LOCK_NAMESPACE);
+        for _ in 0..5 {
+            let h = CreatePrivateNamespaceW(Some(&sa), bd.0 .0 as *const _, PCWSTR(alias.as_ptr()));
+            if !h.is_invalid() {
+                *open = true; // kept open for the life of the process
+                return Ok(());
+            }
+            match GetLastError() {
+                ERROR_ALREADY_EXISTS => {
+                    let h = OpenPrivateNamespaceW(bd.0 .0 as *const _, PCWSTR(alias.as_ptr()));
+                    if !h.is_invalid() {
+                        *open = true;
+                        return Ok(());
+                    }
+                    if GetLastError() == ERROR_ACCESS_DENIED {
+                        return Err(denied());
+                    }
+                    // Closed by its last holder in between: create it again.
+                }
+                ERROR_ACCESS_DENIED => return Err(denied()),
+                e => return Err(format!("CreatePrivateNamespace: error {}", e.0)),
+            }
+        }
+        Err("Thermo lock namespace: could not create or open it".into())
+    }
+}
+
+/// Proof that this process owns session `name`: a named event in Thermo's private namespace that
+/// lives exactly as long as the owning process holds it (the kernel closes it when the process
+/// dies). Only SYSTEM/elevated administrators can create it, so an existing lock always belongs
+/// to a live, trusted Thermo trace (refused, never stopped); a session of our name and GUID while
+/// we hold the lock is an orphan of a crashed run.
 /// The handle is held only to keep the named event alive; dropping it releases the name.
 struct OwnerToken(#[allow(dead_code)] super::util::OwnedHandle);
 
@@ -59,28 +147,98 @@ impl OwnerToken {
     fn acquire(name: &str) -> Result<OwnerToken, String> {
         use windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED};
         use windows::Win32::System::Threading::CreateEventW;
+        lock_namespace()?;
         let token = crate::trace::session::owner_token_name(name);
         let w = wide(&token);
-        let h = unsafe { CreateEventW(None, true, false, PCWSTR(w.as_ptr())) };
+        let sd = super::util::SecurityDescriptor::from_sddl("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)")?;
+        let sa = sd.attributes();
+        let h = unsafe { CreateEventW(Some(&sa), true, false, PCWSTR(w.as_ptr())) };
         let last = unsafe { GetLastError() };
+        let in_use = || {
+            format!("ETW session '{name}' is in use by another running Thermo trace (not stopped)")
+        };
         match h {
             Ok(h) => {
                 let h = super::util::OwnedHandle(h);
                 if last == ERROR_ALREADY_EXISTS {
-                    Err(format!(
-                        "ETW session '{name}' is in use by another running Thermo trace (not stopped)"
-                    ))
+                    Err(in_use())
                 } else {
                     Ok(OwnerToken(h))
                 }
             }
-            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Err(format!(
-                "ETW session '{name}' is in use by another running Thermo trace (not stopped)"
-            )),
-            Err(e) => Err(format!("session ownership token {token}: {e}")),
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Err(in_use()),
+            Err(e) => Err(format!("session ownership lock {token}: {e}")),
         }
     }
 }
+
+/// The ownership lock exactly as any process can try to take it (diagnostics, and the live
+/// squatting check `examples/squat-lock.rs`). Held until dropped.
+pub struct SessionLock(#[allow(dead_code)] OwnerToken);
+
+pub fn acquire_session_lock(name: &str) -> Result<SessionLock, String> {
+    OwnerToken::acquire(name).map(SessionLock)
+}
+
+/// What ETW reports for a running session: its GUID and its session handle (logger id).
+fn query_session(
+    name: Option<&str>,
+    handle: CONTROLTRACE_HANDLE,
+) -> Option<(GUID, CONTROLTRACE_HANDLE)> {
+    let label = name.unwrap_or("");
+    let w = wide(label);
+    let mut buf = properties(label);
+    let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+    let r = unsafe {
+        ControlTraceW(
+            handle,
+            if name.is_some() {
+                PCWSTR(w.as_ptr())
+            } else {
+                PCWSTR::null()
+            },
+            p,
+            EVENT_TRACE_CONTROL_QUERY,
+        )
+    };
+    (r == ERROR_SUCCESS).then(|| unsafe {
+        (
+            (*p).Wnode.Guid,
+            CONTROLTRACE_HANDLE {
+                Value: (*p).Wnode.Anonymous1.HistoricalContext,
+            },
+        )
+    })
+}
+
+/// Stops session `name` only if it carries Thermo's GUID for that name, through the session
+/// handle the query returned (round 3, finding 16): a foreign session that took the name — another
+/// controller, or a pre-protocol Thermo build — is never stopped. `Ok(false)`: nothing running.
+pub fn stop_own_session(name: &str) -> Result<bool, String> {
+    let ours = session_guid(name);
+    match query_session(Some(name), CONTROLTRACE_HANDLE { Value: 0 }) {
+        None => Ok(false),
+        Some((guid, handle)) if guid == ours => {
+            let mut buf = properties(name);
+            let r = unsafe {
+                ControlTraceW(
+                    handle,
+                    PCWSTR::null(),
+                    buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES,
+                    EVENT_TRACE_CONTROL_STOP,
+                )
+            };
+            match r.0 {
+                0 | 4201 => Ok(true),
+                e => Err(format!("ControlTrace(STOP, {name}) failed: {e}")),
+            }
+        }
+        Some((guid, _)) => Err(format!(
+            "ETW session '{name}' is not a Thermo session (GUID {guid:?}); not stopped"
+        )),
+    }
+}
+
 pub const DEFAULT_SESSION_NAME: &str = "Thermo Scheduler Trace";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -190,7 +348,8 @@ fn properties(name: &str) -> Vec<u64> {
     buf
 }
 
-/// Stops a session by name (ours from a previous crashed run, or on Ctrl-C). Ok if it was not running.
+/// Stops a session by name **unconditionally**, whoever owns it. Manual/test cleanup only — Thermo's
+/// own paths use [`stop_own_session`]. Ok if it was not running.
 pub fn stop_session_by_name(name: &str) -> Result<(), String> {
     let w = wide(name);
     let mut buf = properties(name);
@@ -212,7 +371,7 @@ pub fn stop_session_by_name(name: &str) -> Result<(), String> {
 pub fn stop_registered_sessions() {
     let names = ACTIVE.lock().map(|v| v.clone()).unwrap_or_default();
     for n in names {
-        let _ = stop_session_by_name(&n);
+        let _ = stop_own_session(&n);
     }
 }
 
@@ -543,7 +702,14 @@ fn shutdown(
     }
     let mut buf = properties(name);
     let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
-    let r = unsafe { ControlTraceW(control, PCWSTR::null(), p, EVENT_TRACE_CONTROL_STOP) };
+    // The logger id behind `control` may have been reused if our session was stopped externally:
+    // stop through it only while it still carries our GUID (round 3, finding 16).
+    let ours = query_session(None, control).is_some_and(|(g, _)| g == session_guid(name));
+    let r = if ours {
+        unsafe { ControlTraceW(control, PCWSTR::null(), p, EVENT_TRACE_CONTROL_STOP) }
+    } else {
+        windows::Win32::Foundation::WIN32_ERROR(4201)
+    };
     if r == ERROR_SUCCESS {
         unsafe {
             shared
@@ -557,7 +723,7 @@ fn shutdown(
                 .store((*p).BuffersWritten as u64, Ordering::Relaxed);
         }
     } else {
-        let _ = stop_session_by_name(name);
+        let _ = stop_own_session(name); // never a foreign session that took the name
     }
     if let Some(c) = consumer {
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -611,6 +777,7 @@ impl Drop for StartGuard {
 /// no consumer — used by [`SchedulerTrace::start`], and by tests to fabricate an orphan).
 fn start_raw(
     name: &str,
+    guid: GUID,
     flags: u32,
     cpu_count: usize,
     buffer_kb: u32,
@@ -620,7 +787,7 @@ fn start_raw(
     unsafe {
         let mut buf = properties(name);
         let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
-        (*p).Wnode.Guid = session_guid(name);
+        (*p).Wnode.Guid = guid;
         (*p).Wnode.ClientContext = 1; // QPC timestamps
         (*p).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
         (*p).LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_SYSTEM_LOGGER_MODE;
@@ -675,12 +842,28 @@ impl SchedulerTrace {
             flags |= EVENT_TRACE_FLAG_DPC.0 | EVENT_TRACE_FLAG_INTERRUPT.0;
         }
         let mut control = CONTROLTRACE_HANDLE::default();
-        let mut r = start_raw(&name, flags, cpu_count, config.buffer_kb, &mut control);
+        let guid = session_guid(&name);
+        let mut r = start_raw(
+            &name,
+            guid,
+            flags,
+            cpu_count,
+            config.buffer_kb,
+            &mut control,
+        );
         if r == ERROR_ALREADY_EXISTS {
-            // We hold the ownership token, so a session with this name is an orphan of a
-            // crashed run (its owner's token died with it): stop it by name and start again.
-            let _ = stop_session_by_name(&name);
-            r = start_raw(&name, flags, cpu_count, config.buffer_kb, &mut control);
+            // We hold the (admin-only) ownership lock, so a session with this name *and our GUID*
+            // is an orphan of a crashed Thermo run: stop exactly that session and start again.
+            // Anything else under the name is foreign and is refused, never stopped (finding 16).
+            stop_own_session(&name)?;
+            r = start_raw(
+                &name,
+                guid,
+                flags,
+                cpu_count,
+                config.buffer_kb,
+                &mut control,
+            );
         }
         if r != ERROR_SUCCESS {
             let hint = match r.0 {
@@ -979,7 +1162,7 @@ mod tests {
                 Ok(_) => panic!("{thread}: injected failure did not fail the start"),
                 Err(e) => e,
             };
-            if err.contains("failed: 5 ") {
+            if not_elevated(&err) {
                 // ERROR_ACCESS_DENIED: not elevated. Anything else (e.g. 183, another session with
                 // Thermo's GUID still running) is a real failure.
                 eprintln!("skipped: not elevated ({err})");
@@ -1077,7 +1260,7 @@ mod tests {
         let (ca, fa, sa) = counting(&na);
         let mut a = match SchedulerTrace::start(ca, ncpu(), sa) {
             Ok(t) => t,
-            Err(e) if e.contains("failed: 5 ") => return eprintln!("skipped: {e}"),
+            Err(e) if not_elevated(&e) => return eprintln!("skipped: {e}"),
             Err(e) => panic!("A: {e}"),
         };
         let (cb, fb, sb) = counting(&nb);
@@ -1104,7 +1287,7 @@ mod tests {
         let (c1, f1, s1) = counting(&n);
         let mut first = match SchedulerTrace::start(c1, ncpu(), s1) {
             Ok(t) => t,
-            Err(e) if e.contains("failed: 5 ") => return eprintln!("skipped: {e}"),
+            Err(e) if not_elevated(&e) => return eprintln!("skipped: {e}"),
             Err(e) => panic!("{e}"),
         };
         assert!(wait_frames(&f1, 0));
@@ -1132,7 +1315,7 @@ mod tests {
         let mut control = CONTROLTRACE_HANDLE::default();
         let flags =
             EVENT_TRACE_FLAG_PROCESS.0 | EVENT_TRACE_FLAG_THREAD.0 | EVENT_TRACE_FLAG_CSWITCH.0;
-        let r = start_raw(&n, flags, ncpu(), 64, &mut control);
+        let r = start_raw(&n, session_guid(&n), flags, ncpu(), 64, &mut control);
         if r.0 == 5 {
             return eprintln!("skipped: not elevated");
         }
@@ -1143,5 +1326,236 @@ mod tests {
         assert!(wait_frames(&f, 0));
         t.stop();
         assert!(!session_running(&n));
+    }
+
+    fn not_elevated(e: &str) -> bool {
+        e.contains("failed: 5 ") || e.contains("needs administrator")
+    }
+
+    const FOREIGN_GUID: u128 = 0x4688dd06_8d9a_4455_a991_553366119901;
+
+    fn base_flags() -> u32 {
+        EVENT_TRACE_FLAG_PROCESS.0 | EVENT_TRACE_FLAG_THREAD.0 | EVENT_TRACE_FLAG_CSWITCH.0
+    }
+
+    /// The caller's token with Administrators and Performance Log Users deny-only, privileges
+    /// removed and medium integrity: an ordinary, non-elevated user.
+    fn restricted_medium_token() -> super::super::util::OwnedHandle {
+        use super::super::util::OwnedHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Security::{
+            CreateRestrictedToken, CreateWellKnownSid, SetTokenInformation, TokenIntegrityLevel,
+            WinBuiltinAdministratorsSid, WinBuiltinPerfLoggingUsersSid, WinMediumLabelSid,
+            DISABLE_MAX_PRIVILEGE, PSID, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT,
+            TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL,
+            TOKEN_QUERY,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        unsafe {
+            let mut t = HANDLE::default();
+            OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_DUPLICATE
+                    | TOKEN_QUERY
+                    | TOKEN_ASSIGN_PRIMARY
+                    | TOKEN_IMPERSONATE
+                    | TOKEN_ADJUST_DEFAULT,
+                &mut t,
+            )
+            .unwrap();
+            let t = OwnedHandle(t);
+            let mut sids = [[0u8; 68]; 3];
+            for (buf, kind) in sids.iter_mut().zip([
+                WinBuiltinAdministratorsSid,
+                WinBuiltinPerfLoggingUsersSid,
+                WinMediumLabelSid,
+            ]) {
+                let mut len = buf.len() as u32;
+                CreateWellKnownSid(kind, None, Some(PSID(buf.as_mut_ptr() as _)), &mut len)
+                    .unwrap();
+            }
+            let disable = [
+                SID_AND_ATTRIBUTES {
+                    Sid: PSID(sids[0].as_mut_ptr() as _),
+                    Attributes: 0,
+                },
+                SID_AND_ATTRIBUTES {
+                    Sid: PSID(sids[1].as_mut_ptr() as _),
+                    Attributes: 0,
+                },
+            ];
+            let mut r = HANDLE::default();
+            CreateRestrictedToken(
+                t.raw(),
+                DISABLE_MAX_PRIVILEGE,
+                Some(&disable),
+                None,
+                None,
+                &mut r,
+            )
+            .unwrap();
+            let r = OwnedHandle(r);
+            let label = TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES {
+                    Sid: PSID(sids[2].as_mut_ptr() as _),
+                    Attributes: 0x20, // SE_GROUP_INTEGRITY
+                },
+            };
+            SetTokenInformation(
+                r.raw(),
+                TokenIntegrityLevel,
+                &label as *const _ as *const _,
+                (std::mem::size_of::<TOKEN_MANDATORY_LABEL>() + 12) as u32,
+            )
+            .unwrap();
+            r
+        }
+    }
+
+    /// Round 3, finding 15: an ordinary medium-integrity process tries every way to reserve the
+    /// ownership lock first — Thermo's own acquire, the old `Global\` name, and creating/opening the
+    /// private namespace. None may block the elevated trace.
+    #[test]
+    fn nonadmin_cannot_squat_the_ownership_lock() {
+        use windows::Win32::Foundation::{GetLastError, HANDLE};
+        use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+        use windows::Win32::System::Threading::{CreateEventW, CreatePrivateNamespaceW};
+        let n = format!("Thermo Test Squat {}", std::process::id());
+        let _cleanup = Cleanup(vec![n.clone()]);
+        let token = restricted_medium_token();
+        let raw = token.raw().0 as usize;
+        let n2 = n.clone();
+        let squat = std::thread::spawn(move || unsafe {
+            ImpersonateLoggedOnUser(HANDLE(raw as *mut _)).unwrap();
+            let own = OwnerToken::acquire(&n2);
+            let legacy = wide(&format!(
+                r"Global\Thermo-ETW-{:032x}",
+                crate::trace::session::session_guid(&n2)
+            ));
+            let legacy = CreateEventW(None, true, false, PCWSTR(legacy.as_ptr()))
+                .ok()
+                .map(super::super::util::OwnedHandle);
+            // Not even an empty boundary-less namespace of our alias helps: wrong boundary.
+            let alias = wide(crate::trace::session::LOCK_NAMESPACE);
+            let bname = wide("Thermo-ETW-Owners");
+            let bd = windows::Win32::System::Threading::CreateBoundaryDescriptorW(
+                PCWSTR(bname.as_ptr()),
+                0,
+            );
+            let ns = CreatePrivateNamespaceW(None, bd.0 as *const _, PCWSTR(alias.as_ptr()));
+            let ns_err = GetLastError().0;
+            let _ = RevertToSelf();
+            (own, legacy, (!ns.is_invalid(), ns_err))
+        });
+        let (own, legacy, ns) = squat.join().unwrap();
+        assert!(own.is_err(), "a non-admin reserved the ownership lock");
+        eprintln!(
+            "non-admin: acquire -> {:?}; legacy Global event created: {}; own namespace: {:?}",
+            own.as_ref().err(),
+            legacy.is_some(),
+            ns
+        );
+        let (c, f, sink) = counting(&n);
+        let mut t = match SchedulerTrace::start(c, ncpu(), sink) {
+            Ok(t) => t,
+            Err(e) if not_elevated(&e) => return eprintln!("skipped: {e}"),
+            Err(e) => panic!("the squatter blocked the elevated trace: {e}"),
+        };
+        assert!(wait_frames(&f, 0));
+        t.stop();
+        assert!(!session_running(&n));
+        drop((own, legacy));
+    }
+
+    /// Round 3, finding 16: a live foreign session (other GUID, no Thermo lock) under the requested
+    /// name is refused and left exactly as it was.
+    #[test]
+    fn foreign_live_session_with_same_name_is_refused() {
+        let n = format!("Thermo Test Foreign {}", std::process::id());
+        let _cleanup = Cleanup(vec![n.clone()]);
+        let mut foreign = CONTROLTRACE_HANDLE::default();
+        let r = start_raw(
+            &n,
+            GUID::from_u128(FOREIGN_GUID),
+            base_flags(),
+            ncpu(),
+            64,
+            &mut foreign,
+        );
+        if r.0 == 5 {
+            return eprintln!("skipped: not elevated");
+        }
+        assert_eq!(r, ERROR_SUCCESS);
+        let (c, _f, sink) = counting(&n);
+        let err = SchedulerTrace::start(c, ncpu(), sink)
+            .err()
+            .expect("must refuse a foreign session");
+        assert!(err.contains("not a Thermo session"), "{err}");
+        let (guid, handle) = query_session(Some(&n), CONTROLTRACE_HANDLE { Value: 0 })
+            .expect("the foreign session is still running");
+        assert_eq!(guid, GUID::from_u128(FOREIGN_GUID));
+        assert_eq!(
+            handle.Value, foreign.Value,
+            "same session instance, not a replacement"
+        );
+        let mut buf = properties(&n);
+        let r = unsafe {
+            ControlTraceW(
+                foreign,
+                PCWSTR::null(),
+                buf.as_mut_ptr() as *mut _,
+                EVENT_TRACE_CONTROL_STOP,
+            )
+        };
+        assert_eq!(
+            r, ERROR_SUCCESS,
+            "the foreign controller still owns its session"
+        );
+    }
+
+    /// Finding 16, teardown: our session is stopped externally and a foreign session takes the
+    /// name (possibly the same logger id); dropping our trace must not stop the replacement.
+    #[test]
+    fn teardown_does_not_stop_a_same_name_replacement() {
+        let n = format!("Thermo Test Replace {}", std::process::id());
+        let _cleanup = Cleanup(vec![n.clone()]);
+        let (c, f, sink) = counting(&n);
+        let mut t = match SchedulerTrace::start(c, ncpu(), sink) {
+            Ok(t) => t,
+            Err(e) if not_elevated(&e) => return eprintln!("skipped: {e}"),
+            Err(e) => panic!("{e}"),
+        };
+        assert!(wait_frames(&f, 0));
+        stop_session_by_name(&n).unwrap(); // external interference
+        let mut foreign = CONTROLTRACE_HANDLE::default();
+        assert_eq!(
+            start_raw(
+                &n,
+                GUID::from_u128(FOREIGN_GUID),
+                base_flags(),
+                ncpu(),
+                64,
+                &mut foreign
+            ),
+            ERROR_SUCCESS
+        );
+        eprintln!(
+            "ours had logger {}, replacement has {}",
+            t.control.Value, foreign.Value
+        );
+        t.stop();
+        let (guid, _) = query_session(Some(&n), CONTROLTRACE_HANDLE { Value: 0 })
+            .expect("the replacement was stopped by our teardown");
+        assert_eq!(guid, GUID::from_u128(FOREIGN_GUID));
+        let mut buf = properties(&n);
+        let r = unsafe {
+            ControlTraceW(
+                foreign,
+                PCWSTR::null(),
+                buf.as_mut_ptr() as *mut _,
+                EVENT_TRACE_CONTROL_STOP,
+            )
+        };
+        assert_eq!(r, ERROR_SUCCESS);
     }
 }

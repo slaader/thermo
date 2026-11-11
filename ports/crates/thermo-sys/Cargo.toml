@@ -54,3 +54,7 @@ path = "examples/pinload.rs"
 [[example]]
 name = "gpuload"
 path = "examples/gpuload.rs"
+
+[[example]]
+name = "squat-lock"
+path = "examples/squat-lock.rs"

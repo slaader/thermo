@@ -66,7 +66,9 @@ fn legacy(dir: &PrivateDir) -> (std::path::PathBuf, std::path::PathBuf) {
 impl TlsIdentity {
     /// Loads `identity-v4`, creating it first when missing.
     pub fn load_or_create(dir: &PrivateDir) -> io::Result<Self> {
-        dir.prepare()?;
+        // Checked and pinned for the whole creation: the stage, the key and the rename stay in
+        // the directory that was checked.
+        let _pin = dir.pin()?;
         // A legacy key is (or becomes) the active key: private before anything else happens.
         let (old_key, old_cert) = legacy(dir);
         for old in [&old_key, &old_cert] {
@@ -358,5 +360,52 @@ mod tests {
             Err(e) => println!("refused: {e}"),
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Review round 3, finding 17 for the TLS key: no foreign handle on the new key file, and the
+    /// checked Sharing directory cannot be swapped while the identity is created.
+    #[test]
+    fn foreign_reader_gets_no_handle_on_a_new_key() {
+        let parent = std::env::temp_dir().join(format!(
+            "thermo-share-id-reader-{}",
+            thermo_core::accounts::new_uuid()
+        ));
+        let root = parent.join("Sharing");
+        fs::create_dir_all(&root).unwrap();
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("icacls")
+                .arg(&parent)
+                .args(["/grant", "*S-1-5-32-545:(OI)(CI)F"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        let dir = PrivateDir::new(&root);
+        let attack = thermo_core::private_files::test_hooks::ForeignReader::arm(&root);
+        let id = TlsIdentity::load_or_create(&dir).unwrap();
+        let temp = attack.temp().expect("no temporary file observed");
+        assert!(
+            temp.to_string_lossy().contains("key.pem"),
+            "{}",
+            temp.display()
+        );
+        assert!(
+            attack.leaked().is_none(),
+            "another principal holds a read handle on the new private key"
+        );
+        let (born_private, acl) = attack.temp_at_creation().unwrap();
+        println!("{acl}");
+        assert!(born_private, "key file not private when created");
+        #[cfg(windows)]
+        assert_eq!(attack.swap_refused(), Some(true));
+        drop(attack);
+        assert_eq!(id.pin.len(), 64);
+        fs::remove_dir_all(parent).unwrap();
     }
 }

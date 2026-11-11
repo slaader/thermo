@@ -210,3 +210,45 @@ pub fn self_usage() -> SelfUsage {
     }
     u
 }
+
+/// A self-relative security descriptor from SDDL, freed on drop.
+pub struct SecurityDescriptor(windows::Win32::Security::PSECURITY_DESCRIPTOR);
+
+impl SecurityDescriptor {
+    pub fn from_sddl(sddl: &str) -> Result<SecurityDescriptor, String> {
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        let w = wide(sddl);
+        let mut sd = windows::Win32::Security::PSECURITY_DESCRIPTOR::default();
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(w.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .map_err(|e| format!("security descriptor {sddl}: {e}"))?;
+        }
+        Ok(SecurityDescriptor(sd))
+    }
+
+    /// Valid while `self` lives.
+    pub fn attributes(&self) -> windows::Win32::Security::SECURITY_ATTRIBUTES {
+        windows::Win32::Security::SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0 .0,
+            bInheritHandle: false.into(),
+        }
+    }
+}
+
+impl Drop for SecurityDescriptor {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::LocalFree(Some(
+                windows::Win32::Foundation::HLOCAL(self.0 .0),
+            ));
+        }
+    }
+}
