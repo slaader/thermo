@@ -76,10 +76,19 @@ impl Default for PowerSnapshot {
 }
 
 impl PowerSnapshot {
+    /// Mac 0.14 rules ([`crate::Rules::MAC_0_14`]).
     pub fn validate(&self) -> Result<(), WireError> {
+        self.validate_rules(crate::Rules::MAC_0_14)
+    }
+    /// With [`crate::Rules::MAC_0_15`] any source label and a measured block are accepted.
+    pub fn validate_rules(&self, rules: crate::Rules) -> Result<(), WireError> {
+        let source_ok = if rules.extended_sources {
+            crate::source_label_valid(&self.source)
+        } else {
+            self.source == "powermetrics" && self.estimated
+        };
         check(
-            self.source == "powermetrics"
-                && self.estimated
+            source_ok
                 && opt_in(self.age_seconds, 0.0, 86400.0)
                 && in_range(self.covered_seconds, 0.0, 5.001)
                 && self.history.len() <= 30

@@ -170,51 +170,429 @@ pub struct Simulator {
 }
 
 /// name, pid, cores, volatility, thread weights, prefers CCD 0, GPU %, memory MB (None = protected).
-type Spec = (&'static str, i64, f64, f64, &'static [f64], bool, f64, Option<f64>);
+type Spec = (
+    &'static str,
+    i64,
+    f64,
+    f64,
+    &'static [f64],
+    bool,
+    f64,
+    Option<f64>,
+);
 const SPECS: &[Spec] = &[
-    ("LegionTD2.exe", 14872, 1.55, 0.28, &[0.50, 0.18, 0.12, 0.08, 0.07, 0.05], true, 61.0, Some(3150.0)),
-    ("chrome.exe", 11240, 0.20, 0.55, &[0.5, 0.3, 0.2], false, 0.0, Some(412.0)),
-    ("chrome.exe", 11816, 0.07, 0.45, &[0.6, 0.4], false, 4.2, Some(690.0)),
-    ("chrome.exe", 12644, 0.11, 0.85, &[0.7, 0.3], false, 0.0, Some(905.0)),
-    ("chrome.exe", 13020, 0.03, 0.8, &[1.0], false, 0.0, Some(236.0)),
-    ("chrome.exe", 13388, 0.015, 0.8, &[1.0], false, 0.0, Some(158.0)),
-    ("chrome.exe", 15904, 0.01, 1.0, &[1.0], false, 0.0, Some(97.0)),
-    ("Code.exe", 9876, 0.06, 0.7, &[0.6, 0.4], false, 0.4, Some(498.0)),
-    ("Code.exe", 10232, 0.09, 0.9, &[0.5, 0.5], false, 0.0, Some(1210.0)),
-    ("Code.exe", 10544, 0.02, 0.6, &[1.0], false, 0.0, Some(312.0)),
-    ("dwm.exe", 1532, 0.05, 0.4, &[0.7, 0.3], false, 2.6, Some(168.0)),
-    ("explorer.exe", 6380, 0.015, 0.8, &[0.6, 0.4], false, 0.2, Some(214.0)),
-    ("thermo-service.exe", 4120, 0.028, 0.15, &[0.7, 0.3], false, 0.0, Some(38.0)),
-    ("thermo-app.exe", 16212, 0.012, 0.3, &[1.0], false, 0.1, Some(52.0)),
-    ("msedgewebview2.exe", 16320, 0.008, 0.6, &[1.0], false, 0.1, Some(96.0)),
-    ("msedgewebview2.exe", 16388, 0.004, 0.6, &[1.0], false, 0.0, Some(61.0)),
-    ("Discord.exe", 7712, 0.035, 0.7, &[0.6, 0.4], false, 0.5, Some(385.0)),
-    ("Discord.exe", 7804, 0.012, 0.8, &[1.0], false, 0.0, Some(248.0)),
-    ("Discord.exe", 8020, 0.006, 0.8, &[1.0], false, 0.0, Some(132.0)),
-    ("steam.exe", 5560, 0.018, 0.6, &[1.0], false, 0.0, Some(196.0)),
-    ("steamwebhelper.exe", 5904, 0.01, 0.8, &[1.0], false, 0.3, Some(231.0)),
-    ("steamwebhelper.exe", 6012, 0.004, 0.8, &[1.0], false, 0.0, Some(118.0)),
-    ("Spotify.exe", 8840, 0.025, 0.5, &[0.7, 0.3], false, 0.3, Some(274.0)),
-    ("MsMpEng.exe", 4460, 0.03, 1.2, &[0.5, 0.5], false, 0.0, Some(290.0)),
-    ("svchost.exe", 1284, 0.012, 0.8, &[1.0], false, 0.0, Some(34.0)),
-    ("svchost.exe", 1420, 0.006, 0.8, &[1.0], false, 0.0, Some(22.0)),
-    ("svchost.exe", 2216, 0.008, 0.8, &[1.0], false, 0.0, Some(41.0)),
-    ("svchost.exe", 2804, 0.003, 0.8, &[1.0], false, 0.0, Some(18.0)),
-    ("svchost.exe", 3396, 0.004, 0.8, &[1.0], false, 0.0, Some(27.0)),
-    ("SearchHost.exe", 9120, 0.004, 0.9, &[1.0], false, 0.0, Some(148.0)),
-    ("RuntimeBroker.exe", 8312, 0.002, 0.9, &[1.0], false, 0.0, Some(26.0)),
+    (
+        "LegionTD2.exe",
+        14872,
+        1.55,
+        0.28,
+        &[0.50, 0.18, 0.12, 0.08, 0.07, 0.05],
+        true,
+        61.0,
+        Some(3150.0),
+    ),
+    (
+        "chrome.exe",
+        11240,
+        0.20,
+        0.55,
+        &[0.5, 0.3, 0.2],
+        false,
+        0.0,
+        Some(412.0),
+    ),
+    (
+        "chrome.exe",
+        11816,
+        0.07,
+        0.45,
+        &[0.6, 0.4],
+        false,
+        4.2,
+        Some(690.0),
+    ),
+    (
+        "chrome.exe",
+        12644,
+        0.11,
+        0.85,
+        &[0.7, 0.3],
+        false,
+        0.0,
+        Some(905.0),
+    ),
+    (
+        "chrome.exe",
+        13020,
+        0.03,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(236.0),
+    ),
+    (
+        "chrome.exe",
+        13388,
+        0.015,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(158.0),
+    ),
+    (
+        "chrome.exe",
+        15904,
+        0.01,
+        1.0,
+        &[1.0],
+        false,
+        0.0,
+        Some(97.0),
+    ),
+    (
+        "Code.exe",
+        9876,
+        0.06,
+        0.7,
+        &[0.6, 0.4],
+        false,
+        0.4,
+        Some(498.0),
+    ),
+    (
+        "Code.exe",
+        10232,
+        0.09,
+        0.9,
+        &[0.5, 0.5],
+        false,
+        0.0,
+        Some(1210.0),
+    ),
+    (
+        "Code.exe",
+        10544,
+        0.02,
+        0.6,
+        &[1.0],
+        false,
+        0.0,
+        Some(312.0),
+    ),
+    (
+        "dwm.exe",
+        1532,
+        0.05,
+        0.4,
+        &[0.7, 0.3],
+        false,
+        2.6,
+        Some(168.0),
+    ),
+    (
+        "explorer.exe",
+        6380,
+        0.015,
+        0.8,
+        &[0.6, 0.4],
+        false,
+        0.2,
+        Some(214.0),
+    ),
+    (
+        "thermo-service.exe",
+        4120,
+        0.028,
+        0.15,
+        &[0.7, 0.3],
+        false,
+        0.0,
+        Some(38.0),
+    ),
+    (
+        "thermo-app.exe",
+        16212,
+        0.012,
+        0.3,
+        &[1.0],
+        false,
+        0.1,
+        Some(52.0),
+    ),
+    (
+        "msedgewebview2.exe",
+        16320,
+        0.008,
+        0.6,
+        &[1.0],
+        false,
+        0.1,
+        Some(96.0),
+    ),
+    (
+        "msedgewebview2.exe",
+        16388,
+        0.004,
+        0.6,
+        &[1.0],
+        false,
+        0.0,
+        Some(61.0),
+    ),
+    (
+        "Discord.exe",
+        7712,
+        0.035,
+        0.7,
+        &[0.6, 0.4],
+        false,
+        0.5,
+        Some(385.0),
+    ),
+    (
+        "Discord.exe",
+        7804,
+        0.012,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(248.0),
+    ),
+    (
+        "Discord.exe",
+        8020,
+        0.006,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(132.0),
+    ),
+    (
+        "steam.exe",
+        5560,
+        0.018,
+        0.6,
+        &[1.0],
+        false,
+        0.0,
+        Some(196.0),
+    ),
+    (
+        "steamwebhelper.exe",
+        5904,
+        0.01,
+        0.8,
+        &[1.0],
+        false,
+        0.3,
+        Some(231.0),
+    ),
+    (
+        "steamwebhelper.exe",
+        6012,
+        0.004,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(118.0),
+    ),
+    (
+        "Spotify.exe",
+        8840,
+        0.025,
+        0.5,
+        &[0.7, 0.3],
+        false,
+        0.3,
+        Some(274.0),
+    ),
+    (
+        "MsMpEng.exe",
+        4460,
+        0.03,
+        1.2,
+        &[0.5, 0.5],
+        false,
+        0.0,
+        Some(290.0),
+    ),
+    (
+        "svchost.exe",
+        1284,
+        0.012,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(34.0),
+    ),
+    (
+        "svchost.exe",
+        1420,
+        0.006,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(22.0),
+    ),
+    (
+        "svchost.exe",
+        2216,
+        0.008,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(41.0),
+    ),
+    (
+        "svchost.exe",
+        2804,
+        0.003,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(18.0),
+    ),
+    (
+        "svchost.exe",
+        3396,
+        0.004,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        Some(27.0),
+    ),
+    (
+        "SearchHost.exe",
+        9120,
+        0.004,
+        0.9,
+        &[1.0],
+        false,
+        0.0,
+        Some(148.0),
+    ),
+    (
+        "RuntimeBroker.exe",
+        8312,
+        0.002,
+        0.9,
+        &[1.0],
+        false,
+        0.0,
+        Some(26.0),
+    ),
     ("csrss.exe", 1012, 0.006, 0.6, &[1.0], false, 0.0, None),
     ("lsass.exe", 1096, 0.003, 0.6, &[1.0], false, 0.0, None),
-    ("audiodg.exe", 12048, 0.012, 0.3, &[1.0], false, 0.0, Some(31.0)),
-    ("WindowsTerminal.exe", 14120, 0.008, 0.7, &[1.0], false, 0.1, Some(118.0)),
-    ("pwsh.exe", 14388, 0.002, 0.9, &[1.0], false, 0.0, Some(96.0)),
-    ("RadeonSoftware.exe", 7040, 0.006, 0.6, &[1.0], false, 0.2, Some(164.0)),
-    ("atieclxx.exe", 3604, 0.002, 0.6, &[1.0], false, 0.0, Some(12.0)),
-    ("ctfmon.exe", 7280, 0.002, 0.6, &[1.0], false, 0.0, Some(18.0)),
-    ("sihost.exe", 6104, 0.002, 0.6, &[1.0], false, 0.0, Some(30.0)),
-    ("StartMenuExperienceHost.exe", 7524, 0.001, 0.6, &[1.0], false, 0.0, Some(88.0)),
-    ("OneDrive.exe", 9300, 0.004, 0.9, &[1.0], false, 0.0, Some(102.0)),
-    ("Memory Compression", 2112, 0.004, 0.8, &[1.0], false, 0.0, None),
+    (
+        "audiodg.exe",
+        12048,
+        0.012,
+        0.3,
+        &[1.0],
+        false,
+        0.0,
+        Some(31.0),
+    ),
+    (
+        "WindowsTerminal.exe",
+        14120,
+        0.008,
+        0.7,
+        &[1.0],
+        false,
+        0.1,
+        Some(118.0),
+    ),
+    (
+        "pwsh.exe",
+        14388,
+        0.002,
+        0.9,
+        &[1.0],
+        false,
+        0.0,
+        Some(96.0),
+    ),
+    (
+        "RadeonSoftware.exe",
+        7040,
+        0.006,
+        0.6,
+        &[1.0],
+        false,
+        0.2,
+        Some(164.0),
+    ),
+    (
+        "atieclxx.exe",
+        3604,
+        0.002,
+        0.6,
+        &[1.0],
+        false,
+        0.0,
+        Some(12.0),
+    ),
+    (
+        "ctfmon.exe",
+        7280,
+        0.002,
+        0.6,
+        &[1.0],
+        false,
+        0.0,
+        Some(18.0),
+    ),
+    (
+        "sihost.exe",
+        6104,
+        0.002,
+        0.6,
+        &[1.0],
+        false,
+        0.0,
+        Some(30.0),
+    ),
+    (
+        "StartMenuExperienceHost.exe",
+        7524,
+        0.001,
+        0.6,
+        &[1.0],
+        false,
+        0.0,
+        Some(88.0),
+    ),
+    (
+        "OneDrive.exe",
+        9300,
+        0.004,
+        0.9,
+        &[1.0],
+        false,
+        0.0,
+        Some(102.0),
+    ),
+    (
+        "Memory Compression",
+        2112,
+        0.004,
+        0.8,
+        &[1.0],
+        false,
+        0.0,
+        None,
+    ),
     ("Registry", 132, 0.001, 0.6, &[1.0], false, 0.0, None),
 ];
 
@@ -248,17 +626,47 @@ impl Simulator {
             t0_unix,
             t0_continuous: 9_000.0 - prefill as f64 / 4.0,
             owners: vec![
-                Owner { pid: 0, birth: 0, kind: "idle", name: "Idle".into() },
-                Owner { pid: 4, birth: 0, kind: "system", name: "System".into() },
-                Owner { pid: 0, birth: 0, kind: "interrupt", name: "Hardware interrupt".into() },
-                Owner { pid: -1, birth: 0, kind: "unattributed", name: "Unattributed".into() },
-                Owner { pid: -2, birth: 0, kind: "other", name: "Ostatní aplikace".into() },
+                Owner {
+                    pid: 0,
+                    birth: 0,
+                    kind: "idle",
+                    name: "Idle".into(),
+                },
+                Owner {
+                    pid: 4,
+                    birth: 0,
+                    kind: "system",
+                    name: "System".into(),
+                },
+                Owner {
+                    pid: 0,
+                    birth: 0,
+                    kind: "interrupt",
+                    name: "Hardware interrupt".into(),
+                },
+                Owner {
+                    pid: -1,
+                    birth: 0,
+                    kind: "unattributed",
+                    name: "Unattributed".into(),
+                },
+                Owner {
+                    pid: -2,
+                    birth: 0,
+                    kind: "other",
+                    name: "Ostatní aplikace".into(),
+                },
             ],
             procs: Vec::new(),
             frames: VecDeque::with_capacity(MAX_FRAMES + 1),
             bins: VecDeque::with_capacity(HISTORY_BINS + 1),
             trends: VecDeque::with_capacity(TREND_POINTS + 1),
-            second: Second { frames: 0, cpu: 0.0, gpu: 0.0, mem: 0.0 },
+            second: Second {
+                frames: 0,
+                cpu: 0.0,
+                gpu: 0.0,
+                mem: 0.0,
+            },
             window: 10,
             hz: 4,
             selection: None,
@@ -299,10 +707,22 @@ impl Simulator {
     fn spawn(&mut self, spec: &Spec, birth: u64, ends_at: Option<u64>) {
         let (name, pid, base, vol, weights, ccd0, gpu, mem) = *spec;
         let owner = self.owners.len() as u32;
-        self.owners.push(Owner { pid, birth, kind: "application", name: name.to_string() });
+        self.owners.push(Owner {
+            pid,
+            birth,
+            kind: "application",
+            name: name.to_string(),
+        });
         let threads = weights
             .iter()
-            .map(|w| Thread { weight: *w, core: if ccd0 { self.rng.below(12) } else { self.rng.below(CORES) } })
+            .map(|w| Thread {
+                weight: *w,
+                core: if ccd0 {
+                    self.rng.below(12)
+                } else {
+                    self.rng.below(CORES)
+                },
+            })
             .collect();
         self.procs.push(Proc {
             owner,
@@ -311,7 +731,11 @@ impl Simulator {
             tau: if base > 1.0 { 4.0 } else { 2.0 },
             ou: 0.0,
             burst: 0,
-            burst_rate: if name == "MsMpEng.exe" || name == "SearchHost.exe" { 1.0 / 600.0 } else { 1.0 / 12_000.0 },
+            burst_rate: if name == "MsMpEng.exe" || name == "SearchHost.exe" {
+                1.0 / 600.0
+            } else {
+                1.0 / 12_000.0
+            },
             gpu_base: gpu,
             gpu_ou: 0.0,
             mem: mem.unwrap_or(0.0) * 1_048_576.0,
@@ -331,9 +755,22 @@ impl Simulator {
         let pid = 20_000 + self.rng.below(30_000) as i64;
         let birth = self.boot_filetime + (self.frame_count as f64 * 2_500_000.0) as u64 + 13;
         let end = self.frame_count + 18 * FRAMES_PER_SECOND;
-        self.spawn(&("cargo.exe", pid, 0.04, 0.5, &[1.0], false, 0.0, Some(38.0)), birth, Some(end));
         self.spawn(
-            &("rustc.exe", pid + 8, 6.8, 0.25, &[0.11, 0.11, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.09, 0.09], false, 0.0, Some(1450.0)),
+            &("cargo.exe", pid, 0.04, 0.5, &[1.0], false, 0.0, Some(38.0)),
+            birth,
+            Some(end),
+        );
+        self.spawn(
+            &(
+                "rustc.exe",
+                pid + 8,
+                6.8,
+                0.25,
+                &[0.11, 0.11, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.09, 0.09],
+                false,
+                0.0,
+                Some(1450.0),
+            ),
             birth + 40_000,
             Some(end),
         );
@@ -345,7 +782,8 @@ impl Simulator {
         let dt = 0.25;
         self.maybe_spawn_job();
         let frame_index = self.frame_count;
-        self.procs.retain(|p| p.ends_at.is_none_or(|e| frame_index < e));
+        self.procs
+            .retain(|p| p.ends_at.is_none_or(|e| frame_index < e));
 
         let mut demand: Vec<Vec<(u32, f64)>> = vec![Vec::new(); CORES];
         let mut load_by_core = [0.0f64; CORES];
@@ -396,20 +834,30 @@ impl Simulator {
         }
         let gpu_total = (gpu_sum + 0.4 * self.rng.normal().abs()).min(100.0);
 
-        let lost = if self.rng.unit() < 1.0 / 360.0 { Some(self.rng.below(CORES)) } else { None };
+        let lost = if self.rng.unit() < 1.0 / 360.0 {
+            Some(self.rng.below(CORES))
+        } else {
+            None
+        };
         let mut cores = Vec::with_capacity(CORES);
         let mut busy = Vec::with_capacity(CORES);
         for (c, apps) in demand.iter().enumerate() {
             let frame = FRAME_NS as f64;
             let system = frame * (0.004 + 0.008 * self.rng.unit());
-            let irq = frame * match c {
-                0 => 0.006,
-                1..=3 => 0.0018,
-                _ => 0.0004,
-            } * (1.0 + gpu_total / 100.0);
+            let irq = frame
+                * match c {
+                    0 => 0.006,
+                    1..=3 => 0.0018,
+                    _ => 0.0004,
+                }
+                * (1.0 + gpu_total / 100.0);
             let app_total: f64 = apps.iter().map(|a| a.1).sum::<f64>() * frame;
             let room = frame * 0.995 - system - irq;
-            let scale = if app_total > room { room / app_total } else { 1.0 };
+            let scale = if app_total > room {
+                room / app_total
+            } else {
+                1.0
+            };
             let mut row: Vec<(u32, u64)> = Vec::with_capacity(apps.len() + 4);
             let mut merged: BTreeMap<u32, f64> = BTreeMap::new();
             for (o, s) in apps {
@@ -421,7 +869,10 @@ impl Simulator {
             row.push((SYSTEM, system.round() as u64));
             row.push((INTERRUPT, irq.round() as u64));
             if lost == Some(c) {
-                row.push((UNATTRIBUTED, (frame * (0.02 + 0.06 * self.rng.unit())).round() as u64));
+                row.push((
+                    UNATTRIBUTED,
+                    (frame * (0.02 + 0.06 * self.rng.unit())).round() as u64,
+                ));
             }
             let used: u64 = row.iter().map(|r| r.1).sum();
             let used = used.min(FRAME_NS);
@@ -440,7 +891,14 @@ impl Simulator {
         }
         self.cached = (self.cached + 2e6 * self.rng.normal()).clamp(14.0 * GIB, 20.0 * GIB);
 
-        let frame = Frame { cores, busy, gpu, gpu_total, edge: self.edge, hotspot };
+        let frame = Frame {
+            cores,
+            busy,
+            gpu,
+            gpu_total,
+            edge: self.edge,
+            hotspot,
+        };
         self.account(&frame);
         self.frames.push_back(frame);
         if self.frames.len() > MAX_FRAMES {
@@ -502,11 +960,26 @@ impl Simulator {
         self.second.mem += mem;
         if self.second.frames == FRAMES_PER_SECOND {
             let n = FRAMES_PER_SECOND as f64;
-            let (c, g, m) = (self.second.cpu / n, self.second.gpu / n, self.second.mem / n);
-            self.second = Second { frames: 0, cpu: 0.0, gpu: 0.0, mem: 0.0 };
+            let (c, g, m) = (
+                self.second.cpu / n,
+                self.second.gpu / n,
+                self.second.mem / n,
+            );
+            self.second = Second {
+                frames: 0,
+                cpu: 0.0,
+                gpu: 0.0,
+                mem: 0.0,
+            };
             let t = ((end - 0.5) / 10.0).floor() as u64 * 10;
             if self.trends.back().is_none_or(|p| p.t != t) {
-                self.trends.push_back(TrendBin { t, seconds: 0, cpu: Stat::default(), gpu: Stat::default(), mem: Stat::default() });
+                self.trends.push_back(TrendBin {
+                    t,
+                    seconds: 0,
+                    cpu: Stat::default(),
+                    gpu: Stat::default(),
+                    mem: Stat::default(),
+                });
                 if self.trends.len() > TREND_POINTS {
                     self.trends.pop_front();
                 }
@@ -563,7 +1036,11 @@ impl Simulator {
                 *sums.entry(*o).or_default() += g;
             }
         }
-        let mut rows: Vec<(u32, f64)> = sums.into_iter().map(|(o, s)| (o, s / n as f64)).filter(|r| r.1 > 0.0).collect();
+        let mut rows: Vec<(u32, f64)> = sums
+            .into_iter()
+            .map(|(o, s)| (o, s / n as f64))
+            .filter(|r| r.1 > 0.0)
+            .collect();
         rows.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         let total = rows.iter().map(|r| r.1).sum();
         (rows, total)
@@ -627,10 +1104,24 @@ impl Simulator {
             let Some(p) = alive.get(o) else { continue };
             let mut row = Map::new();
             row.insert("owner".into(), owner(*o, &mut owners).into());
-            row.insert("live".into(), json!(live.get(o).copied().unwrap_or(0) as f64 / FRAME_NS as f64));
-            row.insert("rolling".into(), json!(if span > 0 { *ns as f64 / span as f64 } else { 0.0 }));
+            row.insert(
+                "live".into(),
+                json!(live.get(o).copied().unwrap_or(0) as f64 / FRAME_NS as f64),
+            );
+            row.insert(
+                "rolling".into(),
+                json!(if span > 0 {
+                    *ns as f64 / span as f64
+                } else {
+                    0.0
+                }),
+            );
             put(&mut row, "gpuPercent", gpu_by_owner.get(o).copied());
-            put(&mut row, "memoryBytes", p.mem_readable.then_some(p.mem as u64));
+            put(
+                &mut row,
+                "memoryBytes",
+                p.mem_readable.then_some(p.mem as u64),
+            );
             processes.push(Value::Object(row));
         }
 
@@ -654,24 +1145,58 @@ impl Simulator {
             if other > 0 {
                 shares.push(json!({"owner": owner(OTHER, &mut owners), "ns": other}));
             }
-            let live_busy = self.frames.iter().rev().take(per_sample).map(|f| f.busy[c]).sum::<f64>() / per_sample as f64;
-            let rolling = recent.iter().map(|f| f.busy[c]).sum::<f64>() / recent.len().max(1) as f64;
+            let live_busy = self
+                .frames
+                .iter()
+                .rev()
+                .take(per_sample)
+                .map(|f| f.busy[c])
+                .sum::<f64>()
+                / per_sample as f64;
+            let rolling =
+                recent.iter().map(|f| f.busy[c]).sum::<f64>() / recent.len().max(1) as f64;
             cores.push(json!({"id": c, "live": live_busy, "rolling": rolling, "sampleCoverage": 1.0, "shares": shares}));
         }
 
         let continuous = self.t0_continuous + self.frame_count as f64 / 4.0;
         let unix = self.frame_end_unix(self.frame_count - 1);
-        let gpu_now = self.frames.iter().rev().take(per_sample).map(|f| f.gpu_total).sum::<f64>() / per_sample as f64;
-        let gpu_rolling = self.frames.iter().rev().take(20).map(|f| f.gpu_total).sum::<f64>() / 20.0;
-        let temp_rolling = self.frames.iter().rev().take(20).map(|f| f.edge).sum::<f64>() / 20.0;
+        let gpu_now = self
+            .frames
+            .iter()
+            .rev()
+            .take(per_sample)
+            .map(|f| f.gpu_total)
+            .sum::<f64>()
+            / per_sample as f64;
+        let gpu_rolling = self
+            .frames
+            .iter()
+            .rev()
+            .take(20)
+            .map(|f| f.gpu_total)
+            .sum::<f64>()
+            / 20.0;
+        let temp_rolling = self
+            .frames
+            .iter()
+            .rev()
+            .take(20)
+            .map(|f| f.edge)
+            .sum::<f64>()
+            / 20.0;
         let mut gpu_windows = Vec::new();
         for s in [1u32, 5, 10, 30] {
-            let (rows, total) = if s == window { (gpu_rows.clone(), gpu_attributed) } else { self.gpu_window(s) };
+            let (rows, total) = if s == window {
+                (gpu_rows.clone(), gpu_attributed)
+            } else {
+                self.gpu_window(s)
+            };
             let consumers: Vec<Value> = rows
                 .iter()
                 .map(|(o, p)| json!({"owner": self.identity_json(*o), "name": self.owners[*o as usize].name, "percent": p}))
                 .collect();
-            gpu_windows.push(json!({"seconds": s, "consumers": consumers, "attributedPercent": total}));
+            gpu_windows
+                .push(json!({"seconds": s, "consumers": consumers, "attributedPercent": total}));
         }
         let gpu_consumers: Vec<Value> = gpu_rows
             .iter()
@@ -745,7 +1270,10 @@ impl Simulator {
         root.insert("sensorCoverage".into(), 1.0.into());
         root.insert("sensorAge".into(), (0.08 + 0.1 * self.rng.unit()).into());
         root.insert("history".into(), Value::Array(history));
-        root.insert("memory".into(), json!({"usedBytes": used, "totalBytes": total_mem}));
+        root.insert(
+            "memory".into(),
+            json!({"usedBytes": used, "totalBytes": total_mem}),
+        );
         root.insert(
             "memoryBreakdown".into(),
             json!({"total": total_mem, "used": used, "swapUsed": 1_288_490_188u64, "pressure": 0,
@@ -781,7 +1309,11 @@ fn compact(bin: &mut Bin) {
         return;
     }
     for map in bin.shares.iter_mut() {
-        let mut apps: Vec<(u32, u64)> = map.iter().filter(|(o, _)| **o > OTHER).map(|(o, ns)| (*o, *ns)).collect();
+        let mut apps: Vec<(u32, u64)> = map
+            .iter()
+            .filter(|(o, _)| **o > OTHER)
+            .map(|(o, ns)| (*o, *ns))
+            .collect();
         if apps.len() <= 12 {
             continue;
         }
@@ -795,7 +1327,13 @@ fn compact(bin: &mut Bin) {
 }
 
 fn disks() -> Vec<Value> {
-    let d = |name: &str, mount: &str, fs: &str, device: &str, total: u64, free: u64, temp: Option<f64>| {
+    let d = |name: &str,
+             mount: &str,
+             fs: &str,
+             device: &str,
+             total: u64,
+             free: u64,
+             temp: Option<f64>| {
         let mut m = Map::new();
         m.insert("name".into(), name.into());
         m.insert("mount".into(), mount.into());
@@ -808,10 +1346,42 @@ fn disks() -> Vec<Value> {
         Value::Object(m)
     };
     vec![
-        d("Samsung SSD 980 PRO 1TB", "C:\\", "NTFS", "\\\\.\\PhysicalDrive0", 1_000_186_310_656, 384_512_000_000, Some(44.0)),
-        d("WD_BLACK SN850X 2000GB", "D:\\", "NTFS", "\\\\.\\PhysicalDrive1", 2_000_381_014_016, 812_455_000_000, Some(39.0)),
-        d("ST4000DM004-2CV104", "E:\\", "NTFS", "\\\\.\\PhysicalDrive2", 4_000_768_323_584, 1_904_222_000_000, Some(35.0)),
-        d("Crucial MX500 1TB", "G:\\", "NTFS", "\\\\.\\PhysicalDrive3", 1_000_186_310_656, 655_017_000_000, None),
+        d(
+            "Samsung SSD 980 PRO 1TB",
+            "C:\\",
+            "NTFS",
+            "\\\\.\\PhysicalDrive0",
+            1_000_186_310_656,
+            384_512_000_000,
+            Some(44.0),
+        ),
+        d(
+            "WD_BLACK SN850X 2000GB",
+            "D:\\",
+            "NTFS",
+            "\\\\.\\PhysicalDrive1",
+            2_000_381_014_016,
+            812_455_000_000,
+            Some(39.0),
+        ),
+        d(
+            "ST4000DM004-2CV104",
+            "E:\\",
+            "NTFS",
+            "\\\\.\\PhysicalDrive2",
+            4_000_768_323_584,
+            1_904_222_000_000,
+            Some(35.0),
+        ),
+        d(
+            "Crucial MX500 1TB",
+            "G:\\",
+            "NTFS",
+            "\\\\.\\PhysicalDrive3",
+            1_000_186_310_656,
+            655_017_000_000,
+            None,
+        ),
     ]
 }
 
@@ -875,7 +1445,12 @@ mod tests {
             let span = s["spanNS"].as_u64().unwrap();
             assert_eq!(span, window as u64 * 1_000_000_000);
             for core in s["cores"].as_array().unwrap() {
-                let sum: u64 = core["shares"].as_array().unwrap().iter().map(|r| r["ns"].as_u64().unwrap()).sum();
+                let sum: u64 = core["shares"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["ns"].as_u64().unwrap())
+                    .sum();
                 assert_eq!(sum, span, "per-core shares must sum to the span");
             }
             let owners = s["owners"].as_array().unwrap().len();
@@ -897,7 +1472,12 @@ mod tests {
         let bins = h["bins"].as_array().unwrap();
         assert!(bins.len() >= 29);
         for b in bins {
-            let sum: u64 = b["shares"].as_array().unwrap().iter().map(|r| r["ns"].as_u64().unwrap()).sum();
+            let sum: u64 = b["shares"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["ns"].as_u64().unwrap())
+                .sum();
             assert!(sum == 0 || sum == 10_000_000_000, "bin sum {sum}");
         }
     }
@@ -906,22 +1486,38 @@ mod tests {
     /// browser preview (`npm run dev` without Tauri): THERMO_DEV_FIXTURE=ui/dev/frames.json.
     #[test]
     fn record_dev_fixture() {
-        let Ok(path) = std::env::var("THERMO_DEV_FIXTURE") else { return };
+        let Ok(path) = std::env::var("THERMO_DEV_FIXTURE") else {
+            return;
+        };
         let mut sim = Simulator::new();
         let mut frames = Vec::new();
         for _ in 0..60 {
             sim.frame();
             frames.push(serde_json::to_string(&sim.snapshot()).unwrap());
         }
-        let history: Vec<String> = (0..CORES).map(|c| serde_json::to_string(&sim.core_history(c).unwrap()).unwrap()).collect();
-        std::fs::write(path, serde_json::to_string(&json!({"frames": frames, "history": history})).unwrap()).unwrap();
+        let history: Vec<String> = (0..CORES)
+            .map(|c| serde_json::to_string(&sim.core_history(c).unwrap()).unwrap())
+            .collect();
+        std::fs::write(
+            path,
+            serde_json::to_string(&json!({"frames": frames, "history": history})).unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]
     fn selection_is_kept_in_processes() {
         let mut sim = Simulator::new();
-        let target = sim.owners.iter().find(|o| o.name == "Registry").unwrap().clone();
-        sim.set_selection(Some(Selection { pid: target.pid, birth: target.birth }));
+        let target = sim
+            .owners
+            .iter()
+            .find(|o| o.name == "Registry")
+            .unwrap()
+            .clone();
+        sim.set_selection(Some(Selection {
+            pid: target.pid,
+            birth: target.birth,
+        }));
         let s = sim.next();
         assert_eq!(s["selections"][0]["birth"], target.birth);
         let owners = s["owners"].as_array().unwrap();

@@ -64,7 +64,12 @@ impl MemoryBreakdown {
             free: None,
         }
     }
+    /// Mac 0.14 rules ([`crate::Rules::MAC_0_14`]).
     pub fn validate(&self) -> Result<(), WireError> {
+        self.validate_rules(crate::Rules::MAC_0_14)
+    }
+    /// With [`crate::Rules::MAC_0_15`] `gpuLimitSource` may be any source label (e.g. `wddm`).
+    pub fn validate_rules(&self, rules: crate::Rules) -> Result<(), WireError> {
         let t = Some(self.total);
         check(
             self.total > 0
@@ -86,10 +91,13 @@ impl MemoryBreakdown {
                     .is_none_or(|a| a <= self.gpu_held.unwrap_or(self.total))
                 && valid_bytes(self.swap_used, None)
                 && self.pressure.is_none_or(|p| PRESSURE_LEVELS.contains(&p))
-                && self
-                    .gpu_limit_source
-                    .as_deref()
-                    .is_none_or(|s| GPU_LIMIT_SOURCES.contains(&s)),
+                && self.gpu_limit_source.as_deref().is_none_or(|s| {
+                    if rules.extended_sources {
+                        crate::source_label_valid(s)
+                    } else {
+                        GPU_LIMIT_SOURCES.contains(&s)
+                    }
+                }),
         )
     }
 }

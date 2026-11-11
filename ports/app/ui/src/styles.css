@@ -118,3 +118,26 @@ table.grid td { padding: 8px; border-bottom: 1px solid var(--line); }
 ::-webkit-scrollbar-thumb { background: var(--control-border); border-radius: 5px; border: 3px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* Settings → Hosts / Users & devices (phase 2a). */
+.pane input[type="text"], .pane input[type="password"] { height: 28px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--control-border); background: var(--control); color: var(--ink); font: inherit; -webkit-user-select: text; user-select: text; }
+.pane input:disabled { opacity: 0.6; }
+.form .field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-width: 420px; }
+.form .field span { font-size: 11px; color: var(--muted); }
+.form .two { display: flex; gap: 14px; }
+.form .two .field { flex: 1; }
+.form h2 { margin-top: 2px; }
+.mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; -webkit-user-select: text; user-select: text; }
+.pin { margin: 10px 0; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--accent); }
+.pin .mono { margin: 6px 0; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: white; }
+.btn.danger { color: rgb(255, 99, 88); }
+.ok { color: rgb(48, 209, 88); }
+.muted { color: var(--muted); }
+.warn { color: rgb(255, 159, 10); }
+td.indent { padding-left: 30px; }
+td.actions { text-align: right; white-space: nowrap; }
+td.actions .btn { margin-left: 4px; }
+.disclosure { border: 0; background: none; width: 18px; padding: 0; color: var(--muted); }
+p.status { min-height: 16px; margin-top: 10px; }
+p.status.error { color: rgb(255, 99, 88); }

@@ -1,9 +1,47 @@
 [package]
 name = "thermo-cli"
+description = "The thermo command line for Windows (and later Linux): same commands, JSON and exit codes as Docs/CLI.md"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# std::fs::File::try_lock (instance.lock), as thermo-core's accounts.lock.
+rust-version = "1.89"
 license.workspace = true
 publish = false
 
+[lib]
+name = "thermo_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "thermo"
+path = "src/main.rs"
+
 [dependencies]
+thermo-wire = { path = "../thermo-wire" }
+thermo-core = { path = "../thermo-core" }
+thermo-share = { path = "../thermo-share" }
+thermo-sys = { path = "../thermo-sys" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Collector pipe client (owner-checked, identification-level open) and protocol.
+thermo-service = { path = "../thermo-service" }
+windows-service = "0.8"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_WindowsFirewall",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_Console",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_Time",
+  "Win32_System_Variant",
+] }

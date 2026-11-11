@@ -115,7 +115,11 @@ impl TrayRenderer {
             }
         }
         let data = IconData::from_snapshot(snapshot);
-        let style = Style { size: self.size, dark_taskbar: self.dark, temperature_number: settings.temperature_number };
+        let style = Style {
+            size: self.size,
+            dark_taskbar: self.dark,
+            temperature_number: settings.temperature_number,
+        };
         let mut update = TrayUpdate::default();
         for kind in icons::KINDS {
             let i = index(kind);
@@ -145,7 +149,10 @@ pub struct TrayShared {
 
 impl TrayShared {
     pub fn new(renderer: TrayRenderer) -> TrayShared {
-        TrayShared { renderer: Mutex::new(renderer), pending: Mutex::new(None) }
+        TrayShared {
+            renderer: Mutex::new(renderer),
+            pending: Mutex::new(None),
+        }
     }
 
     /// Sampler side: render and merge into the mailbox. True when the caller must post one
@@ -158,7 +165,9 @@ impl TrayShared {
         if update.is_empty() {
             return false;
         }
-        let Ok(mut pending) = self.pending.lock() else { return false };
+        let Ok(mut pending) = self.pending.lock() else {
+            return false;
+        };
         match pending.as_mut() {
             Some(queued) => {
                 queued.merge(update);
@@ -184,7 +193,10 @@ impl TrayShared {
 
     /// (icon updates pushed, renders) for diagnostics.
     pub fn counters(&self) -> (u64, u64) {
-        self.renderer.lock().map(|r| (r.pushed, r.rendered)).unwrap_or((0, 0))
+        self.renderer
+            .lock()
+            .map(|r| (r.pushed, r.rendered))
+            .unwrap_or((0, 0))
     }
 }
 
@@ -205,28 +217,46 @@ fn index(kind: Kind) -> usize {
 }
 
 fn pct(v: Option<f64>) -> String {
-    v.filter(|x| x.is_finite() && *x >= 0.0).map(|x| format!("{x:.1} %")).unwrap_or_else(|| "—".into())
+    v.filter(|x| x.is_finite() && *x >= 0.0)
+        .map(|x| format!("{x:.1} %"))
+        .unwrap_or_else(|| "—".into())
 }
 
 fn temp(v: Option<f64>) -> String {
-    v.filter(|x| x.is_finite()).map(|x| format!("{x:.0} °C")).unwrap_or_else(|| "—".into())
+    v.filter(|x| x.is_finite())
+        .map(|x| format!("{x:.0} °C"))
+        .unwrap_or_else(|| "—".into())
 }
 
 /// Tooltips with the numbers, like the Mac status item tooltip (Windows limit: 127 characters).
 fn tooltip(kind: Kind, d: &IconData, s: &Value, en: bool) -> String {
-    let tr = |cs: &str, en_text: &str| if en { en_text.to_string() } else { cs.to_string() };
+    let tr = |cs: &str, en_text: &str| {
+        if en {
+            en_text.to_string()
+        } else {
+            cs.to_string()
+        }
+    };
     let text = match kind {
         Kind::Temperature => {
             let cpu = s["cpuTemperature"].as_f64();
             let gpu = s["gpuTemperature"].as_f64();
             let hot = s["gpuHotspotTemperature"].as_f64();
             let mut lines = vec![tr("Teplota ", "Temperature ") + &temp(d.hottest)];
-            lines.push(format!("GPU {}{}", temp(gpu), hot.map(|h| format!(" · hotspot {}", temp(Some(h)))).unwrap_or_default()));
+            lines.push(format!(
+                "GPU {}{}",
+                temp(gpu),
+                hot.map(|h| format!(" · hotspot {}", temp(Some(h))))
+                    .unwrap_or_default()
+            ));
             lines.push(match cpu {
                 Some(c) => format!("CPU {}", temp(Some(c))),
                 None => tr("CPU: čidlo nedostupné", "CPU: sensor unavailable"),
             });
-            lines.push(tr("sloupec = průměr 10 s, posledních 50 s", "column = 10 s average, last 50 s"));
+            lines.push(tr(
+                "sloupec = průměr 10 s, posledních 50 s",
+                "column = 10 s average, last 50 s",
+            ));
             lines.join("\n")
         }
         Kind::Load => format!("CPU {} · GPU {}", pct(d.cpu), pct(d.gpu)),
@@ -242,14 +272,23 @@ fn tooltip(kind: Kind, d: &IconData, s: &Value, en: bool) -> String {
                         }
                     }
                 }
-                let avg = (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64);
+                let avg =
+                    (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64);
                 parts.push(format!("{name} {}", pct(avg)));
             }
             let mut text = tr("Jádra: ", "Cores: ") + &parts.join(" · ");
             if let Some((id, v)) = busiest {
-                text += &format!("\n{}{}: {}", tr("Nejvyšší jádro ", "Busiest core "), id + 1, pct(Some(v)));
+                text += &format!(
+                    "\n{}{}: {}",
+                    tr("Nejvyšší jádro ", "Busiest core "),
+                    id + 1,
+                    pct(Some(v))
+                );
             }
-            text += &tr("\nsloupec = 1 logické CPU, teď", "\ncolumn = 1 logical CPU, now");
+            text += &tr(
+                "\nsloupec = 1 logické CPU, teď",
+                "\ncolumn = 1 logical CPU, now",
+            );
             text
         }
     };
@@ -268,7 +307,11 @@ impl Tray {
         let dark = crate::platform::taskbar_dark();
         let mut icons = Vec::new();
         for kind in icons::KINDS {
-            let style = Style { size, dark_taskbar: dark, temperature_number: settings.temperature_number };
+            let style = Style {
+                size,
+                dark_taskbar: dark,
+                temperature_number: settings.temperature_number,
+            };
             let pixels = icons::render(kind, &IconData::default(), style);
             let id = match kind {
                 Kind::Temperature => "thermo-temperature",
@@ -281,7 +324,14 @@ impl Tray {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, rect, .. } = event {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        position,
+                        rect,
+                        ..
+                    } = event
+                    {
                         crate::ui::toggle_flyout(tray.app_handle(), position, rect);
                     }
                 })
@@ -295,7 +345,12 @@ impl Tray {
                 Err(e) => crate::log(&format!("tray icon {id} unavailable: {e}")),
             }
         }
-        Ok(Tray { icons, open, settings: settings_item, quit })
+        Ok(Tray {
+            icons,
+            open,
+            settings: settings_item,
+            quit,
+        })
     }
 
     pub fn icon_count(&self) -> usize {
@@ -314,8 +369,13 @@ impl Tray {
     }
 
     fn icon(&self, index: usize) -> Option<&TrayIcon> {
-        let kind = icons::KINDS.into_iter().find(|k| self::index(*k) == index)?;
-        self.icons.iter().find(|(k, _)| *k == kind).map(|(_, icon)| icon)
+        let kind = icons::KINDS
+            .into_iter()
+            .find(|k| self::index(*k) == index)?;
+        self.icons
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, icon)| icon)
     }
 }
 
@@ -412,7 +472,8 @@ mod tests {
         let last = frames.last().unwrap().clone();
         let (done_tx, done) = channel();
         {
-            let (shared, tray, settings, main) = (shared.clone(), tray.clone(), settings.clone(), main.clone());
+            let (shared, tray, settings, main) =
+                (shared.clone(), tray.clone(), settings.clone(), main.clone());
             std::thread::spawn(move || {
                 let mut posted = 0;
                 for (i, frame) in frames.iter().enumerate() {
@@ -430,7 +491,9 @@ mod tests {
                     if i == 5 {
                         // set_settings: language and icon variant, off the main thread.
                         let mut guard = settings.lock().unwrap();
-                        *guard = guard.merged(&serde_json::json!({"language": "en", "temperatureNumber": true}));
+                        *guard = guard.merged(
+                            &serde_json::json!({"language": "en", "temperatureNumber": true}),
+                        );
                         drop(guard);
                         shared.reset();
                     }
@@ -444,7 +507,8 @@ mod tests {
         assert_eq!(posted, 1, "one coalesced main-thread task while it is busy");
         release.send(()).unwrap();
         let (synced_tx, synced) = channel();
-        main.send(Box::new(move || synced_tx.send(()).unwrap())).unwrap();
+        main.send(Box::new(move || synced_tx.send(()).unwrap()))
+            .unwrap();
         synced.recv_timeout(Duration::from_secs(5)).unwrap();
 
         // The tray got exactly what a fresh renderer makes of the newest frame.
@@ -453,11 +517,18 @@ mod tests {
         let want = fresh.render(&last, &s);
         let got = tray.lock().unwrap();
         for i in 0..3 {
-            assert_eq!(got.icons[i].as_ref(), want.icons[i].as_ref().map(|(p, _)| p), "icon {i}");
+            assert_eq!(
+                got.icons[i].as_ref(),
+                want.icons[i].as_ref().map(|(p, _)| p),
+                "icon {i}"
+            );
             assert_eq!(got.tips[i], want.tips[i], "tip {i}");
         }
         assert!(got.tips[1].as_deref().unwrap().starts_with("CPU"));
-        assert!(got.tips[2].as_deref().unwrap().starts_with("Cores"), "English after the change");
+        assert!(
+            got.tips[2].as_deref().unwrap().starts_with("Cores"),
+            "English after the change"
+        );
         assert!(shared.take().is_none());
     }
 
@@ -476,7 +547,10 @@ mod tests {
                 sampler_holds_tx.send(()).unwrap();
                 std::thread::sleep(Duration::from_millis(50));
                 let (reply_tx, reply) = channel();
-                main.send(Box::new(move || { let _ = reply_tx.send(()); })).unwrap(); // … set_icon: run_on_main_thread
+                main.send(Box::new(move || {
+                    let _ = reply_tx.send(());
+                }))
+                .unwrap(); // … set_icon: run_on_main_thread
                 let finished = reply.recv_timeout(Duration::from_millis(500)).is_ok(); // … rx.recv()
                 outcome_tx.send(finished).unwrap();
             });
@@ -484,8 +558,12 @@ mod tests {
         sampler_holds.recv().unwrap();
         let tray2 = tray.clone();
         // old set_settings: sync command on the main thread, waits for the tray lock.
-        main.send(Box::new(move || drop(tray2.lock().unwrap()))).unwrap();
-        assert!(!outcome.recv().unwrap(), "lock held across a waiting main-thread call deadlocks");
+        main.send(Box::new(move || drop(tray2.lock().unwrap())))
+            .unwrap();
+        assert!(
+            !outcome.recv().unwrap(),
+            "lock held across a waiting main-thread call deadlocks"
+        );
     }
 
     /// Stress: repeated language / icon-variant / visibility changes while sampling, with the main
@@ -500,7 +578,8 @@ mod tests {
         let frames = snapshots(400);
         let (done_tx, done) = channel();
         {
-            let (shared, tray, main, queued) = (shared.clone(), tray.clone(), main.clone(), queued.clone());
+            let (shared, tray, main, queued) =
+                (shared.clone(), tray.clone(), main.clone(), queued.clone());
             std::thread::spawn(move || {
                 let mut settings = Settings::default();
                 for (i, frame) in frames.iter().enumerate() {
@@ -534,9 +613,11 @@ mod tests {
                 done_tx.send(()).unwrap();
             });
         }
-        done.recv_timeout(Duration::from_secs(20)).expect("sampling stalled");
+        done.recv_timeout(Duration::from_secs(20))
+            .expect("sampling stalled");
         let (synced_tx, synced) = channel();
-        main.send(Box::new(move || synced_tx.send(()).unwrap())).unwrap();
+        main.send(Box::new(move || synced_tx.send(()).unwrap()))
+            .unwrap();
         synced.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(tray.lock().unwrap().calls > 0);
     }

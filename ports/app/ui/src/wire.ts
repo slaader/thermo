@@ -74,8 +74,19 @@ export interface SharedSnapshot {
   disks?: DiskSpace[];
   thermal: number;
   sampleHz?: number;
-  /** Port extension (optional; the Mac decoder ignores unknown keys): GPU junction sensor, °C. */
+  /** UI-local (never on the wire): GPU junction sensor, °C. */
   gpuHotspotTemperature?: number;
+  /** UI-local (never on the wire): where this snapshot came from and why a breakdown is missing. */
+  portStatus?: PortStatus;
+}
+
+export interface PortStatus {
+  /** "service" | "inProcess" | "none" (this PC), "remote" (another host). */
+  source: string;
+  traceStatus?: string; traceStatusEn?: string;
+  cpuTemperatureReason?: string;
+  remoteAge?: number; connected?: boolean; state?: string; stateEn?: string;
+  appVersion?: string | null; appBuild?: number | null;
 }
 
 export interface CoreHistoryBin { id: number; load?: number; coveredNS: number; owners: OwnerInfo[]; shares: OwnerSlice[] }

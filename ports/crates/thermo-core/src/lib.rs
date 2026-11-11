@@ -10,6 +10,9 @@
 //! | [`rolling`] | `ThermoApp/Rolling.swift`, `ThermoCore/CounterWindow.swift`, `ThermoCore/TraceDemand.swift` |
 //! | [`history`] | `HistoryBin` (`ThermoApp/Models.swift`) and the bin + snapshot logic of `ThermoApp/Telemetry.swift` |
 //! | [`clock`] | `ContinuousTime` |
+//! | [`monitoring`] | `PowerAccumulator`, `GPUProcessWindow` (rate sources) |
+//! | [`overview`] | `AccountOverview` (Settings → Users & devices) |
+//! | [`paths`] | per-user Sharing and History directories (app + CLI) |
 //!
 //! The collector input types ([`rolling::CoreFrame`], [`rolling::TraceFrame`], [`readings::Sample`])
 //! are documented in [`rolling`] and [`history`].
@@ -17,6 +20,9 @@
 pub mod accounts;
 pub mod clock;
 pub mod history;
+pub mod monitoring;
+pub mod overview;
+pub mod paths;
 pub mod private_files;
 pub mod readings;
 pub mod remote_update;

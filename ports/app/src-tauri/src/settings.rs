@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
+/// Default of [`Settings::send_extended_sources`]: false while Macs before 0.15 may view this PC. The
+/// coordinator flips it once every Mac is updated.
+pub const SEND_EXTENDED_SOURCES: bool = false;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -21,6 +25,14 @@ pub struct Settings {
     pub tray_cores: bool,
     /// Temperature icon: current number instead of the five history columns.
     pub temperature_number: bool,
+    /// "Měřit rozpad pořád": the scheduler trace runs even when nobody watches (Mac `traceAlways`).
+    pub trace_always: bool,
+    /// Send measured power (`source: "rapl+adl"`, `estimated: false`) and the WDDM GPU-memory budget
+    /// (`gpuLimitSource: "wddm"`) to viewers. Off until every Mac runs Thermo 0.15: a 0.14 Mac rejects
+    /// the whole snapshot with these values.
+    pub send_extended_sources: bool,
+    /// Host shown in the main window: "local" or a peer's host ID.
+    pub selected_host: String,
 }
 
 impl Default for Settings {
@@ -34,6 +46,9 @@ impl Default for Settings {
             tray_load: true,
             tray_cores: true,
             temperature_number: false,
+            trace_always: false,
+            send_extended_sources: SEND_EXTENDED_SOURCES,
+            selected_host: "local".into(),
         }
     }
 }
@@ -42,6 +57,12 @@ impl Settings {
     pub fn load(path: &PathBuf) -> Settings {
         std::fs::read(path)
             .ok()
+            // A file saved by Notepad or PowerShell 5 starts with a UTF-8 BOM, which serde rejects.
+            .map(|d| {
+                d.strip_prefix(b"\xEF\xBB\xBF")
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or(d)
+            })
             .and_then(|d| serde_json::from_slice::<Settings>(&d).ok())
             .map(Settings::sanitized)
             .unwrap_or_default()
@@ -69,7 +90,9 @@ impl Settings {
                 }
             }
         }
-        serde_json::from_value::<Settings>(current).map(Settings::sanitized).unwrap_or_else(|_| self.clone())
+        serde_json::from_value::<Settings>(current)
+            .map(Settings::sanitized)
+            .unwrap_or_else(|_| self.clone())
     }
 
     fn sanitized(mut self) -> Settings {
@@ -78,6 +101,9 @@ impl Settings {
         }
         self.sample_hz = crate::source::valid_rate(self.sample_hz);
         self.window_seconds = crate::source::valid_window(self.window_seconds);
+        if self.selected_host != "local" && !thermo_wire::util::is_uuid(&self.selected_host) {
+            self.selected_host = "local".into();
+        }
         self
     }
 
@@ -91,9 +117,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bom_is_tolerated() {
+        let path =
+            std::env::temp_dir().join(format!("thermo-settings-bom-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            b"\xEF\xBB\xBF{\"traceAlways\": true, \"language\": \"en\"}",
+        )
+        .unwrap();
+        let s = Settings::load(&path);
+        assert!(s.trace_always && s.en());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn merge_validates() {
         let s = Settings::default();
-        let m = s.merged(&serde_json::json!({"sampleHz": 3, "windowSeconds": 30, "language": "de", "bogus": 1}));
+        let m = s.merged(
+            &serde_json::json!({"sampleHz": 3, "windowSeconds": 30, "language": "de", "bogus": 1}),
+        );
         assert_eq!(m.sample_hz, 4);
         assert_eq!(m.window_seconds, 30);
         assert_eq!(m.language, "cs");

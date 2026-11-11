@@ -59,7 +59,10 @@ impl IconData {
         for (i, bin) in tail.iter().enumerate() {
             d.temps[pad + i] = finite(&bin["temperature"]);
         }
-        d.hottest = [finite(&s["cpuTemperature"]), finite(&s["gpuTemperature"])].into_iter().flatten().reduce(f64::max);
+        d.hottest = [finite(&s["cpuTemperature"]), finite(&s["gpuTemperature"])]
+            .into_iter()
+            .flatten()
+            .reduce(f64::max);
         let cores = s["cores"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
         let live: Vec<Option<f64>> = cores.iter().map(|c| finite(&c["live"])).collect();
         if !live.is_empty() && live.iter().all(|v| v.is_some()) {
@@ -74,7 +77,8 @@ impl IconData {
                     .filter_map(|id| id.as_u64())
                     .map(|id| (id as usize, live.get(id as usize).copied().flatten()))
                     .collect();
-                d.groups.push((g["name"].as_str().unwrap_or("CPU").to_string(), cols));
+                d.groups
+                    .push((g["name"].as_str().unwrap_or("CPU").to_string(), cols));
             }
         }
         d
@@ -93,7 +97,12 @@ struct Canvas {
 
 impl Canvas {
     fn color(rgb: (u8, u8, u8), alpha: f32) -> Color {
-        Color::from_rgba8(rgb.0, rgb.1, rgb.2, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8)
+        Color::from_rgba8(
+            rgb.0,
+            rgb.1,
+            rgb.2,
+            (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        )
     }
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: (u8, u8, u8), alpha: f32) {
         if let Some(r) = Rect::from_xywh(x, y, w, h) {
@@ -104,7 +113,14 @@ impl Canvas {
         }
     }
     /// Arc from `start` sweeping `sweep` degrees clockwise on screen (0° = 12 o'clock).
-    fn arc(&mut self, (cx, cy, r): (f32, f32, f32), (start, sweep): (f32, f32), width: f32, color: Color, dash: Option<f32>) {
+    fn arc(
+        &mut self,
+        (cx, cy, r): (f32, f32, f32),
+        (start, sweep): (f32, f32),
+        width: f32,
+        color: Color,
+        dash: Option<f32>,
+    ) {
         if sweep <= 0.0 {
             return;
         }
@@ -123,11 +139,16 @@ impl Canvas {
         let mut p = Paint::default();
         p.set_color(color);
         p.anti_alias = true;
-        let mut s = Stroke { width, line_cap: LineCap::Butt, ..Stroke::default() };
+        let mut s = Stroke {
+            width,
+            line_cap: LineCap::Butt,
+            ..Stroke::default()
+        };
         if let Some(d) = dash {
             s.dash = StrokeDash::new(vec![d, d], 0.0);
         }
-        self.pm.stroke_path(&path, &p, &s, Transform::identity(), None);
+        self.pm
+            .stroke_path(&path, &p, &s, Transform::identity(), None);
     }
     /// Straight (not premultiplied) RGBA, as `tauri::image::Image` expects.
     fn rgba(self) -> Vec<u8> {
@@ -176,7 +197,11 @@ pub fn render(kind: Kind, d: &IconData, style: Style) -> Vec<u8> {
     let s = style.size.clamp(16, 256);
     let mut c = Canvas {
         pm: Pixmap::new(s, s).expect("icon size"),
-        neutral: if style.dark_taskbar { (255, 255, 255) } else { (26, 26, 26) },
+        neutral: if style.dark_taskbar {
+            (255, 255, 255)
+        } else {
+            (26, 26, 26)
+        },
     };
     let n = c.neutral;
     let sf = s as f32;
@@ -192,9 +217,19 @@ pub fn render(kind: Kind, d: &IconData, style: Style) -> Vec<u8> {
             let thick = (sf / 8.0).floor().max(2.0);
             let w = ((sf - 3.0 * unit) / 2.0).floor();
             let h = sf - 2.0 * unit;
-            let rgb = if d.hottest.is_some() { n } else { (128, 128, 128) };
+            let rgb = if d.hottest.is_some() {
+                n
+            } else {
+                (128, 128, 128)
+            };
             for (i, ch) in text.chars().take(2).enumerate() {
-                digit(&mut c, ch, (unit + i as f32 * (w + unit), unit, w, h), thick, rgb);
+                digit(
+                    &mut c,
+                    ch,
+                    (unit + i as f32 * (w + unit), unit, w, h),
+                    thick,
+                    rgb,
+                );
             }
         }
         Kind::Temperature => {
@@ -207,7 +242,9 @@ pub fn render(kind: Kind, d: &IconData, style: Style) -> Vec<u8> {
                 let x = x0 + i as f32 * (cw + gap);
                 c.rect(x, unit, cw, h, n, track);
                 if let Some(t) = t {
-                    let v = (((t - 40.0) / 60.0).clamp(0.0, 1.0) as f32 * h).round().max(1.0);
+                    let v = (((t - 40.0) / 60.0).clamp(0.0, 1.0) as f32 * h)
+                        .round()
+                        .max(1.0);
                     c.rect(x, unit + h - v, cw, v, TEMP, 1.0);
                 }
             }
@@ -219,16 +256,39 @@ pub fn render(kind: Kind, d: &IconData, style: Style) -> Vec<u8> {
             for (value, rgb, start) in [(d.cpu, CPU, 0.0f32), (d.gpu, GPU, 180.0f32)] {
                 match value {
                     Some(v) => {
-                        c.arc((cx, cy, r), (start, 180.0), w, Canvas::color(n, track), None);
+                        c.arc(
+                            (cx, cy, r),
+                            (start, 180.0),
+                            w,
+                            Canvas::color(n, track),
+                            None,
+                        );
                         let sweep = (v.clamp(0.0, 100.0) as f32) * 1.8;
-                        c.arc((cx, cy, r), (start, sweep), w, Canvas::color(rgb, 1.0), None);
+                        c.arc(
+                            (cx, cy, r),
+                            (start, sweep),
+                            w,
+                            Canvas::color(rgb, 1.0),
+                            None,
+                        );
                     }
-                    None => c.arc((cx, cy, r), (start, 180.0), w, Canvas::color(n, 0.45), Some((sf / 16.0).max(1.0) * 1.4)),
+                    None => c.arc(
+                        (cx, cy, r),
+                        (start, 180.0),
+                        w,
+                        Canvas::color(n, 0.45),
+                        Some((sf / 16.0).max(1.0) * 1.4),
+                    ),
                 }
             }
         }
         Kind::Cores => {
-            let groups: Vec<&Columns> = d.groups.iter().map(|g| &g.1).filter(|g| !g.is_empty()).collect();
+            let groups: Vec<&Columns> = d
+                .groups
+                .iter()
+                .map(|g| &g.1)
+                .filter(|g| !g.is_empty())
+                .collect();
             if groups.is_empty() {
                 return c.rgba();
             }
@@ -238,7 +298,10 @@ pub fn render(kind: Kind, d: &IconData, style: Style) -> Vec<u8> {
             // a gap between groups (never merges cores into one column).
             let stacked = groups.len() > 1 && widest <= avail;
             let rows: Vec<Vec<Option<f64>>> = if stacked {
-                groups.iter().map(|g| g.iter().map(|c| c.1).collect()).collect()
+                groups
+                    .iter()
+                    .map(|g| g.iter().map(|c| c.1).collect())
+                    .collect()
             } else {
                 vec![groups.iter().flat_map(|g| g.iter().map(|c| c.1)).collect()]
             };
@@ -256,7 +319,14 @@ pub fn render(kind: Kind, d: &IconData, style: Style) -> Vec<u8> {
                 for (i, v) in row.iter().enumerate() {
                     if let Some(v) = v {
                         let h = ((v.clamp(0.0, 100.0) / 100.0) as f32 * row_h).ceil();
-                        c.rect(x0 + i as f32 * (col + gap), y0 + row_h - h, col, h, CPU, 1.0);
+                        c.rect(
+                            x0 + i as f32 * (col + gap),
+                            y0 + row_h - h,
+                            col,
+                            h,
+                            CPU,
+                            1.0,
+                        );
                     }
                 }
             }
@@ -270,13 +340,18 @@ mod tests {
     use super::*;
 
     fn data() -> IconData {
-        let cores: Vec<(usize, Option<f64>)> = (0..24).map(|i| (i, Some(((i * 37) % 100) as f64))).collect();
+        let cores: Vec<(usize, Option<f64>)> = (0..24)
+            .map(|i| (i, Some(((i * 37) % 100) as f64)))
+            .collect();
         IconData {
             temps: [Some(52.0), Some(58.0), Some(66.0), Some(71.0), Some(69.0)],
             hottest: Some(68.6),
             cpu: Some(37.0),
             gpu: Some(81.0),
-            groups: vec![("CCD 0".into(), cores[..12].to_vec()), ("CCD 1".into(), cores[12..].to_vec())],
+            groups: vec![
+                ("CCD 0".into(), cores[..12].to_vec()),
+                ("CCD 1".into(), cores[12..].to_vec()),
+            ],
         }
     }
 
@@ -292,14 +367,31 @@ mod tests {
         for (label, d) in [("data", data()), ("missing", empty)] {
             for size in [16u32, 20, 24, 32] {
                 for dark in [true, false] {
-                    for (kind, number) in [(Kind::Temperature, false), (Kind::Temperature, true), (Kind::Load, false), (Kind::Cores, false)] {
-                        let px = render(kind, &d, Style { size, dark_taskbar: dark, temperature_number: number });
+                    for (kind, number) in [
+                        (Kind::Temperature, false),
+                        (Kind::Temperature, true),
+                        (Kind::Load, false),
+                        (Kind::Cores, false),
+                    ] {
+                        let px = render(
+                            kind,
+                            &d,
+                            Style {
+                                size,
+                                dark_taskbar: dark,
+                                temperature_number: number,
+                            },
+                        );
                         assert_eq!(px.len(), (size * size * 4) as usize);
                         if kind != Kind::Load {
                             for y in 0..size {
                                 for x in 0..size {
                                     if x == 0 || y == 0 || x == size - 1 || y == size - 1 {
-                                        assert_eq!(px[((y * size + x) * 4 + 3) as usize], 0, "{kind:?} {size} border");
+                                        assert_eq!(
+                                            px[((y * size + x) * 4 + 3) as usize],
+                                            0,
+                                            "{kind:?} {size} border"
+                                        );
                                     }
                                 }
                             }
@@ -308,7 +400,8 @@ mod tests {
                             let mut pm = Pixmap::new(size, size).unwrap();
                             for (i, p) in pm.pixels_mut().iter_mut().enumerate() {
                                 let q = &px[i * 4..i * 4 + 4];
-                                *p = tiny_skia::ColorU8::from_rgba(q[0], q[1], q[2], q[3]).premultiply();
+                                *p = tiny_skia::ColorU8::from_rgba(q[0], q[1], q[2], q[3])
+                                    .premultiply();
                             }
                             let name = format!(
                                 "{dir}/{label}-{:?}{}-{size}-{}.png",

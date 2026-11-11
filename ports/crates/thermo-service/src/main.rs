@@ -1,7 +1,7 @@
 //! thermo-service — privileged collector.
 //!
 //! ```text
-//! thermo-service --console [--user-sid SID | --user DOMAIN\name] [--pipe NAME] [--trace-linger 15] [--dpc]
+//! thermo-service --console [--user-sid SID | --user DOMAIN\name] [--pipe NAME] [--trace-linger 0] [--dpc]
 //!                [--run-seconds N]   (tests: stop by itself after N seconds, as on Ctrl-C)
 //!                [--stats-every S]   (log own CPU % and memory every S seconds)
 //! thermo-service            (started by the SCM as service "ThermoCollector"; phase 1 never installs it)
@@ -9,6 +9,11 @@
 //! In console mode the authorised user defaults to the user running the console. As a service the
 //! user SID comes from HKLM\SOFTWARE\Thermo\Collector\AuthorizedUserSid (written by the installer in
 //! phase 3); without it the service refuses to start rather than open the pipe to everyone.
+//!
+//! `--trace-linger` defaults to 0 since phase 2a: the client owns the Mac 0.13 demand rule (the app
+//! keeps asking for the trace while a window shows this host or a live viewer watches, plus its own
+//! 15 s linger, and keeps consuming frames meanwhile), so a second linger here would only keep ETW
+//! running 15 s longer after the app said off.
 
 #[cfg(not(windows))]
 fn main() {
@@ -54,7 +59,7 @@ mod service {
             trace_linger: Duration::from_secs(
                 value(args, "--trace-linger")
                     .and_then(|v| v.parse().ok())
-                    .unwrap_or(15),
+                    .unwrap_or(0),
             ),
             max_clients: 8,
             trace: TraceConfig {

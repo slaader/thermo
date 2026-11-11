@@ -456,6 +456,32 @@ async fn login_inner(
     }
 }
 
+/// Settings → Hosts → Remove: asks the host to forget this device's token (Swift `RemotePeer.revoke`
+/// before `removePeer`). Connects with the invite (pull-only), sends `revoke` and waits up to
+/// `timeout` for the answer. true = the host confirmed; false = unreachable, refused or no answer
+/// (the caller removes the host locally either way, as the Mac does).
+pub async fn revoke_invite(invite: &PeerInvite, timeout: Duration) -> bool {
+    let attempt = async {
+        let mut conn = RemoteConnection::connect(invite, 0, None).await.ok()?;
+        if !conn.revoke() {
+            return None;
+        }
+        loop {
+            match conn.next_event().await? {
+                RemoteEvent::Revoked(ok) => return Some(ok),
+                RemoteEvent::Denied => return Some(true),
+                RemoteEvent::Closed(_) => return None,
+                _ => continue,
+            }
+        }
+    };
+    tokio::time::timeout(timeout, attempt)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
 /// Something the host sent on a token connection.
 #[derive(Debug, Clone)]
 pub enum RemoteEvent {
@@ -783,7 +809,7 @@ async fn read_loop(
                 "snapshot" => {
                     let snapshot = m.snapshot.ok_or(ClientError::Invalid(WireError::Invalid))?;
                     snapshot
-                        .validate(Some(&host_id))
+                        .validate_rules(Some(&host_id), thermo_wire::Rules::MAC_0_15)
                         .map_err(ClientError::Invalid)?;
                     guard
                         .accept(&snapshot.session, snapshot.sequence)

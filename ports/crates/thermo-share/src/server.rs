@@ -1068,6 +1068,81 @@ impl ShareServer {
         }
     }
 
+    /// Changes the running server's configuration (`peers`, …) and saves it: the server keeps its
+    /// own copy of `config.json` and rewrites it (token sign-ins, revocations), so while it runs every
+    /// other change must go through here or it would be overwritten (Swift: `importPeer`,
+    /// `removePeer` on the hub queue). `change` returns false to abort. The result must still pass
+    /// `ShareConfig::validate`. The server's `enabled` and `hostID` cannot be changed this way.
+    pub fn modify_config(
+        &self,
+        change: impl FnOnce(&mut ShareConfig) -> bool,
+    ) -> Result<ShareConfig, String> {
+        let mut st = self.hub.state.lock().unwrap();
+        let mut next = st.config.clone();
+        if !change(&mut next) {
+            return Err("change refused".into());
+        }
+        next.host_id = st.config.host_id.clone();
+        next.enabled = st.config.enabled;
+        next.validate().map_err(|e| e.to_string())?;
+        if !self.hub.save(&next) {
+            return Err("config.json could not be saved".into());
+        }
+        st.config = next.clone();
+        Ok(next)
+    }
+
+    /// For Settings → Users & devices (Swift `accountsOverview`): the configuration, the last-seen
+    /// time of each token (Unix seconds, newest of this run and the saved `tokenSeen`) and the remote
+    /// addresses of each token's live authenticated connections.
+    pub fn token_activity(
+        &self,
+    ) -> (
+        ShareConfig,
+        HashMap<String, f64>,
+        HashMap<String, Vec<String>>,
+    ) {
+        let st = self.hub.state.lock().unwrap();
+        let mut seen: HashMap<String, f64> = st
+            .config
+            .token_seen
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        for (k, v) in &st.seen {
+            let e = seen.entry(k.clone()).or_insert(*v);
+            *e = e.max(*v);
+        }
+        let mut live: HashMap<String, Vec<String>> = HashMap::new();
+        for s in st.sessions.values().filter(|s| s.authenticated()) {
+            let list = live.entry(s.token_hash.clone()).or_default();
+            if !list.contains(&s.address) {
+                list.push(s.address.clone());
+            }
+        }
+        for list in live.values_mut() {
+            list.sort();
+        }
+        (st.config.clone(), seen, live)
+    }
+
+    /// Stops sharing (Swift `setEnabled(false)`): saves `enabled = false`, closes every connection
+    /// and stops listening. The identity, accounts and tokens stay.
+    pub fn disable(&self) -> Result<(), String> {
+        {
+            let mut st = self.hub.state.lock().unwrap();
+            let mut next = st.config.clone();
+            next.enabled = false;
+            if !self.hub.save(&next) {
+                return Err("config.json could not be saved".into());
+            }
+            st.config = next;
+        }
+        self.shutdown();
+        Ok(())
+    }
+
     /// Re-checks accounts.json now (after an account was added, changed or removed).
     pub fn sweep_accounts(&self) {
         self.hub.sweep_accounts();

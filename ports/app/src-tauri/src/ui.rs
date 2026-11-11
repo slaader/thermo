@@ -5,8 +5,8 @@
 use crate::AppState;
 use std::time::{Duration, Instant};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Rect, Size, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, Rect, Size,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 
 pub const MAIN: &str = "main";
@@ -20,17 +20,30 @@ const FLYOUT_TTL: Duration = Duration::from_secs(30);
 
 fn effects(glass: bool) -> Option<tauri::utils::config::WindowEffectsConfig> {
     if cfg!(windows) && glass {
-        Some(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Mica).build())
+        Some(
+            tauri::window::EffectsBuilder::new()
+                .effect(tauri::window::Effect::Mica)
+                .build(),
+        )
     } else {
         None
     }
 }
 
 fn glass(app: &AppHandle) -> bool {
-    app.state::<AppState>().settings.lock().map(|s| s.glass).unwrap_or(true)
+    app.state::<AppState>()
+        .settings
+        .lock()
+        .map(|s| s.glass)
+        .unwrap_or(true)
 }
 
-fn builder<'a>(app: &'a AppHandle, label: &'a str, page: &str, title: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+fn builder<'a>(
+    app: &'a AppHandle,
+    label: &'a str,
+    page: &str,
+    title: &str,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
     let mut b = WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
         .title(title)
         .decorations(false)
@@ -42,7 +55,10 @@ fn builder<'a>(app: &'a AppHandle, label: &'a str, page: &str, title: &str) -> W
     }
     // Opt-in remote debugging for UI tests and screenshots (THERMO_DEVTOOLS_PORT=9222). Every window
     // must pass the same arguments: WebView2 shares one browser environment per user data folder.
-    if let Some(port) = std::env::var("THERMO_DEVTOOLS_PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
+    if let Some(port) = std::env::var("THERMO_DEVTOOLS_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+    {
         b = b.additional_browser_args(&format!(
             "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"
         ));
@@ -66,7 +82,10 @@ pub fn open_main(app: &AppHandle) {
     if let Ok(Some(m)) = app.primary_monitor() {
         let sf = m.scale_factor();
         let work = m.work_area().size;
-        let (aw, ah) = (work.width as f64 / sf - 40.0, work.height as f64 / sf - 40.0);
+        let (aw, ah) = (
+            work.width as f64 / sf - 40.0,
+            work.height as f64 / sf - 40.0,
+        );
         let zoom = (aw / width).min(ah / height).clamp(0.6, 1.0);
         width = (width * zoom).round();
         height = (height * zoom).round();
@@ -86,13 +105,27 @@ pub fn open_settings(app: &AppHandle) {
         reveal(&w);
         return;
     }
-    let en = app.state::<AppState>().settings.lock().map(|s| s.en()).unwrap_or(false);
-    let built = builder(app, SETTINGS, "settings.html", if en { "Thermo · Settings" } else { "Thermo · Nastavení" })
-        .inner_size(760.0, 600.0)
-        .min_inner_size(760.0, 480.0)
-        .resizable(true)
-        .center()
-        .build();
+    let en = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .map(|s| s.en())
+        .unwrap_or(false);
+    let built = builder(
+        app,
+        SETTINGS,
+        "settings.html",
+        if en {
+            "Thermo · Settings"
+        } else {
+            "Thermo · Nastavení"
+        },
+    )
+    .inner_size(760.0, 600.0)
+    .min_inner_size(760.0, 480.0)
+    .resizable(true)
+    .center()
+    .build();
     if let Err(e) = built {
         crate::log(&format!("settings window: {e}"));
     }
@@ -125,10 +158,19 @@ fn place_flyout(app: &AppHandle, w: &WebviewWindow, cursor: PhysicalPosition<f64
         (left + margin, clamp_y(cursor.y - fh / 2.0))
     } else {
         // Auto-hidden taskbar or a call without a tray click: open near the cursor, inside the work area.
-        (clamp_x(cursor.x - fw / 2.0), clamp_y(cursor.y - fh - margin))
+        (
+            clamp_x(cursor.x - fw / 2.0),
+            clamp_y(cursor.y - fh - margin),
+        )
     };
-    let _ = w.set_size(Size::Physical(PhysicalSize::new(fw.round() as u32, fh.round() as u32)));
-    let _ = w.set_position(Position::Physical(PhysicalPosition::new(x.round() as i32, y.round() as i32)));
+    let _ = w.set_size(Size::Physical(PhysicalSize::new(
+        fw.round() as u32,
+        fh.round() as u32,
+    )));
+    let _ = w.set_position(Position::Physical(PhysicalPosition::new(
+        x.round() as i32,
+        y.round() as i32,
+    )));
 }
 
 pub fn toggle_flyout(app: &AppHandle, cursor: PhysicalPosition<f64>, _icon: Rect) {
@@ -139,7 +181,12 @@ pub fn toggle_flyout(app: &AppHandle, cursor: PhysicalPosition<f64>, _icon: Rect
             return;
         }
         // The click on the tray icon took the focus from the flyout and hid it: that click closes.
-        let just_hidden = state.flyout_hidden_at.lock().ok().and_then(|t| *t).is_some_and(|t| t.elapsed() < Duration::from_millis(350));
+        let just_hidden = state
+            .flyout_hidden_at
+            .lock()
+            .ok()
+            .and_then(|t| *t)
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(350));
         if just_hidden {
             if let Ok(mut t) = state.flyout_hidden_at.lock() {
                 *t = None;
@@ -187,20 +234,30 @@ pub fn show_flyout_default(app: &AppHandle) {
             (work.position.x + work.size.width as i32) as f64 - 200.0,
             (work.position.y + work.size.height as i32) as f64,
         );
-        let rect = Rect { position: Position::Physical(PhysicalPosition::new(0, 0)), size: Size::Logical(LogicalSize::new(16.0, 16.0)) };
+        let rect = Rect {
+            position: Position::Physical(PhysicalPosition::new(0, 0)),
+            size: Size::Logical(LogicalSize::new(16.0, 16.0)),
+        };
         toggle_flyout(app, cursor, rect);
     }
 }
 
 /// Destroys a flyout hidden for longer than FLYOUT_TTL (frees its WebView2 renderer).
 pub fn expire_flyout(app: &AppHandle) {
-    let Some(w) = app.get_webview_window(FLYOUT) else { return };
+    let Some(w) = app.get_webview_window(FLYOUT) else {
+        return;
+    };
     if w.is_visible().unwrap_or(true) {
         return;
     }
     let state = app.state::<AppState>();
     // None = created but not shown yet (waiting for its first paint): keep it.
-    let old = state.flyout_hidden_at.lock().ok().and_then(|t| *t).is_some_and(|t| t.elapsed() >= FLYOUT_TTL);
+    let old = state
+        .flyout_hidden_at
+        .lock()
+        .ok()
+        .and_then(|t| *t)
+        .is_some_and(|t| t.elapsed() >= FLYOUT_TTL);
     if old {
         let _ = w.destroy();
         if let Ok(mut t) = state.flyout_hidden_at.lock() {

@@ -3946,13 +3946,32 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-single-instance",
+ "thermo-core",
+ "thermo-service",
+ "thermo-share",
+ "thermo-sys",
+ "thermo-wire",
  "tiny-skia",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "thermo-cli"
 version = "0.15.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "thermo-core",
+ "thermo-service",
+ "thermo-share",
+ "thermo-sys",
+ "thermo-wire",
+ "tokio",
+ "windows",
+ "windows-service",
+]
 
 [[package]]
 name = "thermo-core"

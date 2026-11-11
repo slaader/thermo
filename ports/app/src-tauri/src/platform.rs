@@ -18,7 +18,11 @@ mod imp {
         // SAFETY: plain Win32 queries with valid, NUL-terminated arguments.
         unsafe {
             let hwnd = FindWindowW(class.as_ptr(), std::ptr::null());
-            let mut dpi = if hwnd.is_null() { 0 } else { GetDpiForWindow(hwnd) };
+            let mut dpi = if hwnd.is_null() {
+                0
+            } else {
+                GetDpiForWindow(hwnd)
+            };
             if dpi == 0 {
                 dpi = GetDpiForSystem();
             }

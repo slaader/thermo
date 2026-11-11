@@ -319,8 +319,17 @@ impl SharedSnapshot {
         (x.is_finite() && x >= low && x <= high).then_some(x)
     }
 
-    /// Swift `validate(expectedHost:)`, rule for rule.
+    /// Swift `validate(expectedHost:)`, rule for rule (Mac 0.14 source rules).
     pub fn validate(&self, expected_host: Option<&str>) -> Result<(), WireError> {
+        self.validate_rules(expected_host, crate::Rules::MAC_0_14)
+    }
+
+    /// [`validate`](Self::validate) with the given source-name rules ([`crate::Rules`]).
+    pub fn validate_rules(
+        &self,
+        expected_host: Option<&str>,
+        rules: crate::Rules,
+    ) -> Result<(), WireError> {
         if self.major != 1 {
             return Err(WireError::Version);
         }
@@ -363,7 +372,7 @@ impl SharedSnapshot {
                 && opt_in(self.temperature_rolling, -30.0, 150.0),
         )?;
         if let Some(p) = &self.power {
-            p.validate()?;
+            p.validate_rules(rules)?;
         }
         if let Some(t) = &self.top_processes30 {
             t.validate(h.cores)?;
@@ -372,7 +381,7 @@ impl SharedSnapshot {
             m.validate()?;
         }
         if let Some(m) = &self.memory_breakdown {
-            m.validate()?;
+            m.validate_rules(rules)?;
         }
         let gpu_windows = self.gpu_windows.as_deref().unwrap_or(&[]);
         let consumers = self.gpu_consumers.as_deref().unwrap_or(&[]);
@@ -839,4 +848,37 @@ impl WidgetSample {
 pub struct WidgetHost {
     pub id: String,
     pub name: String,
+}
+
+#[cfg(test)]
+mod rules_tests {
+    use crate::{MemoryBreakdown, PowerSnapshot, PowerValues, Rules};
+
+    /// Mac 0.15 (`SourceLabel`): measured `rapl+adl` power and a `wddm` GPU budget are valid; a Mac
+    /// up to 0.14 rejects both, which is what `validate` (the default rules) still says.
+    #[test]
+    fn extended_sources_only_with_0_15_rules() {
+        let power = PowerSnapshot {
+            source: "rapl+adl".into(),
+            estimated: false,
+            values: Some(PowerValues {
+                cpu: 60.0,
+                gpu: 120.0,
+                ane: 0.0,
+            }),
+            age_seconds: Some(0.3),
+            covered_seconds: 5.0,
+            history: vec![],
+        };
+        assert!(power.validate().is_err());
+        assert!(power.validate_rules(Rules::MAC_0_15).is_ok());
+        let mut m = MemoryBreakdown::new(64 << 30, 20 << 30);
+        m.gpu_limit_source = Some("wddm".into());
+        assert!(m.validate().is_err());
+        assert!(m.validate_rules(Rules::MAC_0_15).is_ok());
+        for bad in ["", "rapl adl", "rápl", &"x".repeat(33)] {
+            assert!(!crate::source_label_valid(bad), "{bad:?}");
+        }
+        assert!(crate::source_label_valid("powermetrics"));
+    }
 }

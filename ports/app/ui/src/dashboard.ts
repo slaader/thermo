@@ -101,6 +101,14 @@ export class Dashboard {
       p.label(textValue, 36, 55, 12, t.ink, 600, 800);
     } else p.label(parts.join(" · "), 20, 58, 11, t.muted, 400, 820);
     if (v.selected && !v.selectedReady) p.label(tr("Načítání vybraného procesu…", "Loading selected process…"), 850, 58, 11, t.muted, 400, 330, true);
+    else {
+      // Mac: "<connection state> · stáří n s" for another host (orange when over 2 s).
+      const ps = v.s.portStatus;
+      if (ps?.source === "remote" && ps.remoteAge !== undefined) {
+        const state = (tr(ps.state ?? "", ps.stateEn ?? ps.state ?? "")) || tr("Připojování…", "Connecting…");
+        p.label(`${state} · ${tr("stáří", "age")} ${ps.remoteAge.toFixed(1).replace(".", tr(",", "."))} s`, 850, 58, 11, ps.remoteAge > 2 ? "rgb(255,159,10)" : t.muted, 400, 330, true);
+      }
+    }
     this.refreshBigNumbers();
     const extra = Math.max(0, height - DASHBOARD.height);
     const disks = v.disks.length, diskRows = disks <= 4 ? disks : Math.ceil(disks / 2);
@@ -629,8 +637,10 @@ export class Dashboard {
       tr(`CPU teď = ${cpuHz === 4 ? "250 ms" : cpuHz === 2 ? "0,5 s" : "1 s"}`, `CPU now = ${cpuHz === 4 ? "250 ms" : cpuHz === 2 ? "0.5 s" : "1 s"}`),
       tr("grafy 10 min · bod 10 s", "charts 10 min · 10 s points"), tr("disky 15 s", "disks 15 s")];
     p.label(parts.join(" · "), 20, y, 10, t.muted, 400, 1000);
+    const ps = v.s.portStatus;
+    const status = ps?.traceStatus ? tr(ps.traceStatus, ps.traceStatusEn ?? ps.traceStatus) : "";
     const trace = v.traceAvailable ? tr("rozpad aktivní", "breakdown active") + tr(` · přiřazeno ${(v.rolling.attributionCoverage * 100).toFixed(0)} %`, ` · attributed ${(v.rolling.attributionCoverage * 100).toFixed(0)} %`)
-      : tr("Rozpad není dostupný na zdroji", "Breakdown not available at the source");
+      : status || tr("Rozpad není dostupný na zdroji", "Breakdown not available at the source");
     p.label(trace, 20, y + 20, 10, t.muted, 400, 800);
     p.label(this.versionLabel, 700, y + 20, 10, t.muted, 400, 480, true);
   }

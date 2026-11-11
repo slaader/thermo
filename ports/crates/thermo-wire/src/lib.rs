@@ -65,5 +65,40 @@ impl std::fmt::Display for WireError {
 
 impl std::error::Error for WireError {}
 
+/// Which validation rules apply to measurement-source names (power `source`, `gpuLimitSource`).
+///
+/// * [`Rules::MAC_0_14`] (the default of every `validate()`): exactly what a Mac up to 0.14 accepts —
+///   power only `powermetrics` + `estimated`, `gpuLimitSource` only the three macOS sources. A host
+///   checks its own outgoing snapshot with these while it may be viewed by such Macs.
+/// * [`Rules::MAC_0_15`]: Thermo 0.15 for Mac (`SourceLabel` in `Sources/ThermoCore/Models.swift` of
+///   that release) accepts any [`source_label_valid`] name and a measured (`estimated == false`) power
+///   block. Every size, range and finite-number check is the same. Viewers use these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    pub extended_sources: bool,
+}
+
+impl Rules {
+    pub const MAC_0_14: Rules = Rules {
+        extended_sources: false,
+    };
+    pub const MAC_0_15: Rules = Rules {
+        extended_sources: true,
+    };
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules::MAC_0_14
+    }
+}
+
+/// Swift 0.15 `SourceLabel.valid`: 1–32 ASCII letters, digits or `+ . _ -` (e.g. `rapl+adl`, `wddm`).
+pub fn source_label_valid(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'_' | b'-'))
+}
+
 /// The TLS port every Thermo listens on.
 pub const SHARE_PORT: u16 = 49286;

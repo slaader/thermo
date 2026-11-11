@@ -1,7 +1,7 @@
 // Main window: header (host picker, Settings…, CZ/EN, sampling, average window, caption buttons)
 // over the dashboard canvas, scaled like the Mac ZoomView (logical 1200 pt wide, 0.6–1.75×).
 
-import { api, applyChrome, inTauri, prefersDark, type AppSettings } from "./bridge";
+import { api, applyChrome, inTauri, prefersDark, type AppSettings, type HostsState } from "./bridge";
 import { DASHBOARD, Dashboard } from "./dashboard";
 import { Painter, Theme } from "./draw";
 import { setLanguage, text, tr } from "./i18n";
@@ -29,8 +29,10 @@ const avgLabel = el("span", { className: "label" });
 const windows = segmented([["1 s", 1], ["5 s", 5], ["10 s", 10], ["30 s", 30]], settings.windowSeconds, (v) => void api.setSettings({ windowSeconds: v }));
 bar.append(picker, settingsButton, language, el("div", { className: "spacer" }), rateLabel, rate, avgLabel, windows, captionButtons({ maximize: true }));
 dragRegion(bar);
+let hosts: HostsState = await api.hosts();
 picker.addEventListener("change", () => {
-  if (picker.value === "add") { picker.value = "local"; void api.openWindow("settings"); }
+  if (picker.value === "add") { picker.value = hosts.selected; void api.openWindow("settings"); return; }
+  void api.selectHost(picker.value).then((h) => { hosts = h; texts(); });
 });
 
 // MARK: canvas + native controls over it
@@ -56,7 +58,16 @@ const dash = new Dashboard(painter, { sort: "rolling", ascending: false, freeze:
   core: (id) => selectCore(id),
   changed: () => schedule(),
 });
-dash.versionLabel = `Thermo ${settings.version} (build port · ${inTauri ? settings.platform : "preview"} · ${tr("simulátor", "simulator")})`;
+function versionLabel(): string {
+  const ps = latest?.portStatus;
+  const source = ps?.source === "remote"
+    ? tr("vzdálený hostitel", "remote host") + (ps.appVersion ? ` · Thermo ${ps.appVersion}${ps.appBuild ? ` (build ${ps.appBuild})` : ""}` : "")
+    : settings.source === "simulator" || !inTauri ? tr("simulátor", "simulator")
+    : ps?.source === "service" ? tr("sběrač ThermoCollector", "ThermoCollector service")
+    : ps?.source === "inProcess" ? tr("čítače bez služby", "counters, no service") : "…";
+  return `Thermo ${settings.version} (${inTauri ? settings.platform : "preview"} · ${source})`;
+}
+dash.versionLabel = versionLabel();
 dash.onRowGrow = () => layoutOverlay();
 
 function texts(): void {
@@ -65,8 +76,12 @@ function texts(): void {
   avgLabel.textContent = tr("průměr", "average");
   holdText.textContent = text("Podržet řazení");
   allProcesses.textContent = text("Všechny procesy");
-  const host = latest?.host.name ?? "…";
-  picker.replaceChildren(el("option", { value: "local", textContent: host }), el("option", { value: "add", textContent: tr("＋ Přidat hostitele…", "＋ Add host…") }));
+  const localName = (hosts.selected === "local" ? latest?.host.name : undefined) ?? hosts.local.name;
+  picker.replaceChildren(
+    el("option", { value: "local", textContent: `${localName} · ${tr("toto PC", "this PC")}` }),
+    ...hosts.hosts.map((h) => el("option", { value: h.hostID, textContent: h.name })),
+    el("option", { value: "add", textContent: tr("＋ Přidat hostitele…", "＋ Add host…") }));
+  picker.value = hosts.hosts.some((h) => h.hostID === hosts.selected) ? hosts.selected : "local";
 }
 texts();
 
@@ -176,9 +191,11 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { ap
 // MARK: data
 function accept(textValue: string): void {
   const s = parseWire<SharedSnapshot>(textValue);
-  const hostChanged = s.host.name !== latest?.host.name;
+  const hostChanged = s.host.id !== latest?.host.id || s.host.name !== latest?.host.name;
+  if (hostChanged && latest) { presentation.select(undefined); selectCore(undefined); presentation.coreHistory = undefined; }
   latest = s;
   if (hostChanged) texts();
+  dash.versionLabel = versionLabel();
   dash.update(presentation.view(withSelection(s)));
   schedule();
 }
@@ -187,9 +204,12 @@ await api.onSettings((next) => {
   const languageChanged = setLanguage(next.language);
   applyChrome(next);
   language.set(next.language); rate.set(next.sampleHz); windows.set(next.windowSeconds);
-  if (languageChanged) texts();
+  const hostChanged = hosts.selected !== next.selectedHost;
+  hosts.selected = next.selectedHost;
+  if (languageChanged || hostChanged) texts();
   refresh();
 });
+await api.onHosts((h) => { hosts = h; texts(); });
 if (!inTauri) { const first = await api.latest(); if (first) accept(first); }
 await api.onSnapshot(accept);
 needsDraw = false;

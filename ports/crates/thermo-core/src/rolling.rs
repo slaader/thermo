@@ -912,8 +912,11 @@ impl CounterWindow {
             }
         }
         CounterWindowResult {
+            // Means of values in 0…100 may land a ULP above 100: clamp only that dust.
             loads: (0..self.count)
-                .map(|i| (covered[i] > 0).then(|| sums[i] / covered[i] as f64))
+                .map(|i| {
+                    crate::readings::percent((covered[i] > 0).then(|| sums[i] / covered[i] as f64))
+                })
                 .collect(),
             coverage: covered
                 .iter()
@@ -927,6 +930,23 @@ impl CounterWindow {
                 .collect(),
             span_ns: span,
         }
+    }
+}
+
+#[cfg(test)]
+mod counter_dust_tests {
+    use super::*;
+
+    #[test]
+    fn saturated_core_rolling_is_exactly_100() {
+        let mut w = CounterWindow::default();
+        let mut t = 1_000_000_000u64;
+        for d in [249_751_550u64, 249_983_249, 248_932_338, 248_923_466] {
+            w.add(t, t + d, &[Some(100.0)]);
+            t += d;
+        }
+        let r = w.query(t, 1);
+        assert!(r.loads[0].is_some_and(|l| l <= 100.0), "{:?}", r.loads);
     }
 }
 

@@ -864,9 +864,44 @@ impl PrivateDir {
     pub fn identity_dir(&self) -> PathBuf {
         self.root.join("identity-v4")
     }
-    /// Minute files live next to the sharing directory (`…/Thermo/History`).
+    /// `History` next to this root (`…/Thermo/History`): right for the Mac and for a custom root
+    /// (tests, `THERMO_CONFIG_ROOT`). The platform default for the minute files is
+    /// [`crate::paths::history_dir`], which on Windows is `%LOCALAPPDATA%\Thermo\History` (machine
+    /// data does not roam), not next to `%APPDATA%\Thermo\Sharing`.
     pub fn history_dir(&self) -> PathBuf {
+        if crate::paths::sharing_dir().as_deref() == Some(self.root.as_path()) {
+            if let Some(p) = crate::paths::history_dir() {
+                return p;
+            }
+        }
         self.root.parent().unwrap_or(&self.root).join("History")
+    }
+
+    /// `instance.lock` in this directory (Mac: the app holds a flock on it while it runs, and CLI
+    /// pairing changes refuse while it is held).
+    pub fn instance_lock_path(&self) -> PathBuf {
+        self.root.join("instance.lock")
+    }
+
+    /// Takes the exclusive app-instance lock without waiting: `Ok(Some(file))` = held until the file
+    /// is dropped (the app keeps it for its lifetime), `Ok(None)` = another process holds it (the
+    /// app is running, or a CLI pairing change is in progress). Same file and semantics as the Mac
+    /// (`instance.lock`, LOCK_EX|LOCK_NB) and the Windows CLI (`thermo-cli` `mutation_lock`).
+    pub fn lock_instance(&self) -> io::Result<Option<File>> {
+        self.prepare()?;
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let f = o.open(self.instance_lock_path())?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(f)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
     }
 
     /// `PrivateFiles.load` without the GUI alert: a missing file is a fresh config with a new host
@@ -1373,5 +1408,22 @@ mod tests {
             drop(attack);
             fs::remove_dir_all(parent).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod instance_lock_tests {
+    use super::*;
+
+    #[test]
+    fn second_holder_is_refused_until_the_first_drops() {
+        let root = std::env::temp_dir().join(format!("thermo-instance-{}", std::process::id()));
+        let dir = PrivateDir::new(root.join("Sharing"));
+        let first = dir.lock_instance().unwrap();
+        assert!(first.is_some());
+        assert!(dir.lock_instance().unwrap().is_none(), "held");
+        drop(first);
+        assert!(dir.lock_instance().unwrap().is_some(), "free again");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

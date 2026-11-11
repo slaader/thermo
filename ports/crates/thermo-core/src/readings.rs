@@ -80,6 +80,23 @@ impl Stat {
     }
 }
 
+/// A time-weighted mean of values in 0…100 can land a few ULPs above 100 (`100.00000000000001`
+/// for a GPU at 100 %); every validator — the Mac's included — rejects that, and with it the whole
+/// snapshot or reply. Only floating-point dust is clamped (as `history::bounded_percent_mean`); a
+/// real out-of-range value stays and is rejected. Thermo 0.14 for Mac has this bug in its own
+/// `TrendRing` (`gpuPeak` of a one-second mean): see Reports/ports/phase2a-integration.md.
+pub fn percent(v: Option<f64>) -> Option<f64> {
+    v.map(|x| {
+        if x.is_finite() && (100.0..=100.0 + 1e-7).contains(&x) {
+            100.0
+        } else if x.is_finite() && (-1e-7..0.0).contains(&x) {
+            0.0
+        } else {
+            x
+        }
+    })
+}
+
 fn max_u(a: Option<u64>, b: u64) -> u64 {
     a.map_or(b, |a| a.max(b))
 }
@@ -175,9 +192,9 @@ impl SecondAggregator {
         }
         let mut r = Reading::new(second as f64, self.n.min(8));
         r.covered = Some(2f64.min((self.covered * 1000.0).round() / 1000.0));
-        r.cpu = self.cpu.mean();
+        r.cpu = percent(self.cpu.mean());
         r.cpu_max = self.cpu.max;
-        r.gpu = self.gpu.mean();
+        r.gpu = percent(self.gpu.mean());
         r.gpu_max = self.gpu.max;
         r.cpu_temp = self.cpu_temp.mean();
         r.cpu_temp_max = self.cpu_temp.max;
@@ -361,9 +378,9 @@ impl MinuteAggregator {
             return None;
         }
         let mut row = MinuteRow::new(minute as f64 * 60.0, self.seconds.min(61));
-        row.cpu = self.cpu.mean();
+        row.cpu = percent(self.cpu.mean());
         row.cpu_max = self.cpu.max;
-        row.gpu = self.gpu.mean();
+        row.gpu = percent(self.gpu.mean());
         row.gpu_max = self.gpu.max;
         row.cpu_temp = self.cpu_temp.mean();
         row.cpu_temp_max = self.cpu_temp.max;
@@ -616,9 +633,9 @@ impl TrendRing {
         s[2].add(r.mem_used.map(|x| x as f64), 1.0);
         s[3].add(r.gpu_mem_alloc.map(|x| x as f64), 1.0);
         s[4].add(r.gpu_mem.map(|x| x as f64), 1.0);
-        p.cpu = s[0].mean();
+        p.cpu = percent(s[0].mean());
         p.cpu_peak = s[0].max;
-        p.gpu = s[1].mean();
+        p.gpu = percent(s[1].mean());
         p.gpu_peak = s[1].max;
         p.memory_used = s[2].mean().map(|x| x as u64);
         p.gpu_held = s[3].mean().map(|x| x as u64);
@@ -710,5 +727,50 @@ impl ReadingsEngine {
             measured_at: self.disks_at,
             disks: self.disks.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod percent_tests {
+    use super::*;
+
+    /// A GPU at 100 % for a whole second: the 1 s mean, the minute mean and the trend peak stay
+    /// valid (the Mac 0.14 produced gpuPeak 100.00000000000001 and refused to share).
+    #[test]
+    fn full_load_means_stay_within_100() {
+        let mut e = ReadingsEngine::new(
+            std::env::temp_dir().join(format!("thermo-percent-{}", std::process::id())),
+        );
+        // Real 4 Hz intervals: this second's time-weighted mean of 100s is 100.00000000000001.
+        let weights = [
+            0.24975155037460228,
+            0.2499832489655274,
+            0.2489323378010303,
+            0.24892346616616393,
+            0.0024094966926731,
+        ];
+        let mut t = 1_800_000_000.0;
+        for _ in 0..200 {
+            for w in weights {
+                let mut s = Sample::at(t);
+                s.weight = Some(w);
+                s.cpu = Some(100.0);
+                s.gpu = Some(100.0);
+                e.ingest(&s);
+                t += w;
+            }
+        }
+        for p in e.trends() {
+            p.validate().unwrap();
+        }
+        let r = e.samples(None, "A1B2C3D4-E5F6-4711-8899-AABBCCDDEEFF", 600, t);
+        assert!(!r.readings.is_empty());
+        r.validate().unwrap();
+        assert_eq!(percent(Some(100.00000000000001)), Some(100.0));
+        assert_eq!(
+            percent(Some(100.1)),
+            Some(100.1),
+            "a real excess is kept (and rejected)"
+        );
     }
 }
