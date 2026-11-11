@@ -2,13 +2,16 @@
 //! CN "Thermo Local Host", 10 years, stored as `identity-v4/key.pem` (PKCS#8) + `identity-v4/cert.der`
 //! in the private sharing directory. Created in a staging folder and renamed into place, so a crash
 //! never leaves half an identity; a legacy `tls-key-v3.pem` + `tls-cert-v3.der` pair is migrated.
+//! The staging folder, `identity-v4` and both files are private ([`ensure_private_dir`] /
+//! [`ensure_private_file`]: 0700/0600 like the Mac's chmod; a protected user + SYSTEM DACL on
+//! Windows), and loading refuses a key that cannot be made private.
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::fs;
 use std::io;
 use std::path::Path;
-use thermo_core::private_files::PrivateDir;
+use thermo_core::private_files::{ensure_private_dir, ensure_private_file, PrivateDir};
 
 /// A loaded identity and its pin.
 #[derive(Debug)]
@@ -41,19 +44,11 @@ pub fn generate() -> io::Result<(String, Vec<u8>)> {
     Ok((key.serialize_pem(), cert.der().to_vec()))
 }
 
+/// Written inside the already private staging folder, so the file inherits its owner-only access
+/// from creation; then made explicitly private.
 fn private_write(path: &Path, data: &[u8]) -> io::Result<()> {
     fs::write(path, data)?;
-    chmod600(path)
-}
-
-fn chmod600(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    let _ = path;
-    Ok(())
+    ensure_private_file(path)
 }
 
 impl TlsIdentity {
@@ -68,6 +63,7 @@ impl TlsIdentity {
             ));
             fs::create_dir(&stage)?;
             let result = (|| {
+                ensure_private_dir(&stage)?;
                 let (key, cert) = (stage.join("key.pem"), stage.join("cert.der"));
                 let (old_key, old_cert) = (
                     dir.root.join("tls-key-v3.pem"),
@@ -81,8 +77,8 @@ impl TlsIdentity {
                     private_write(&key, pem.as_bytes())?;
                     private_write(&cert, &der)?;
                 }
-                chmod600(&key)?;
-                chmod600(&cert)?;
+                ensure_private_file(&key)?;
+                ensure_private_file(&cert)?;
                 fs::rename(&stage, &folder)
             })();
             if result.is_err() {
@@ -96,8 +92,9 @@ impl TlsIdentity {
     /// Loads key.pem + cert.der and checks that the key belongs to the certificate.
     pub fn load(folder: &Path) -> io::Result<Self> {
         let (key_file, cert_file) = (folder.join("key.pem"), folder.join("cert.der"));
-        chmod600(&key_file)?;
-        chmod600(&cert_file)?;
+        ensure_private_dir(folder)?;
+        ensure_private_file(&key_file)?;
+        ensure_private_file(&cert_file)?;
         let pem = fs::read(&key_file)?;
         let key =
             PrivateKeyDer::from_pem_slice(&pem).map_err(|e| invalid(&format!("key.pem: {e}")))?;
@@ -140,5 +137,72 @@ mod tests {
         fs::write(dir.identity_dir().join("key.pem"), pem).unwrap();
         assert!(TlsIdentity::load(&dir.identity_dir()).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Review finding 5: an identity created in, or already present in, a directory with a broader
+    /// inherited ACL ends up private (folder, key and certificate), before the key is used.
+    #[test]
+    fn identity_in_a_broad_directory_is_made_private() {
+        use thermo_core::private_files::is_private;
+        let parent = std::env::temp_dir().join(format!(
+            "thermo-share-id-broad-{}",
+            thermo_core::accounts::new_uuid()
+        ));
+        fs::create_dir_all(&parent).unwrap();
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("icacls")
+                .arg(&parent)
+                .args(["/grant", "*S-1-5-32-545:(OI)(CI)F"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        // Fresh identity.
+        let dir = PrivateDir::new(parent.join("fresh"));
+        let a = TlsIdentity::load_or_create(&dir).unwrap();
+        for p in [
+            dir.root.clone(),
+            dir.identity_dir(),
+            dir.identity_dir().join("key.pem"),
+            dir.identity_dir().join("cert.der"),
+        ] {
+            assert!(is_private(&p).unwrap(), "{}", p.display());
+        }
+        // An existing identity copied in with broad permissions (folder and files).
+        let copied = parent.join("copied");
+        fs::create_dir_all(copied.join("identity-v4")).unwrap();
+        for f in ["key.pem", "cert.der"] {
+            let to = copied.join("identity-v4").join(f);
+            fs::copy(dir.identity_dir().join(f), &to).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&to, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            #[cfg(windows)]
+            {
+                let out = std::process::Command::new("icacls")
+                    .arg(&to)
+                    .args(["/reset"])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+            }
+            assert!(!is_private(&to).unwrap(), "{}", to.display());
+        }
+        let copied = PrivateDir::new(copied);
+        let b = TlsIdentity::load_or_create(&copied).unwrap();
+        assert_eq!(a.pin, b.pin);
+        for f in ["key.pem", "cert.der"] {
+            assert!(is_private(&copied.identity_dir().join(f)).unwrap());
+        }
+        assert!(is_private(&copied.identity_dir()).unwrap());
+        fs::remove_dir_all(parent).unwrap();
     }
 }

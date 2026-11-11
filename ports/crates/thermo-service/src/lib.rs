@@ -4,6 +4,8 @@
 //! See Docs/PORTS.md and Reports/ports/phase1-windows-collectors.md.
 
 pub mod demand;
+pub mod endpoint;
+pub mod overlapped;
 pub mod protocol;
 
 #[cfg(windows)]

@@ -9,7 +9,7 @@ Branch `feat/windows`, worktree `~/git/thermo-windows`, 2026-11-11. Scope: `port
 | --- | --- |
 | Tauri 2.12.5 app (`thermo-app`), front end TypeScript 7.0.2 + Vite 8.3.8, no framework | builds on Mac and on the PC |
 | `cargo clippy -p thermo-app --all-targets` | clean on macOS and on Windows (release) |
-| `cargo test -p thermo-app` | 7 passed on both (sim accounting, history bins, selection, settings, icons) |
+| `cargo test -p thermo-app` | 7 passed on both (sim accounting, history bins, selection, settings, icons); 11 after the review round (+4 tray threading tests) |
 | `tsc --noEmit` | clean on both |
 | `npx tauri build` on the PC | `thermo-app.exe` 9.8 MB, `Thermo_0.15.0_x64_cs-CZ.msi` and `…_en-US.msi` 3.25 MB each (WiX 3.14 fetched by the bundler) |
 | Screenshots | real WebView2 (Edge 157) rendering on the PC via DevTools capture, in `phase1-ui/` |
@@ -38,6 +38,10 @@ Branch `feat/windows`, worktree `~/git/thermo-windows`, 2026-11-11. Scope: `port
   the work area (zoom 0.6–1). Settings works the same way. The flyout is frameless, always on top and skips the taskbar. It
   is placed above, below or beside the taskbar next to the clicked icon inside the work area of that monitor, and hidden on
   focus loss. A click that caused that focus loss does not reopen it. It is destroyed after 30 s hidden.
+- Tray threading (review round, finding 6): Tauri tray calls from a non-main thread wait for the main thread, so
+  the sampler only renders (`TrayRenderer`) into a one-slot mailbox (`TrayShared`) and posts at most one
+  `run_on_main_thread` task that applies the merged newest pixels/tooltips; the `Tray` handles are locked only on
+  the main thread. `set_settings` is `async` and posts its tray/glass work to the main thread.
 - `main.rs`: the sampler loop (source → tray → snapshot stream), commands and state; the single-instance and
   autostart plugins (HKCU Run with `--background`). Closing the last window does not exit
   (`ExitRequested{code: None}` is prevented); the tray menu's Quit exits. It also writes `thermo.log` (bounded)
@@ -173,6 +177,9 @@ open. `set_icon` was called 2 482 times in 4 338 renders: only changed pixels go
 
 1. **Deadlock**: `open_window` was a synchronous command, and building a webview window in a sync command deadlocks
    the main thread on Windows. It affected Settings… and Otevřít Thermo in the flyout. `open_window` and `close_all` are now `async`.
+   The review round found the same class in `set_settings` vs. the sampler's tray lock (finding 6): now `async`, and tray work
+   runs only on the main thread (see "What is built"). A real settings change through WebView2 IPC on the PC is still untested
+   (WebView2 fails in session 0); the path is covered by a fake-event-loop harness.
 2. **Snapshot stream via `emit`**: eval'd 60 KB scripts made V8 memory grow, as described in "Data contract". Fixed with Channels.
 3. `diagnostics.json` was never written until a settings save created the config directory. The directory is now created at start.
 4. Mac tar adds AppleDouble `._*` files, and `tauri-build` fails on `capabilities/._default.json`. Copy with `COPYFILE_DISABLE=1`.

@@ -3963,6 +3963,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thermo-wire",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

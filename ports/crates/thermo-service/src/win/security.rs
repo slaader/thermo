@@ -1,5 +1,5 @@
-//! Pipe security: a protected DACL granting SYSTEM and Administrators full access and exactly one
-//! configured user read/write (without FILE_CREATE_PIPE_INSTANCE, so that user can never create a
+//! Pipe security: owner Administrators (the client's endpoint check, `crate::endpoint`), a protected
+//! DACL granting SYSTEM and Administrators full access and exactly one configured user read/write (without FILE_CREATE_PIPE_INSTANCE, so that user can never create a
 //! server instance of the name); plus SID helpers. Remote (SMB) clients are refused by the pipe mode
 //! PIPE_REJECT_REMOTE_CLIENTS. A deny ACE for NETWORK (S-1-5-2) is deliberately *not* used: local
 //! processes of an SSH session carry that SID, and the `thermo` CLI must work over SSH as on the Mac.
@@ -17,12 +17,7 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-/// FILE_GENERIC_READ | FILE_WRITE_DATA. Deliberately not FILE_APPEND_DATA (= FILE_CREATE_PIPE_INSTANCE).
-pub const USER_PIPE_RIGHTS: u32 = 0x0012_0089 | 0x0000_0002;
-
-pub fn pipe_sddl(user_sid: &str) -> String {
-    format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x{USER_PIPE_RIGHTS:08x};;;{user_sid})")
-}
+pub use crate::endpoint::{pipe_sddl, USER_PIPE_RIGHTS};
 
 /// Owns the self-relative security descriptor for the lifetime of the pipe server.
 pub struct PipeSecurity {
@@ -79,7 +74,7 @@ pub fn validate_sid(sid: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn sid_to_string(sid: PSID) -> Option<String> {
+pub fn sid_to_string(sid: PSID) -> Option<String> {
     unsafe {
         let mut s = PWSTR::null();
         ConvertSidToStringSidW(sid, &mut s).ok()?;

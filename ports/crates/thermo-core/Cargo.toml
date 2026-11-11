@@ -16,3 +16,12 @@ ring = "0.17"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Protected DACL on the private sharing directory and its secret files (private_files::win).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_System_Threading",
+] }

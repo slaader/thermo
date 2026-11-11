@@ -17,18 +17,20 @@
 //! per-CPU counters and the topology ids).
 //!
 //! Every session started here is registered so a Ctrl-C handler or panic hook can stop it; stopping
-//! is also done on `Drop`. Start is on demand and takes tens of milliseconds.
+//! is also done on `Drop`. Start is on demand and takes tens of milliseconds. From the successful
+//! `StartTraceW` until the finished [`SchedulerTrace`] owns it, the session is held by a startup
+//! guard: any error on the way stops the session, joins the consumer and unregisters the name.
+//!
+//! Event decoding lives here; identity and accounting are OS-neutral ([`crate::trace::Attributor`]).
 
 use super::nt::NtReader;
 use super::process::{creation_time, image_path, open_verified};
 use super::util::{qpc_to_ns, self_usage, wide};
-use crate::model::{OwnerKind, TraceFrame, TraceOwner};
+use crate::model::TraceFrame;
 use crate::ntinfo::filetime_to_unix_us;
-use crate::trace::accounting::{
-    check_frame, Accountant, AccountingCounters, DPC, IDLE, INTERRUPT, UNASSIGNED,
-};
+use crate::trace::accounting::{check_frame, Accountant, AccountingCounters};
+use crate::trace::attribution::{Attributor, Event, Kernel, SeedProcess};
 use crate::trace::payload::{self, opcode};
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -82,6 +84,10 @@ struct Shared {
     first_frame_ns: AtomicU64,
     resolves: AtomicU64,
     resolve_failures: AtomicU64,
+    cache_resets: AtomicU64,
+    processes_retired: AtomicU64,
+    owners_reclaimed: AtomicU64,
+    owners_retained: AtomicU64,
     invariant_violations: AtomicU64,
     callback_panics: AtomicU64,
     session_events_lost: AtomicU64,
@@ -112,6 +118,12 @@ pub struct TraceSummary {
     pub session_buffers_written: u64,
     pub thread_resolves: u64,
     pub thread_resolve_failures: u64,
+    /// Identity-cache invalidations after a loss (each followed by live re-verification).
+    pub identity_cache_resets: u64,
+    pub processes_retired: u64,
+    pub owners_reclaimed: u64,
+    /// Owners interned at the end of the session (bounded by the live population).
+    pub owners_retained: u64,
     pub invariant_violations: u64,
     pub callback_panics: u64,
     pub flushes: u64,
@@ -201,20 +213,46 @@ pub fn install_cleanup(flag: &'static AtomicBool) {
 // Consumer (runs on the ProcessTrace thread)
 // ---------------------------------------------------------------------------------------------
 
-struct ProcRec {
-    owner: u32,
+/// Live kernel lookups for the attributor.
+#[derive(Default)]
+struct WinKernel {
+    /// FILETIME of the last `process_birth` lookup, for the PID-reuse-guarded name lookup.
+    last: Option<(u32, u64)>,
+}
+
+impl Kernel for WinKernel {
+    fn thread_pid(&mut self, tid: u32) -> Option<u32> {
+        unsafe {
+            OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid)
+                .ok()
+                .map(|h| {
+                    let h = super::util::OwnedHandle(h);
+                    GetProcessIdOfThread(h.raw())
+                })
+        }
+    }
+    fn process_birth(&mut self, pid: u32) -> Option<u64> {
+        let ft = creation_time(pid)?;
+        self.last = Some((pid, ft));
+        Some(filetime_to_unix_us(ft))
+    }
+    fn process_name(&mut self, pid: u32, birth: u64) -> Option<String> {
+        let ft = match self.last {
+            Some((p, ft)) if p == pid && filetime_to_unix_us(ft) == birth => ft,
+            _ => return None,
+        };
+        open_verified(pid, ft)
+            .and_then(|h| image_path(h.raw()))
+            .map(|p| basename(&p))
+    }
 }
 
 struct Consumer {
-    acct: Accountant,
-    threads: HashMap<u32, u32>,
-    procs: HashMap<u32, ProcRec>,
-    unresolvable: HashSet<u32>,
-    system_owner: u32,
+    at: Attributor,
+    kernel: WinKernel,
     sink: Box<dyn FnMut(TraceFrame) + Send>,
     shared: Arc<Shared>,
     dpc_isr: bool,
-    lost_seen: u64,
     ncpu: usize,
 }
 
@@ -223,70 +261,7 @@ fn basename(path: &str) -> String {
 }
 
 impl Consumer {
-    fn app_owner(&mut self, pid: u32, birth_us: u64, name: String) -> u32 {
-        let kind = if pid == 4 {
-            OwnerKind::System
-        } else {
-            OwnerKind::Application
-        };
-        self.acct.intern(TraceOwner {
-            kind,
-            pid,
-            birth: birth_us,
-            name,
-        })
-    }
-
-    fn owner_for_pid(&mut self, pid: u32) -> u32 {
-        match pid {
-            0 => return IDLE,
-            4 => return self.system_owner,
-            _ => {}
-        }
-        if let Some(p) = self.procs.get(&pid) {
-            return p.owner;
-        }
-        // A process we have not seen (started between snapshot and session, events reordered).
-        let ft = creation_time(pid).unwrap_or(0);
-        let name = open_verified(pid, ft)
-            .and_then(|h| image_path(h.raw()))
-            .map(|p| basename(&p))
-            .unwrap_or_else(|| format!("pid {pid}"));
-        let owner = self.app_owner(pid, filetime_to_unix_us(ft), name);
-        self.procs.insert(pid, ProcRec { owner });
-        owner
-    }
-
-    fn owner_for_tid(&mut self, tid: u32) -> u32 {
-        if tid == 0 {
-            return IDLE;
-        }
-        if let Some(&pid) = self.threads.get(&tid) {
-            return self.owner_for_pid(pid);
-        }
-        if !self.unresolvable.contains(&tid) {
-            // The thread-start event may sit in another CPU's not-yet-delivered buffer: ask the kernel.
-            self.shared.resolves.fetch_add(1, Ordering::Relaxed);
-            let pid = unsafe {
-                OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid)
-                    .ok()
-                    .map(|h| {
-                        let h = super::util::OwnedHandle(h);
-                        GetProcessIdOfThread(h.raw())
-                    })
-            };
-            if let Some(pid) = pid.filter(|&p| p != 0 || tid == 0) {
-                self.threads.insert(tid, pid);
-                return self.owner_for_pid(pid);
-            }
-            self.shared.resolve_failures.fetch_add(1, Ordering::Relaxed);
-            self.unresolvable.insert(tid);
-        }
-        self.acct.note_unknown_thread();
-        UNASSIGNED
-    }
-
-    fn handle(&mut self, rec: &EVENT_RECORD) {
+    fn decode(&self, rec: &EVENT_RECORD) -> Option<Event> {
         let h = &rec.EventHeader;
         let guid = h.ProviderId.to_u128();
         let op = h.EventDescriptor.Opcode;
@@ -305,72 +280,82 @@ impl Consumer {
         } else {
             8
         };
-        self.shared.events.fetch_add(1, Ordering::Relaxed);
-
-        let lost = self.shared.session_events_lost.load(Ordering::Relaxed)
-            + self.shared.session_rt_buffers_lost.load(Ordering::Relaxed);
-        if lost > self.lost_seen {
-            self.acct.lost(lost - self.lost_seen);
-            self.lost_seen = lost;
-        }
-
-        match (guid, op) {
+        let other = Event::Other { cpu, ts };
+        Some(match (guid, op) {
             (payload::THREAD_GUID, opcode::CSWITCH) => match payload::parse_cswitch(data) {
-                Some(cs) => {
-                    let old = if self.acct.is_fresh(cpu) {
-                        Some(self.owner_for_tid(cs.old_tid))
-                    } else {
-                        None
-                    };
-                    let owner = self.owner_for_tid(cs.new_tid);
-                    self.acct
-                        .switch_from(cpu, ts, cs.old_tid, old, cs.new_tid, owner);
-                }
-                None => self.acct.observe(cpu, ts),
+                Some(cs) => Event::Switch {
+                    cpu,
+                    ts,
+                    old_tid: cs.old_tid,
+                    new_tid: cs.new_tid,
+                },
+                None => other,
             },
             (payload::THREAD_GUID, opcode::START | opcode::DC_START) => {
-                if let Some((pid, tid)) = payload::parse_thread(data) {
-                    self.threads.insert(tid, pid);
-                    self.unresolvable.remove(&tid);
+                match payload::parse_thread(data) {
+                    Some((pid, tid)) => Event::ThreadStart { cpu, ts, pid, tid },
+                    None => other,
                 }
-                self.acct.observe(cpu, ts);
             }
-            (payload::THREAD_GUID, opcode::END) => {
-                if let Some((_, tid)) = payload::parse_thread(data) {
-                    self.threads.remove(&tid);
-                }
-                self.acct.observe(cpu, ts);
-            }
+            (payload::THREAD_GUID, opcode::END) => match payload::parse_thread(data) {
+                Some((_, tid)) => Event::ThreadEnd { cpu, ts, tid },
+                None => other,
+            },
             (payload::PROCESS_GUID, opcode::START | opcode::DC_START) => {
-                if let Some(p) = payload::parse_process(data, h.EventDescriptor.Version, ptr) {
-                    let known = op == opcode::DC_START && self.procs.contains_key(&p.pid);
-                    if !known && p.pid > 4 {
-                        // A new process (or a PID reused): identity from the kernel's creation time.
-                        let ft = creation_time(p.pid).unwrap_or(0);
-                        let owner = self.app_owner(p.pid, filetime_to_unix_us(ft), p.image_name);
-                        self.procs.insert(p.pid, ProcRec { owner });
-                    }
+                match payload::parse_process(data, h.EventDescriptor.Version, ptr) {
+                    Some(p) => Event::ProcessStart {
+                        cpu,
+                        ts,
+                        pid: p.pid,
+                        image: p.image_name,
+                        rundown: op == opcode::DC_START,
+                    },
+                    None => other,
                 }
-                self.acct.observe(cpu, ts);
+            }
+            (payload::PROCESS_GUID, opcode::END) => {
+                match payload::parse_process(data, h.EventDescriptor.Version, ptr) {
+                    Some(p) => Event::ProcessEnd {
+                        cpu,
+                        ts,
+                        pid: p.pid,
+                    },
+                    None => other,
+                }
             }
             (
                 payload::PERFINFO_GUID,
                 opcode::DPC | opcode::THREAD_DPC | opcode::TIMER_DPC | opcode::ISR,
-            ) if self.dpc_isr => match payload::parse_initial_time(data) {
-                Some(start) => {
-                    let owner = if op == opcode::ISR { INTERRUPT } else { DPC };
-                    self.acct.interval(cpu, qpc_to_ns(start), ts, owner);
-                }
-                None => self.acct.observe(cpu, ts),
+            ) if self.dpc_isr => Event::Interval {
+                cpu,
+                // An undecodable interval is still an interval event (logged inside DPC/ISR
+                // context): zero length, so it claims nothing and settles nothing.
+                start: payload::parse_initial_time(data).map_or(ts, qpc_to_ns),
+                end: ts,
+                isr: op == opcode::ISR,
             },
             (
                 payload::LOST_EVENT_GUID,
                 opcode::RT_LOST_EVENT | opcode::RT_LOST_BUFFER | opcode::RT_LOST_FILE,
-            ) => self.acct.lost(1),
-            (payload::EVENT_TRACE_GUID, _) => {} // header/rundown markers carry no CPU stream meaning
-            _ => self.acct.observe(cpu, ts),
+            ) => Event::Lost,
+            (payload::EVENT_TRACE_GUID, _) => return None, // header/rundown markers: no CPU stream meaning
+            _ => other,
+        })
+    }
+
+    fn handle(&mut self, rec: &EVENT_RECORD) {
+        self.shared.events.fetch_add(1, Ordering::Relaxed);
+        let lost = self.shared.session_events_lost.load(Ordering::Relaxed)
+            + self.shared.session_rt_buffers_lost.load(Ordering::Relaxed);
+        self.at.session_lost(lost);
+        if let Some(ev) = self.decode(rec) {
+            self.at.handle(ev, &mut self.kernel);
         }
-        for f in self.acct.take_ready() {
+        let frames = self.at.take_ready();
+        if frames.is_empty() {
+            return;
+        }
+        for f in frames {
             if let Err(e) = check_frame(&f, self.ncpu) {
                 self.shared
                     .invariant_violations
@@ -386,6 +371,22 @@ impl Consumer {
             }
             (self.sink)(f);
         }
+        self.publish_stats();
+    }
+
+    fn publish_stats(&self) {
+        let st = &self.at.stats;
+        let sh = &self.shared;
+        sh.resolves.store(st.resolves, Ordering::Relaxed);
+        sh.resolve_failures
+            .store(st.resolve_failures, Ordering::Relaxed);
+        sh.cache_resets.store(st.cache_resets, Ordering::Relaxed);
+        sh.processes_retired
+            .store(st.processes_retired, Ordering::Relaxed);
+        sh.owners_reclaimed
+            .store(st.owners_reclaimed, Ordering::Relaxed);
+        sh.owners_retained
+            .store(self.at.acct.retained_owners() as u64, Ordering::Relaxed);
     }
 }
 
@@ -463,6 +464,108 @@ pub struct SchedulerTrace {
     stopped: Option<TraceSummary>,
 }
 
+/// Test-only fault injection: `(session name, thread name)` pairs whose spawn fails.
+#[cfg(test)]
+static FAIL_SPAWN: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
+
+fn spawn_thread(
+    session: &str,
+    thread: &'static str,
+    f: impl FnOnce() + Send + 'static,
+) -> Result<JoinHandle<()>, String> {
+    #[cfg(test)]
+    if FAIL_SPAWN
+        .lock()
+        .map(|v| v.iter().any(|(s, t)| s == session && *t == thread))
+        .unwrap_or(false)
+    {
+        return Err(format!("injected spawn failure: {thread}"));
+    }
+    std::thread::Builder::new()
+        .name(thread.into())
+        .spawn(f)
+        .map_err(|e| format!("spawn {thread} for {session}: {e}"))
+}
+
+/// Stops a started session and everything attached to it, in the only safe order: flusher (it
+/// uses the control handle), the session itself (by handle, else by name), then the consumer
+/// (ProcessTrace returns once the session is gone; CloseTrace forces it after 3 s), and finally
+/// the cleanup registry entry. Final session counters from STOP are stored into `shared`.
+fn shutdown(
+    name: &str,
+    control: CONTROLTRACE_HANDLE,
+    shared: &Shared,
+    flusher: Option<JoinHandle<()>>,
+    consumer: Option<JoinHandle<()>>,
+) {
+    shared.stop.store(true, Ordering::SeqCst);
+    if let Some(f) = flusher {
+        let _ = f.join();
+    }
+    let mut buf = properties(name);
+    let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+    let r = unsafe { ControlTraceW(control, PCWSTR::null(), p, EVENT_TRACE_CONTROL_STOP) };
+    if r == ERROR_SUCCESS {
+        unsafe {
+            shared
+                .session_events_lost
+                .store((*p).EventsLost as u64, Ordering::Relaxed);
+            shared
+                .session_rt_buffers_lost
+                .store((*p).RealTimeBuffersLost as u64, Ordering::Relaxed);
+            shared
+                .session_buffers_written
+                .store((*p).BuffersWritten as u64, Ordering::Relaxed);
+        }
+    } else {
+        let _ = stop_session_by_name(name);
+    }
+    if let Some(c) = consumer {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !c.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !c.is_finished() {
+            let h = shared.consume_handle.load(Ordering::SeqCst);
+            if h != 0 {
+                unsafe {
+                    let _ = CloseTrace(PROCESSTRACE_HANDLE { Value: h });
+                }
+            }
+        }
+        let _ = c.join();
+    }
+    if let Ok(mut a) = ACTIVE.lock() {
+        a.retain(|n| n != name);
+    }
+}
+
+/// Owns a started session until [`SchedulerTrace`] takes it over: every early return of
+/// `start` (consumer or flusher spawn failure, OpenTrace failure, timeout) stops the session,
+/// joins whatever thread was started and unregisters the name (review phase 1, finding 9).
+struct StartGuard {
+    name: String,
+    control: CONTROLTRACE_HANDLE,
+    shared: Arc<Shared>,
+    consumer: Option<JoinHandle<()>>,
+    flusher: Option<JoinHandle<()>>,
+    armed: bool,
+}
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            shutdown(
+                &self.name,
+                self.control,
+                &self.shared,
+                self.flusher.take(),
+                self.consumer.take(),
+            );
+        }
+    }
+}
+
 impl SchedulerTrace {
     /// Starts the session and the consumer thread; `sink` receives each closed frame (on the
     /// ETW consumer thread — keep it cheap, e.g. push into a channel).
@@ -480,46 +583,23 @@ impl SchedulerTrace {
         // Seed thread → process and process → identity from one snapshot taken just before the start.
         let mut nt = NtReader::new(1);
         let snapshot = nt.processes(true)?;
-        let mut acct = Accountant::new(
+        let seed: Vec<SeedProcess> = snapshot
+            .iter()
+            .map(|p| SeedProcess {
+                pid: p.pid,
+                birth: filetime_to_unix_us(p.create_time),
+                name: p.name.clone(),
+                threads: p.thread_ids.clone(),
+            })
+            .collect();
+        drop(snapshot);
+        let acct = Accountant::new(
             cpu_count,
             config.period_ms * 1_000_000,
             config.slack_ms * 1_000_000,
         );
-        let mut threads = HashMap::new();
-        let mut procs = HashMap::new();
-        let mut system_owner = UNASSIGNED;
-        for p in &snapshot {
-            for &t in &p.thread_ids {
-                if p.pid != 0 {
-                    threads.insert(t, p.pid);
-                }
-            }
-            let birth = filetime_to_unix_us(p.create_time);
-            if p.pid == 4 {
-                system_owner = acct.intern(TraceOwner {
-                    kind: OwnerKind::System,
-                    pid: 4,
-                    birth,
-                    name: "System".into(),
-                });
-            } else if p.pid != 0 {
-                let owner = acct.intern(TraceOwner {
-                    kind: OwnerKind::Application,
-                    pid: p.pid,
-                    birth,
-                    name: p.name.clone(),
-                });
-                procs.insert(p.pid, ProcRec { owner });
-            }
-        }
-        if system_owner == UNASSIGNED {
-            system_owner = acct.intern(TraceOwner {
-                kind: OwnerKind::System,
-                pid: 4,
-                birth: 0,
-                name: "System".into(),
-            });
-        }
+        let attributor = Attributor::new(acct, &seed, config.dpc_isr);
+        drop(seed);
 
         let mut flags =
             EVENT_TRACE_FLAG_PROCESS.0 | EVENT_TRACE_FLAG_THREAD.0 | EVENT_TRACE_FLAG_CSWITCH.0;
@@ -556,6 +636,16 @@ impl SchedulerTrace {
         if let Ok(mut a) = ACTIVE.lock() {
             a.push(name.clone());
         }
+        let shared = Arc::new(Shared::default());
+        // From here on every early return stops the session (finding 9).
+        let mut guard = StartGuard {
+            name: name.clone(),
+            control,
+            shared: shared.clone(),
+            consumer: None,
+            flusher: None,
+            armed: true,
+        };
         // Group mask for system loggers: element 0 carries the classic EnableFlags.
         let mask: [u32; 8] = [flags, 0, 0, 0, 0, 0, 0, 0];
         let tsi = unsafe {
@@ -572,126 +662,109 @@ impl SchedulerTrace {
             format!("error {}", tsi.0)
         };
 
-        let shared = Arc::new(Shared::default());
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
         let consumer_shared = shared.clone();
         let consumer_name = name.clone();
         let dpc_isr = config.dpc_isr;
-        let consumer = std::thread::Builder::new()
-            .name("thermo-etw-consumer".into())
-            .spawn(move || {
-                let mut c = Box::new(Consumer {
-                    acct,
-                    threads,
-                    procs,
-                    unresolvable: HashSet::new(),
-                    system_owner,
-                    sink,
-                    shared: consumer_shared.clone(),
-                    dpc_isr,
-                    lost_seen: 0,
-                    ncpu: cpu_count,
-                });
-                let mut wn = wide(&consumer_name);
-                let mut log = EVENT_TRACE_LOGFILEW {
-                    LoggerName: PWSTR(wn.as_mut_ptr()),
-                    Anonymous1: EVENT_TRACE_LOGFILEW_0 {
-                        ProcessTraceMode: PROCESS_TRACE_MODE_REAL_TIME
-                            | PROCESS_TRACE_MODE_EVENT_RECORD
-                            | PROCESS_TRACE_MODE_RAW_TIMESTAMP,
-                    },
-                    Anonymous2: EVENT_TRACE_LOGFILEW_1 {
-                        EventRecordCallback: Some(event_callback),
-                    },
-                    BufferCallback: Some(buffer_callback),
-                    Context: &mut *c as *mut Consumer as *mut _,
-                    ..Default::default()
-                };
-                let handle = unsafe { OpenTraceW(&mut log) };
-                if handle.Value == u64::MAX {
-                    let _ = ready_tx.send(Err(format!(
-                        "OpenTraceW failed: {}",
-                        std::io::Error::last_os_error()
-                    )));
-                    return;
+        guard.consumer = Some(spawn_thread(&name, "thermo-etw-consumer", move || {
+            let mut c = Box::new(Consumer {
+                at: attributor,
+                kernel: WinKernel::default(),
+                sink,
+                shared: consumer_shared.clone(),
+                dpc_isr,
+                ncpu: cpu_count,
+            });
+            let mut wn = wide(&consumer_name);
+            let mut log = EVENT_TRACE_LOGFILEW {
+                LoggerName: PWSTR(wn.as_mut_ptr()),
+                Anonymous1: EVENT_TRACE_LOGFILEW_0 {
+                    ProcessTraceMode: PROCESS_TRACE_MODE_REAL_TIME
+                        | PROCESS_TRACE_MODE_EVENT_RECORD
+                        | PROCESS_TRACE_MODE_RAW_TIMESTAMP,
+                },
+                Anonymous2: EVENT_TRACE_LOGFILEW_1 {
+                    EventRecordCallback: Some(event_callback),
+                },
+                BufferCallback: Some(buffer_callback),
+                Context: &mut *c as *mut Consumer as *mut _,
+                ..Default::default()
+            };
+            let handle = unsafe { OpenTraceW(&mut log) };
+            if handle.Value == u64::MAX {
+                let _ = ready_tx.send(Err(format!(
+                    "OpenTraceW failed: {}",
+                    std::io::Error::last_os_error()
+                )));
+                return;
+            }
+            consumer_shared
+                .consume_handle
+                .store(handle.Value, Ordering::SeqCst);
+            let _ = ready_tx.send(Ok(()));
+            let r = unsafe { ProcessTrace(&[handle], None, None) };
+            if r != ERROR_SUCCESS && r.0 != 1223 {
+                if let Ok(mut e) = consumer_shared.first_error.lock() {
+                    e.get_or_insert(format!("ProcessTrace returned {}", r.0));
                 }
-                consumer_shared
-                    .consume_handle
-                    .store(handle.Value, Ordering::SeqCst);
-                let _ = ready_tx.send(Ok(()));
-                let r = unsafe { ProcessTrace(&[handle], None, None) };
-                if r != ERROR_SUCCESS && r.0 != 1223 {
-                    if let Ok(mut e) = consumer_shared.first_error.lock() {
-                        e.get_or_insert(format!("ProcessTrace returned {}", r.0));
-                    }
-                }
-                unsafe {
-                    let _ = CloseTrace(handle);
-                }
-                if let Ok(mut f) = consumer_shared.final_counters.lock() {
-                    *f = Some(c.acct.counters.clone());
-                }
-                drop(c);
-            })
-            .map_err(|e| e.to_string())?;
+            }
+            unsafe {
+                let _ = CloseTrace(handle);
+            }
+            c.publish_stats();
+            if let Ok(mut f) = consumer_shared.final_counters.lock() {
+                *f = Some(c.at.acct.counters.clone());
+            }
+            drop(c);
+        })?);
         match ready_rx.recv_timeout(Duration::from_secs(3)) {
             Ok(Ok(())) => {}
-            other => {
-                let _ = stop_session_by_name(&name);
-                let _ = consumer.join();
-                return Err(match other {
-                    Ok(Err(e)) => e,
-                    _ => "consumer thread did not start".into(),
-                });
-            }
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err("consumer thread did not start".into()),
         }
 
         let flush_shared = shared.clone();
         let flush_name = name.clone();
         let flush_every = Duration::from_millis(config.flush_ms.max(50));
-        let flusher = std::thread::Builder::new()
-            .name("thermo-etw-flush".into())
-            .spawn(move || {
-                let mut buf = properties(&flush_name);
-                let mut last_query = Instant::now() - Duration::from_secs(2);
-                while !flush_shared.stop.load(Ordering::SeqCst) {
-                    std::thread::sleep(flush_every);
-                    if flush_shared.stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let t = Instant::now();
+        guard.flusher = Some(spawn_thread(&name, "thermo-etw-flush", move || {
+            let mut buf = properties(&flush_name);
+            let mut last_query = Instant::now() - Duration::from_secs(2);
+            while !flush_shared.stop.load(Ordering::SeqCst) {
+                std::thread::sleep(flush_every);
+                if flush_shared.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let t = Instant::now();
+                unsafe {
+                    let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+                    let _ = ControlTraceW(control, PCWSTR::null(), p, EVENT_TRACE_CONTROL_FLUSH);
+                }
+                flush_shared.flushes.fetch_add(1, Ordering::Relaxed);
+                flush_shared
+                    .flush_ns
+                    .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                if last_query.elapsed() >= Duration::from_millis(500) {
+                    last_query = Instant::now();
                     unsafe {
-                        let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
-                        let _ =
-                            ControlTraceW(control, PCWSTR::null(), p, EVENT_TRACE_CONTROL_FLUSH);
-                    }
-                    flush_shared.flushes.fetch_add(1, Ordering::Relaxed);
-                    flush_shared
-                        .flush_ns
-                        .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    if last_query.elapsed() >= Duration::from_millis(500) {
-                        last_query = Instant::now();
-                        unsafe {
-                            let mut q = properties(&flush_name);
-                            let p = q.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
-                            if ControlTraceW(control, PCWSTR::null(), p, EVENT_TRACE_CONTROL_QUERY)
-                                == ERROR_SUCCESS
-                            {
-                                flush_shared
-                                    .session_events_lost
-                                    .store((*p).EventsLost as u64, Ordering::Relaxed);
-                                flush_shared
-                                    .session_rt_buffers_lost
-                                    .store((*p).RealTimeBuffersLost as u64, Ordering::Relaxed);
-                                flush_shared
-                                    .session_buffers_written
-                                    .store((*p).BuffersWritten as u64, Ordering::Relaxed);
-                            }
+                        let mut q = properties(&flush_name);
+                        let p = q.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+                        if ControlTraceW(control, PCWSTR::null(), p, EVENT_TRACE_CONTROL_QUERY)
+                            == ERROR_SUCCESS
+                        {
+                            flush_shared
+                                .session_events_lost
+                                .store((*p).EventsLost as u64, Ordering::Relaxed);
+                            flush_shared
+                                .session_rt_buffers_lost
+                                .store((*p).RealTimeBuffersLost as u64, Ordering::Relaxed);
+                            flush_shared
+                                .session_buffers_written
+                                .store((*p).BuffersWritten as u64, Ordering::Relaxed);
                         }
                     }
                 }
-            })
-            .map_err(|e| e.to_string())?;
+            }
+        })?);
 
         if config.kick {
             kick_cpus(
@@ -700,12 +773,13 @@ impl SchedulerTrace {
             );
         }
 
+        guard.armed = false;
         Ok(SchedulerTrace {
             name,
             control,
             shared,
-            consumer: Some(consumer),
-            flusher: Some(flusher),
+            consumer: guard.consumer.take(),
+            flusher: guard.flusher.take(),
             start_call_ms: started.elapsed().as_secs_f64() * 1e3,
             config,
             started,
@@ -732,44 +806,13 @@ impl SchedulerTrace {
         }
         let wall = self.started.elapsed().as_secs_f64();
         let cpu = self_usage().best_cpu_ns().saturating_sub(self.cpu_at_start);
-        self.shared.stop.store(true, Ordering::SeqCst);
-        if let Some(f) = self.flusher.take() {
-            let _ = f.join();
-        }
-        let mut buf = properties(&self.name);
-        let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
-        let r = unsafe { ControlTraceW(self.control, PCWSTR::null(), p, EVENT_TRACE_CONTROL_STOP) };
-        if r == ERROR_SUCCESS {
-            unsafe {
-                self.shared
-                    .session_events_lost
-                    .store((*p).EventsLost as u64, Ordering::Relaxed);
-                self.shared
-                    .session_rt_buffers_lost
-                    .store((*p).RealTimeBuffersLost as u64, Ordering::Relaxed);
-                self.shared
-                    .session_buffers_written
-                    .store((*p).BuffersWritten as u64, Ordering::Relaxed);
-            }
-        } else {
-            let _ = stop_session_by_name(&self.name);
-        }
-        if let Some(c) = self.consumer.take() {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !c.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if !c.is_finished() {
-                let h = self.shared.consume_handle.load(Ordering::SeqCst);
-                unsafe {
-                    let _ = CloseTrace(PROCESSTRACE_HANDLE { Value: h });
-                }
-            }
-            let _ = c.join();
-        }
-        if let Ok(mut a) = ACTIVE.lock() {
-            a.retain(|n| n != &self.name);
-        }
+        shutdown(
+            &self.name,
+            self.control,
+            &self.shared,
+            self.flusher.take(),
+            self.consumer.take(),
+        );
         let s = &self.shared;
         let events = s.events.load(Ordering::Relaxed);
         let flushes = s.flushes.load(Ordering::Relaxed);
@@ -794,6 +837,10 @@ impl SchedulerTrace {
             session_buffers_written: s.session_buffers_written.load(Ordering::Relaxed),
             thread_resolves: s.resolves.load(Ordering::Relaxed),
             thread_resolve_failures: s.resolve_failures.load(Ordering::Relaxed),
+            identity_cache_resets: s.cache_resets.load(Ordering::Relaxed),
+            processes_retired: s.processes_retired.load(Ordering::Relaxed),
+            owners_reclaimed: s.owners_reclaimed.load(Ordering::Relaxed),
+            owners_retained: s.owners_retained.load(Ordering::Relaxed),
             invariant_violations: s.invariant_violations.load(Ordering::Relaxed),
             callback_panics: s.callback_panics.load(Ordering::Relaxed),
             flushes,
@@ -817,6 +864,102 @@ impl Drop for SchedulerTrace {
     fn drop(&mut self) {
         if self.stopped.is_none() {
             self.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session_running(name: &str) -> bool {
+        let w = wide(name);
+        let mut buf = properties(name);
+        let r = unsafe {
+            ControlTraceW(
+                CONTROLTRACE_HANDLE { Value: 0 },
+                PCWSTR(w.as_ptr()),
+                buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES,
+                EVENT_TRACE_CONTROL_QUERY,
+            )
+        };
+        r == ERROR_SUCCESS
+    }
+
+    fn registered(name: &str) -> bool {
+        ACTIVE.lock().unwrap().iter().any(|n| n == name)
+    }
+
+    /// Review phase 1, finding 9: a failure at either thread spawn after `StartTraceW` leaves no
+    /// session, no registry entry and no consumer delivering frames; a normal start then works.
+    /// Needs an elevated token (ETW system logger); skipped with a note otherwise.
+    #[test]
+    fn startup_failure_after_start_trace_leaves_no_session() {
+        let ncpu = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(64);
+        for thread in ["thermo-etw-consumer", "thermo-etw-flush"] {
+            let name = format!("Thermo Test Startup {} {}", thread, std::process::id());
+            let _ = stop_session_by_name(&name);
+            FAIL_SPAWN.lock().unwrap().push((name.clone(), thread));
+            let sink_calls = Arc::new(AtomicU64::new(0));
+            let calls = sink_calls.clone();
+            let config = TraceConfig {
+                session_name: name.clone(),
+                ..Default::default()
+            };
+            let r = SchedulerTrace::start(
+                config.clone(),
+                ncpu,
+                Box::new(move |_| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                }),
+            );
+            let err = match r {
+                Ok(_) => panic!("{thread}: injected failure did not fail the start"),
+                Err(e) => e,
+            };
+            if err.contains("failed: 5 ") {
+                // ERROR_ACCESS_DENIED: not elevated. Anything else (e.g. 183, another session with
+                // Thermo's GUID still running) is a real failure.
+                eprintln!("skipped: not elevated ({err})");
+                FAIL_SPAWN.lock().unwrap().clear();
+                return;
+            }
+            assert!(err.contains("injected spawn failure"), "{thread}: {err}");
+            assert!(!session_running(&name), "{thread}: session leaked");
+            assert!(!registered(&name), "{thread}: name still registered");
+            let after_error = sink_calls.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1200));
+            assert_eq!(
+                sink_calls.load(Ordering::SeqCst),
+                after_error,
+                "{thread}: a detached consumer kept delivering frames"
+            );
+            FAIL_SPAWN.lock().unwrap().retain(|(s, _)| s != &name);
+
+            let frames = Arc::new(AtomicU64::new(0));
+            let f2 = frames.clone();
+            let mut t = SchedulerTrace::start(
+                config,
+                ncpu,
+                Box::new(move |_| {
+                    f2.fetch_add(1, Ordering::SeqCst);
+                }),
+            )
+            .expect("normal start after a failed one");
+            assert!(session_running(&name) && registered(&name));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while frames.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let summary = t.stop();
+            assert!(
+                frames.load(Ordering::SeqCst) > 0,
+                "no frame after a normal start"
+            );
+            assert_eq!(summary.invariant_violations, 0);
+            assert!(!session_running(&name) && !registered(&name));
         }
     }
 }

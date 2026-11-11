@@ -2,9 +2,10 @@
 //! the on-demand ETW trace, a pipe listener and one thread per client. Messages are encoded once and
 //! fanned out through bounded per-client outboxes so a slow client never blocks the collector.
 
-use super::pipe::{event, IoError, PipeConn};
+use super::pipe::{event, IoError, PipeConn, WinOp};
 use super::security::{account_name, token_user_sid, PipeSecurity};
 use crate::demand::TraceDemand;
+use crate::overlapped::{await_completion, Completion};
 use crate::protocol::{encode, ClientMessage, Decoder, ServerMessage, PROTOCOL_VERSION};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,7 +30,7 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{
     GetCurrentThread, OpenThreadToken, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
-use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::IO::OVERLAPPED;
 
 const OUTBOX_LIMIT: usize = 64;
 const WRITE_TIMEOUT_MS: u32 = 5000;
@@ -354,31 +355,21 @@ fn listen(
                 }
             },
         };
-        let mut ov = OVERLAPPED {
+        // Boxed: if its completion could ever not be confirmed it must be leaked, not freed.
+        let mut ov = Box::new(OVERLAPPED {
             hEvent: connect_event.raw(),
             ..Default::default()
-        };
-        let connected = match unsafe { ConnectNamedPipe(pipe.raw(), Some(&mut ov)) } {
-            Ok(()) => true,
-            Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => true,
-            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
-                let mut ok = false;
-                while !stop.load(Ordering::SeqCst) {
-                    if unsafe { WaitForSingleObject(connect_event.raw(), 200) } == WAIT_OBJECT_0 {
-                        let mut n = 0u32;
-                        ok = unsafe { GetOverlappedResult(pipe.raw(), &ov, &mut n, false) }.is_ok();
-                        break;
-                    }
-                }
-                ok
+        });
+        match wait_for_client(&pipe, &connect_event, &mut ov, stop) {
+            Connect::Connected => {}
+            Connect::Failed | Connect::Stopped => continue, // drained: pipe and ov may go
+            Connect::Unconfirmed => {
+                log("ConnectNamedPipe could not be drained; listener stops (resources leaked)");
+                std::mem::forget(ov);
+                std::mem::forget(pipe);
+                std::mem::forget(connect_event);
+                break;
             }
-            Err(e) => {
-                log(format!("ConnectNamedPipe: {e}"));
-                false
-            }
-        };
-        if !connected {
-            continue;
         }
         let mut pid = 0u32;
         unsafe {
@@ -398,6 +389,51 @@ fn listen(
     }
     for w in workers {
         let _ = w.join();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connect {
+    Connected,
+    Failed,
+    /// `stop` was set while waiting: the connect was cancelled and drained.
+    Stopped,
+    /// The pending connect's completion could not be observed: leak `pipe`, `ov` and `event`.
+    Unconfirmed,
+}
+
+/// Waits for a client on one listening instance. A pending `ConnectNamedPipe` is never abandoned:
+/// on shutdown it is cancelled and its completion observed before `pipe`/`ov` may be released
+/// (review phase 1, finding 2).
+pub fn wait_for_client(
+    pipe: &OwnedHandle,
+    event: &OwnedHandle,
+    ov: &mut OVERLAPPED,
+    stop: &AtomicBool,
+) -> Connect {
+    match unsafe { ConnectNamedPipe(pipe.raw(), Some(ov)) } {
+        Ok(()) => Connect::Connected,
+        Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => Connect::Connected,
+        Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+            let mut op = WinOp {
+                handle: pipe.raw(),
+                ov,
+                event: event.raw(),
+            };
+            match await_completion(&mut op, None, 200, || stop.load(Ordering::SeqCst)) {
+                Completion::Done(Ok(_)) => Connect::Connected,
+                Completion::Done(Err(e)) => {
+                    log(format!("ConnectNamedPipe: {e}"));
+                    Connect::Failed
+                }
+                Completion::Aborted | Completion::TimedOut => Connect::Stopped,
+                Completion::Unconfirmed => Connect::Unconfirmed,
+            }
+        }
+        Err(e) => {
+            log(format!("ConnectNamedPipe: {e}"));
+            Connect::Failed
+        }
     }
 }
 
@@ -446,7 +482,7 @@ fn client(id: u64, pid: u32, pipe: OwnedHandle, hub: Arc<Hub>, stop: &'static At
         if let Err(e) = conn.start_read() {
             break 'session e.to_string();
         }
-        let handles = [conn.read_event.raw(), ev.raw()];
+        let handles = [conn.read_event(), ev.raw()];
         let w = unsafe { WaitForMultipleObjects(&handles, false, 250) };
         if w == WAIT_OBJECT_0 {
             let data = match conn.finish_read() {
@@ -556,4 +592,49 @@ fn client(id: u64, pid: u32, pipe: OwnedHandle, hub: Arc<Hub>, stop: &'static At
     log(format!(
         "client {id} (pid {pid}) disconnected: {reason}; {dropped} messages dropped for slowness"
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win::security::current_user_sid;
+
+    /// Finding 2: service shutdown while `ConnectNamedPipe` is pending cancels it and observes its
+    /// completion before the instance and its OVERLAPPED are released.
+    #[test]
+    fn shutdown_during_connect_drains_the_pending_connect() {
+        let config = ServerConfig {
+            pipe_name: format!(r"\\.\pipe\thermo-test-connect-{}", std::process::id()),
+            user_sid: current_user_sid().unwrap(),
+            trace_linger: Duration::from_secs(1),
+            max_clients: 1,
+            trace: TraceConfig::default(),
+            stats_every: None,
+        };
+        let security = PipeSecurity::new(&config.user_sid).unwrap();
+        let pipe = match create_instance(&config, &security, true) {
+            Ok(p) => p,
+            Err(e) => return eprintln!("skipped: {e}"),
+        };
+        let ev = event(true).unwrap();
+        let mut ov = Box::new(OVERLAPPED {
+            hEvent: ev.raw(),
+            ..Default::default()
+        });
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let setter = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            STOP.store(true, Ordering::SeqCst);
+        });
+        let t = Instant::now();
+        assert_eq!(
+            wait_for_client(&pipe, &ev, &mut ov, &STOP),
+            Connect::Stopped
+        );
+        assert!(t.elapsed() >= Duration::from_millis(250));
+        assert!(WinOp::completed(&ov), "pending connect abandoned");
+        drop(ov);
+        drop(pipe);
+        setter.join().unwrap();
+    }
 }

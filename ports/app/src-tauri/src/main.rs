@@ -47,7 +47,12 @@ pub struct AppState {
     settings_path: PathBuf,
     source: Mutex<Box<dyn DataSource>>,
     latest: Mutex<Option<Value>>,
+    /// The tray handles: locked **only on the main thread** (Tauri tray calls from any other thread
+    /// wait for the main thread, so holding this there could deadlock against a main-thread user).
     tray: Mutex<Option<tray::Tray>>,
+    /// Sampler-side renderer + coalescing mailbox for the main thread (never held across a Tauri call).
+    tray_shared: tray::TrayShared,
+    tray_icons: usize,
     pub flyout_hidden_at: Mutex<Option<Instant>>,
     loop_ms: Mutex<(f64, u64)>,
     /// Snapshot stream per window. A Channel delivers payloads over 8 KB through the IPC protocol;
@@ -104,12 +109,20 @@ fn get_settings(app: AppHandle, state: State<AppState>) -> Value {
     settings_value(&app, &s)
 }
 
+/// Async (review finding 6): runs off the main thread, so waiting for a lock here can never stall
+/// the event loop that a sampler-side Tauri call is waiting for. Tray and window changes are posted
+/// to the main thread, where they run inline; nothing here waits for it.
 #[tauri::command]
-fn set_settings(app: AppHandle, state: State<AppState>, patch: Value) -> Value {
+async fn set_settings(app: AppHandle, patch: Value) -> Value {
+    apply_settings(&app, &patch)
+}
+
+fn apply_settings(app: &AppHandle, patch: &Value) -> Value {
+    let state = app.state::<AppState>();
     let (old, new) = {
         let Ok(mut guard) = state.settings.lock() else { return json!({}) };
         let old = guard.clone();
-        *guard = old.merged(&patch);
+        *guard = old.merged(patch);
         (old, guard.clone())
     };
     if new != old {
@@ -118,18 +131,35 @@ fn set_settings(app: AppHandle, state: State<AppState>, patch: Value) -> Value {
             src.set_window(new.window_seconds);
             src.set_rate(new.sample_hz);
         }
-        if let Ok(mut t) = state.tray.lock() {
-            if let Some(t) = t.as_mut() {
-                t.apply(&new);
+        state.tray_shared.reset();
+        let (handle, glass) = (app.clone(), (new.glass != old.glass).then_some(new.glass));
+        let applied = new.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Ok(mut t) = handle.state::<AppState>().tray.lock() {
+                if let Some(t) = t.as_mut() {
+                    t.apply(&applied);
+                }
             }
-        }
-        if new.glass != old.glass {
-            ui::apply_glass(&app, new.glass);
-        }
+            if let Some(glass) = glass {
+                ui::apply_glass(&handle, glass);
+            }
+        });
     }
-    let value = settings_value(&app, &new);
+    let value = settings_value(app, &new);
     let _ = app.emit("settings", value.clone());
     value
+}
+
+/// Main thread: applies the newest merged tray update (tray calls run inline here).
+fn drain_tray(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Some(update) = state.tray_shared.take() {
+        if let Ok(mut t) = state.tray.lock() {
+            if let Some(t) = t.as_mut() {
+                update.apply_to(t);
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -218,10 +248,10 @@ fn sampler(app: AppHandle) {
                 }
             }
         }
-        if let Ok(mut t) = state.tray.lock() {
-            if let Some(t) = t.as_mut() {
-                t.update(&snapshot, &settings);
-            }
+        // Render here, apply on the main thread: at most one queued task, never a wait.
+        if state.tray_shared.sample(&snapshot, &settings) {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || drain_tray(&handle));
         }
         if let Ok(mut l) = state.latest.lock() {
             *l = Some(snapshot);
@@ -253,17 +283,12 @@ fn sampler(app: AppHandle) {
 fn write_diagnostics(app: &AppHandle) {
     let state = app.state::<AppState>();
     let (ms, n) = state.loop_ms.lock().map(|m| *m).unwrap_or((0.0, 0));
-    let (pushed, rendered) = state
-        .tray
-        .lock()
-        .ok()
-        .and_then(|t| t.as_ref().map(|t| (t.pushed, t.rendered)))
-        .unwrap_or((0, 0));
+    let (pushed, rendered) = state.tray_shared.counters();
     let windows: Vec<String> = app.webview_windows().keys().cloned().collect();
     let v = json!({
         "samples": n, "sampler_ms_avg": if n > 0 { ms / n as f64 } else { 0.0 },
         "tray_icon_px": platform::tray_icon_size(), "taskbar_dark": platform::taskbar_dark(),
-        "tray_icons": state.tray.lock().ok().and_then(|t| t.as_ref().map(|t| t.icon_count())).unwrap_or(0),
+        "tray_icons": state.tray_icons,
         "tray_renders": rendered, "tray_icon_updates": pushed, "windows": windows,
     });
     if let Some(dir) = state.settings_path.parent() {
@@ -309,13 +334,16 @@ fn main() {
                     None
                 }
             };
-            log(&format!("tray icons created: {}", tray.as_ref().map(|t| t.icon_count()).unwrap_or(0)));
+            let tray_icons = tray.as_ref().map(|t| t.icon_count()).unwrap_or(0);
+            log(&format!("tray icons created: {tray_icons}"));
             app.manage(AppState {
                 settings: Mutex::new(settings),
                 settings_path: path,
                 source: Mutex::new(source),
                 latest: Mutex::new(None),
                 tray: Mutex::new(tray),
+                tray_shared: tray::TrayShared::new(tray::TrayRenderer::new(platform::tray_icon_size(), platform::taskbar_dark())),
+                tray_icons,
                 flyout_hidden_at: Mutex::new(None),
                 loop_ms: Mutex::new((0.0, 0)),
                 subscribers: Mutex::new(Vec::new()),

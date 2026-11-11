@@ -45,7 +45,7 @@ JSON number accepted); `Date` (`WidgetSample.updatedAt`) = seconds since 2001-01
 | Module | Contents |
 | --- | --- |
 | `accounts` | PBKDF2-HMAC-SHA256 (ring; 32-byte key, hex), `record`, `verify` (dummy derivation for unknown users, constant-time compare), `new_record` (16-byte salt, 600 000 iterations), tokens (32 random bytes base64, SHA-256 hex), `LoginThrottle` (1 s … 5 min), fingerprint display, UUID v4 |
-| `private_files` | `PrivateDir`: `config.json`, `accounts.json` under an exclusive lock on `accounts.lock` (same flock as the Mac), atomic 0600 writes, 64 KiB bounded reads, default roots `%APPDATA%\Thermo\Sharing`, `$XDG_CONFIG_HOME/thermo/Sharing`, `History` sibling for minute files |
+| `private_files` | `PrivateDir`: `config.json`, `accounts.json` under an exclusive lock on `accounts.lock` (same flock as the Mac), atomic 0600 writes, 64 KiB bounded reads, default roots `%APPDATA%\Thermo\Sharing`, `$XDG_CONFIG_HOME/thermo/Sharing`, `History` sibling for minute files. `ensure_private_dir/file`, `is_private`: Unix 0700/0600 (Mac chmod rules); **Windows protected DACL, current user + SYSTEM only, user as owner**, checked → repaired → re-checked on every prepare, read and write, refused (`PermissionDenied`) when it cannot be made private (review round, finding 5) |
 | `update` | envelope verification (Swift check order, ≤ 4 signatures, ≥ 1 trusted Ed25519 key, exact manifest bytes), `open`, `seal`, SHA-256 of data/files, archive size+hash check |
 | `readings` | `Sample`, `Stat`, `SecondAggregator` (time-weighted, 4/2/1 Hz), `ReadingRing` (300 s, cursor + gap), `MinuteAggregator`, `collect_minute_lines` (tail read), `MinuteStore` (UTC day files, 8 days), `TrendRing`, `ReadingsEngine` (= `HistoryEngine` minus disk sampling: samples/minutes/disks replies) |
 | `rolling` | **collector input types** `CoreFrame` (counter sample: busy % per logical CPU over `[start,end)`) and `TraceFrame` (250 ms attribution frame, per-core owner slices summing to exactly 250 ms), `OwnerKey`, `RollingStore` (1/5/10/30 s exact ledgers, render with segments, sparklines, process metrics), `ScalarRolling`, `CounterWindow`, `TraceDemand` (15 s linger), `ProcessCounterWindow` (30 s top from counters), `process_color` |
@@ -74,6 +74,12 @@ The input types are documented in `thermo-core/src/rolling.rs` and `history.rs` 
   expected host and `SequenceGuard`, history, pull/update requests by nonce, ping, revoke, bye) and
   `RemotePeer` (reconnect 1 → 30 s, 10 s ping timeout, stale 5 s live / 75 s widget, ping every 30 s,
   history every 10 s, stop on `denied`).
+* Client bounds (review round, findings 7 and 8): events are buffered Mac-style — **one replaceable
+  latest snapshot** (age advanced to delivery), one replaceable peer state, ≤ 16 other events
+  (`EVENT_QUEUE_LIMIT`); overflow closes the connection / stops the peer. `RemotePeer::start` returns
+  `PeerEvents`; dropping it stops the peer. The whole token-connection setup (TCP + TLS + hello + ready)
+  has a 5 s deadline (`CONNECT_DEADLINE`, Timeout → offline → retry), every client write 5 s
+  (`WRITE_TIMEOUT`), and the offline backoff answers stop/requests at once.
 * Examples: `mac_interop` (live client test) and `serve` (Rust server with synthetic data).
 
 ## Fixtures
@@ -172,7 +178,9 @@ All runs used one temporary account and left nothing behind (verified before/aft
    `RemotePeer.request` is concurrent. Fine for Home-Hub-style polling; see TODO.
 8. `UpdateEnvelope::encoded()` whitespace differs from Swift's pretty printer (irrelevant: signatures cover
    the decoded manifest bytes).
-9. Windows private directory relies on `%APPDATA%`'s default per-user ACL; no explicit ACL is set yet.
+9. ~~Windows private directory relies on `%APPDATA%`'s default per-user ACL.~~ Fixed in the review round:
+   explicit protected DACL (user + SYSTEM) on the Sharing directory, identity folders and secret files,
+   repaired on use, fail closed. Administrators are not granted (the Mac's 0600 does not grant admin either).
 10. Fixture location is `ports/crates/thermo-wire/tests/fixtures/` (as the task asked), not
     `Tests/Fixtures/wire/` (as `Docs/PORTS.md` says) — update the doc or move them.
 
@@ -215,11 +223,14 @@ a Windows manifest through its existing product check. `helpers` would describe 
       (`exportInvite`/`importPeer`), `CadenceStats`.
 - [ ] Full `SharedSnapshot` assembly in the service/app (sensors, GPU consumers, top-30, memory per
       process) on top of `fill_attribution`.
-- [ ] Explicit owner-only ACL on `%APPDATA%\Thermo\Sharing` and the History directory on Windows.
+- [x] Explicit owner-only ACL on `%APPDATA%\Thermo\Sharing` (review finding 5). The `History` directory
+      (minute files, no secrets) still inherits its parent's ACL.
 - [ ] Windows `QueryInterruptTimePrecise` clock (decision 4).
 - [ ] Run the Rust→Swift step on a macOS CI runner with `THERMO_REQUIRE_SWIFT=1`; fuzz `FrameCodec` and the
       decoders.
-- [ ] Review round (GPT-6.1 Sol) per `AGENTS.md`.
+- [x] Review round (GPT-6.1 Sol) per `AGENTS.md`: `review-phase1-sol.md`; findings 5, 7, 8 fixed here
+      (see its Resolution section). Test count after the round: thermo-core 24 unit on Windows / 22 on
+      macOS (two Windows-only ACL tests), thermo-share 5 unit + 7 loopback.
 
 ## Files
 

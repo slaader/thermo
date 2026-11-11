@@ -8,9 +8,18 @@
 //! * per CPU the shares of a frame sum to exactly the frame length (integer ns, no rounding);
 //! * time before the first context switch on a CPU, after lost events, or across a discontinuity
 //!   (the switched-out thread is not the one we believed was running) is Unassigned;
+//! * a loss is an attribution discontinuity of unknown position: all *thread* attribution still in
+//!   open frames becomes Unassigned (closed frames are never rewritten), and so does every CPU's time
+//!   until its next context switch — a delivered non-switch event proves nothing about who ran;
+//! * DPC/ISR intervals are reported when they *end*, so a nested ISR arrives before its enclosing DPC.
+//!   Intervals are overlays on the thread timeline: each claims the part of `[start, end)` that no
+//!   earlier-reported (= more deeply nested) interval claimed, taken from the thread that ran then;
 //! * frames carry their real `[start, end)` boundaries; a frame is closed when every CPU's event
-//!   stream has passed its end, or when the newest event of any CPU is `slack` past it (an idle CPU
-//!   that logged nothing simply kept running what it ran, which is exactly what we account).
+//!   stream has passed its end with a non-interval event (only DPC/ISR events can be logged inside a
+//!   still-open DPC), or when the newest event of any CPU is `slack` past it (an idle CPU that logged
+//!   nothing simply kept running what it ran, which is exactly what we account);
+//! * owner metadata is reclaimed once no CPU state, open frame or caller-pinned record references it
+//!   ([`Accountant::collect_owners`]), so a long session does not keep every process ever seen.
 //!
 //! Real-time ETW delivers per-CPU buffers that are ordered within a CPU but not across CPUs, which is
 //! why the closing rule is per CPU plus a slack watermark instead of the Mac's single sorted stream.
@@ -26,6 +35,9 @@ pub const DPC: u32 = 3;
 /// Bound on frames kept open (a CPU running ahead of the closing boundary). 1024 × 250 ms = 256 s;
 /// an event further ahead than that is treated as a bad timestamp and ignored.
 const MAX_OPEN_FRAMES: u64 = 1024;
+/// Bound on remembered DPC/ISR overlays per CPU inside the current thread segment (they only matter
+/// until their enclosing interval arrives, i.e. microseconds; the oldest are dropped first).
+const MAX_OVERLAYS: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
 struct CpuState {
@@ -33,6 +45,12 @@ struct CpuState {
     tid: u32,
     accounted: u64,
     last_ts: u64,
+    /// Newest non-interval event (switch, thread/process event): no DPC/ISR reported later can
+    /// start before it, because only interval events are logged inside a running DPC/ISR.
+    settled: u64,
+    /// Since `seg_start`, all base (thread) time accounted on this CPU went to `seg_owner`.
+    seg_start: u64,
+    seg_owner: u32,
     synced: bool,
     /// No switch seen since the origin and no loss since: the first switch's OldThreadId is the thread
     /// that has been running since before the origin, so that interval is attributable exactly.
@@ -65,8 +83,12 @@ pub struct Accountant {
     cpus: Vec<CpuState>,
     open: VecDeque<OpenFrame>,
     first_index: u64,
+    /// Per CPU: disjoint, sorted `[start, end)` ranges already claimed by DPC/ISR intervals.
+    overlays: Vec<Vec<(u64, u64)>>,
     owners: Vec<TraceOwner>,
     owner_ids: HashMap<(OwnerKind, u32, u64), u32>,
+    /// Reclaimed owner ids, reused by [`Accountant::intern`].
+    free_ids: Vec<u32>,
     watermark: u64,
     frame_events: u64,
     ready: Vec<TraceFrame>,
@@ -95,6 +117,9 @@ impl Accountant {
                     tid: u32::MAX,
                     accounted: 0,
                     last_ts: 0,
+                    settled: 0,
+                    seg_start: 0,
+                    seg_owner: UNASSIGNED,
                     synced: false,
                     fresh: true
                 };
@@ -102,8 +127,10 @@ impl Accountant {
             ],
             open: VecDeque::new(),
             first_index: 0,
+            overlays: vec![Vec::new(); cpu_count],
             owners: Vec::new(),
             owner_ids: HashMap::new(),
+            free_ids: Vec::new(),
             watermark: 0,
             frame_events: 0,
             ready: Vec::new(),
@@ -136,10 +163,68 @@ impl Accountant {
         if let Some(&id) = self.owner_ids.get(&key) {
             return id;
         }
-        let id = self.owners.len() as u32;
-        self.owners.push(owner);
+        let id = match self.free_ids.pop() {
+            Some(id) => {
+                self.owners[id as usize] = owner;
+                id
+            }
+            None => {
+                self.owners.push(owner);
+                (self.owners.len() - 1) as u32
+            }
+        };
         self.owner_ids.insert(key, id);
         id
+    }
+
+    /// Reclaims every owner that no CPU state, open frame or `pinned` id references (the caller pins
+    /// the owners of its live process records). Reclaimed ids are reused by later interns; closed
+    /// frames carry their own copies of the owners, so nothing already emitted can change.
+    /// Returns the number of owners reclaimed.
+    pub fn collect_owners(&mut self, pinned: impl IntoIterator<Item = u32>) -> usize {
+        let mut keep = vec![false; self.owners.len()];
+        for k in keep.iter_mut().take(DPC as usize + 1) {
+            *k = true;
+        }
+        let mut mark = |id: u32| {
+            if let Some(k) = keep.get_mut(id as usize) {
+                *k = true;
+            }
+        };
+        for id in pinned {
+            mark(id);
+        }
+        for c in &self.cpus {
+            mark(c.running);
+            mark(c.seg_owner);
+        }
+        for f in &self.open {
+            for bucket in &f.cpus {
+                for &(o, _) in bucket {
+                    mark(o);
+                }
+            }
+        }
+        let mut freed = 0;
+        for (id, k) in keep.iter().enumerate() {
+            if *k {
+                continue;
+            }
+            let o = &self.owners[id];
+            let key = (o.kind, o.pid, o.birth);
+            if self.owner_ids.get(&key) == Some(&(id as u32)) {
+                self.owner_ids.remove(&key);
+                self.owners[id] = special(OwnerKind::Unassigned, "");
+                self.free_ids.push(id as u32);
+                freed += 1;
+            }
+        }
+        freed
+    }
+
+    /// Owners currently interned (live identities, not counting reclaimed slots).
+    pub fn retained_owners(&self) -> usize {
+        self.owner_ids.len()
     }
 
     pub fn owner(&self, id: u32) -> &TraceOwner {
@@ -158,6 +243,7 @@ impl Accountant {
         self.begin = Some(ts);
         for c in &mut self.cpus {
             c.accounted = ts;
+            c.seg_start = ts;
         }
         ts
     }
@@ -178,10 +264,14 @@ impl Accountant {
         true
     }
 
-    fn observe_ts(&mut self, cpu: usize, ts: u64) {
+    /// `settles`: false for DPC/ISR events, which may be nested in an interval not yet reported.
+    fn observe_ts(&mut self, cpu: usize, ts: u64, settles: bool) {
         let c = &mut self.cpus[cpu];
         if ts > c.last_ts {
             c.last_ts = ts;
+        }
+        if settles && ts > c.settled {
+            c.settled = ts;
         }
         if ts > self.watermark {
             self.watermark = ts;
@@ -231,7 +321,7 @@ impl Accountant {
                 c.synced = true;
                 c.fresh = false;
             }
-            self.observe_ts(cpu, ts);
+            self.observe_ts(cpu, ts, true);
             self.close_ready();
             return;
         }
@@ -251,26 +341,97 @@ impl Accountant {
         c.tid = new_tid;
         c.synced = true;
         c.fresh = false;
-        self.observe_ts(cpu, ts);
+        self.observe_ts(cpu, ts, true);
         self.close_ready();
     }
 
-    /// An interval with known start and end on `cpu` (DPC or ISR events report their start time).
+    /// Start of the oldest open frame: time before it is closed and never re-attributed.
+    fn horizon(&self) -> u64 {
+        self.begin.unwrap_or(0) + self.first_index * self.period
+    }
+
+    /// An interval with known start and end on `cpu` (DPC or ISR events report their start time
+    /// and are logged at their end, so nested intervals arrive innermost first). The interval claims
+    /// the part of `[start, end)` not claimed by an earlier-reported interval, taken from the thread
+    /// that was running; nothing is attributed irrevocably before the enclosing interval arrives.
     pub fn interval(&mut self, cpu: u32, start: u64, end: u64, owner: u32) {
         let cpu = cpu as usize;
         if !self.admit(cpu, end) || start > end {
             return;
         }
-        if end < self.cpus[cpu].accounted {
+        let begin = self.begin.unwrap_or(0);
+        let horizon = self.horizon();
+        if horizon > begin && start < horizon {
+            // Entirely or partly inside a frame that is already closed (an interval ending before
+            // the origin is merely pre-origin, like a pre-origin switch, and not late).
             self.counters.late_events += 1;
-            self.observe_ts(cpu, end);
+        }
+        if end > horizon {
+            if end > self.cpus[cpu].accounted {
+                self.account(cpu, end);
+            }
+            let c = self.cpus[cpu];
+            let lo = start.max(horizon).max(c.seg_start);
+            if lo < end {
+                // Claim the gaps between earlier (more deeply nested) overlays; no allocation.
+                let mut ov = std::mem::take(&mut self.overlays[cpu]);
+                let mut at = lo;
+                for &(s, e) in &ov {
+                    if e <= at || s >= end {
+                        continue;
+                    }
+                    if s > at {
+                        self.transfer(cpu, at, s, c.seg_owner, owner);
+                    }
+                    at = at.max(e);
+                }
+                if at < end {
+                    self.transfer(cpu, at, end, c.seg_owner, owner);
+                }
+                ov.retain(|&(s, e)| e < lo || s > end);
+                let pos = ov.partition_point(|&(s, _)| s < lo);
+                ov.insert(pos, (lo, end));
+                if ov.len() > MAX_OVERLAYS {
+                    ov.remove(0);
+                }
+                self.overlays[cpu] = ov;
+            }
+        }
+        self.observe_ts(cpu, end, false);
+        self.close_ready();
+    }
+
+    /// Moves `[a, b)` of `cpu` (inside open frames) from owner `from` to owner `to`. Moves only
+    /// what `from` actually holds there, so the per-frame sum is preserved whatever happens.
+    fn transfer(&mut self, cpu: usize, a: u64, b: u64, from: u32, to: u32) {
+        if from == to {
             return;
         }
-        let from = start.max(self.cpus[cpu].accounted);
-        self.account(cpu, from);
-        self.account_as(cpu, end, owner);
-        self.observe_ts(cpu, end);
-        self.close_ready();
+        let begin = self.begin.unwrap_or(0);
+        let mut at = a.max(self.horizon());
+        while at < b {
+            let k = self.frame_index(at);
+            let frame_end = begin + (k + 1) * self.period;
+            let upto = b.min(frame_end);
+            let want = upto - at;
+            let frame = self.frame_mut(k);
+            let bucket = &mut frame.cpus[cpu];
+            let moved = match bucket.iter_mut().find(|(o, _)| *o == from) {
+                Some(entry) => {
+                    let m = want.min(entry.1);
+                    entry.1 -= m;
+                    m
+                }
+                None => 0,
+            };
+            if moved > 0 {
+                match bucket.iter_mut().find(|(o, _)| *o == to) {
+                    Some(entry) => entry.1 += moved,
+                    None => bucket.push((to, moved)),
+                }
+            }
+            at = upto;
+        }
     }
 
     /// Any other event logged on `cpu` (thread start, process rundown…): advances that CPU's stream.
@@ -279,27 +440,42 @@ impl Accountant {
         if !self.admit(cpu, ts) {
             return;
         }
-        self.observe_ts(cpu, ts);
+        self.observe_ts(cpu, ts, true);
         self.close_ready();
     }
 
-    /// Events were lost (ETW lost-event notification or a session counter increase). From now until
-    /// each CPU's next context switch its time is Unassigned; never idle.
-    /// Time up to each CPU's newest delivered event is still known; the loss is somewhere after it.
+    /// Events were lost (ETW lost-event notification or a session counter increase). Where in the
+    /// stream the loss happened is unknown — a delivered non-switch event does not prove the old
+    /// thread kept running — so every thread attribution still in open frames becomes Unassigned
+    /// (DPC/ISR intervals are self-contained and stay), as does each CPU's time until its next
+    /// context switch; never idle. Closed frames are never rewritten.
     pub fn lost(&mut self, count: u64) {
         self.counters.lost_events += count.max(1);
         if self.begin.is_none() {
             return;
         }
-        for cpu in 0..self.cpus.len() {
-            let known = self.cpus[cpu].last_ts;
-            if known > self.cpus[cpu].accounted {
-                self.account(cpu, known);
+        for frame in &mut self.open {
+            for bucket in &mut frame.cpus {
+                let mut moved = 0;
+                for (o, ns) in bucket.iter_mut() {
+                    if !matches!(*o, UNASSIGNED | INTERRUPT | DPC) {
+                        moved += std::mem::take(ns);
+                    }
+                }
+                if moved > 0 {
+                    match bucket.iter_mut().find(|(o, _)| *o == UNASSIGNED) {
+                        Some(entry) => entry.1 += moved,
+                        None => bucket.push((UNASSIGNED, moved)),
+                    }
+                }
             }
-            let c = &mut self.cpus[cpu];
+        }
+        for c in &mut self.cpus {
             c.synced = false;
             c.fresh = false;
             c.running = UNASSIGNED;
+            // The open part of the current segment is now Unassigned; intervals take from it.
+            c.seg_owner = UNASSIGNED;
         }
     }
 
@@ -329,6 +505,12 @@ impl Accountant {
 
     fn account_as(&mut self, cpu: usize, ts: u64, owner: u32) {
         let begin = self.begin.unwrap_or(0);
+        let c = &mut self.cpus[cpu];
+        if c.accounted < ts && owner != c.seg_owner {
+            c.seg_start = c.accounted;
+            c.seg_owner = owner;
+            self.overlays[cpu].clear();
+        }
         while self.cpus[cpu].accounted < ts {
             let from = self.cpus[cpu].accounted;
             let k = self.frame_index(from);
@@ -346,7 +528,7 @@ impl Accountant {
 
     fn can_close(&self, end: u64) -> bool {
         self.watermark >= end.saturating_add(self.slack)
-            || self.cpus.iter().all(|c| c.last_ts >= end)
+            || self.cpus.iter().all(|c| c.settled >= end)
     }
 
     fn close_ready(&mut self) {
@@ -363,6 +545,9 @@ impl Accountant {
             self.frame_mut(index); // exists even if no CPU accounted into it (cannot happen after the loop above)
             let frame = self.open.pop_front().expect("open frame");
             self.first_index += 1;
+            for ov in &mut self.overlays {
+                ov.retain(|&(_, e)| e > end);
+            }
             let built = self.build(frame);
             self.ready.push(built);
         }
@@ -582,8 +767,10 @@ mod tests {
         a.observe(0, P);
         let f = &a.take_ready()[0];
         check_frame(f, 1).unwrap();
-        assert_eq!(share(f, 0, OwnerKind::Idle, 0), 100_000_000);
-        assert_eq!(share(f, 0, OwnerKind::Unassigned, 0), 100_000_000);
+        // The observe at 100 ms does not prove idle kept running (review finding 4): the whole
+        // uncertain stretch up to the next switch is Unassigned, none of it idle.
+        assert_eq!(share(f, 0, OwnerKind::Idle, 0), 0);
+        assert_eq!(share(f, 0, OwnerKind::Unassigned, 0), 200_000_000);
         assert_eq!(share(f, 0, OwnerKind::Application, 1), 50_000_000);
         assert_eq!(f.lost_events, 3);
         assert_eq!(a.counters.discontinuities, 0);
@@ -602,6 +789,264 @@ mod tests {
         assert_eq!(share(f, 0, OwnerKind::Dpc, 0), 20_000_000);
         assert_eq!(share(f, 0, OwnerKind::Interrupt, 0), 1_000_000);
         assert_eq!(share(f, 0, OwnerKind::Application, 1), P - 21_000_000);
+    }
+
+    const MS: u64 = 1_000_000;
+
+    /// Review phase 1, finding 3: an ISR nested in a DPC completes (and is delivered) first.
+    #[test]
+    fn nested_isr_inside_dpc_keeps_both_intervals_off_the_application() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let p1 = app(&mut a, 1);
+        a.switch(0, 0, u32::MAX, 10, p1);
+        a.interval(0, 100 * MS, 110 * MS, INTERRUPT);
+        a.interval(0, 50 * MS, 150 * MS, DPC);
+        a.switch(0, P, 10, 10, p1);
+        let f = &a.take_ready()[0];
+        check_frame(f, 1).unwrap();
+        assert_eq!(share(f, 0, OwnerKind::Application, 1), 150 * MS);
+        assert_eq!(share(f, 0, OwnerKind::Interrupt, 0), 10 * MS);
+        assert_eq!(share(f, 0, OwnerKind::Dpc, 0), 90 * MS);
+        assert_eq!(a.counters.late_events, 0);
+    }
+
+    /// Finding 3, across a frame boundary: the nested ISR's end passes the boundary, but the
+    /// enclosing DPC that started before it has not been delivered yet — the frame must wait.
+    #[test]
+    fn nested_intervals_crossing_a_frame_boundary() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let p1 = app(&mut a, 1);
+        a.switch(0, 0, u32::MAX, 10, p1);
+        a.interval(0, 240 * MS, 260 * MS, INTERRUPT);
+        assert!(
+            a.take_ready().is_empty(),
+            "only an interval event passed the boundary: an enclosing DPC may still arrive"
+        );
+        a.interval(0, 200 * MS, 300 * MS, DPC);
+        a.switch(0, 2 * P, 10, 10, p1);
+        let frames = a.take_ready();
+        assert_eq!(frames.len(), 2);
+        for f in &frames {
+            check_frame(f, 1).unwrap();
+        }
+        assert_eq!(share(&frames[0], 0, OwnerKind::Application, 1), 200 * MS);
+        assert_eq!(share(&frames[0], 0, OwnerKind::Dpc, 0), 40 * MS);
+        assert_eq!(share(&frames[0], 0, OwnerKind::Interrupt, 0), 10 * MS);
+        assert_eq!(share(&frames[1], 0, OwnerKind::Interrupt, 0), 10 * MS);
+        assert_eq!(share(&frames[1], 0, OwnerKind::Dpc, 0), 40 * MS);
+        assert_eq!(share(&frames[1], 0, OwnerKind::Application, 1), 200 * MS);
+        assert_eq!(a.counters.late_events, 0);
+    }
+
+    /// Two ISRs nested in one DPC, and two DPCs back to back: union semantics, nothing double counted.
+    #[test]
+    fn several_nested_intervals_are_claimed_once() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let p1 = app(&mut a, 1);
+        a.switch(0, 0, u32::MAX, 10, p1);
+        a.interval(0, 20 * MS, 22 * MS, INTERRUPT);
+        a.interval(0, 30 * MS, 31 * MS, INTERRUPT);
+        a.interval(0, 10 * MS, 40 * MS, DPC);
+        a.interval(0, 40 * MS, 45 * MS, DPC);
+        a.switch(0, P, 10, 10, p1);
+        let f = &a.take_ready()[0];
+        check_frame(f, 1).unwrap();
+        assert_eq!(share(f, 0, OwnerKind::Interrupt, 0), 3 * MS);
+        assert_eq!(share(f, 0, OwnerKind::Dpc, 0), 32 * MS);
+        assert_eq!(share(f, 0, OwnerKind::Application, 1), P - 35 * MS);
+    }
+
+    /// Review phase 1, finding 4 (executed sequence): a non-switch event after a missed switch does
+    /// not prove the old thread kept running, so the uncertain time is Unassigned, never A's.
+    #[test]
+    fn loss_does_not_extend_the_old_owner_to_an_unrelated_event() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let pa = app(&mut a, 1);
+        a.switch(0, 0, u32::MAX, 10, pa);
+        // switch A → B at 50 ms is lost
+        a.observe(0, 100 * MS);
+        a.lost(1);
+        a.switch(0, 200 * MS, 20, 0, IDLE);
+        a.observe(0, P);
+        let f = &a.take_ready()[0];
+        check_frame(f, 1).unwrap();
+        assert_eq!(share(f, 0, OwnerKind::Application, 1), 0);
+        assert_eq!(share(f, 0, OwnerKind::Unassigned, 0), 200 * MS);
+        assert_eq!(share(f, 0, OwnerKind::Idle, 0), 50 * MS);
+    }
+
+    /// Finding 4: thread time already accounted into a still-open frame (here by a DPC) is uncertain
+    /// once a loss is reported and becomes Unassigned; the DPC interval itself stays verified.
+    #[test]
+    fn loss_unassigns_thread_time_already_accounted_into_open_frames() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let pa = app(&mut a, 1);
+        a.switch(0, 0, u32::MAX, 10, pa);
+        a.interval(0, 100 * MS, 101 * MS, DPC);
+        a.lost(1);
+        a.switch(0, 200 * MS, 20, 0, IDLE);
+        a.observe(0, P);
+        let f = &a.take_ready()[0];
+        check_frame(f, 1).unwrap();
+        assert_eq!(share(f, 0, OwnerKind::Application, 1), 0);
+        assert_eq!(share(f, 0, OwnerKind::Dpc, 0), MS);
+        assert_eq!(share(f, 0, OwnerKind::Unassigned, 0), 199 * MS);
+        assert_eq!(share(f, 0, OwnerKind::Idle, 0), 50 * MS);
+    }
+
+    /// Interleaved per-CPU streams with DPCs, nested ISRs and lone ISRs (delivered innermost first):
+    /// the invariant holds, nothing is late, and the ISR/DPC totals equal exactly what was generated.
+    #[test]
+    fn fuzz_nested_intervals_keep_exact_totals() {
+        let mut seed: u64 = 0x0bad_cafe_dead_beef;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed >> 33
+        };
+        #[derive(Clone, Copy)]
+        enum Ev {
+            Sw(u64, u32, u32),
+            Iv(u64, u64, u32),
+        }
+        let cpus = 6usize;
+        let mut a = Accountant::new(cpus, P, 350 * MS);
+        let owners: Vec<u32> = (1..10).map(|p| app(&mut a, p)).collect();
+        let (mut isr_total, mut dpc_total) = (0u64, 0u64);
+        let mut streams: Vec<Vec<Ev>> = vec![Vec::new(); cpus];
+        for stream in streams.iter_mut() {
+            let mut t = 1_000u64;
+            let mut tid = 0u32;
+            stream.push(Ev::Sw(t, 0, 0)); // common origin: no generated interval precedes it
+            for _ in 0..1500 {
+                t += 1 + next() % 2_000_000;
+                let new_tid = (next() % 10) as u32;
+                stream.push(Ev::Sw(t, tid, new_tid));
+                tid = new_tid;
+                match next() % 4 {
+                    0 => {
+                        // DPC with a nested ISR, possibly straddling a frame boundary.
+                        let d0 = t + 1 + next() % 500_000;
+                        let i0 = d0 + 1 + next() % 100_000;
+                        let i1 = i0 + 1 + next() % 50_000;
+                        let d1 = i1 + 1 + next() % 100_000;
+                        stream.push(Ev::Iv(i0, i1, INTERRUPT));
+                        stream.push(Ev::Iv(d0, d1, DPC));
+                        isr_total += i1 - i0;
+                        dpc_total += (d1 - d0) - (i1 - i0);
+                        t = d1;
+                    }
+                    1 => {
+                        let i0 = t + 1 + next() % 500_000;
+                        let i1 = i0 + 1 + next() % 20_000;
+                        stream.push(Ev::Iv(i0, i1, INTERRUPT));
+                        isr_total += i1 - i0;
+                        t = i1;
+                    }
+                    _ => {}
+                }
+            }
+            // A final switch past every interval so all of them land in frames that close.
+            t += 1;
+            stream.push(Ev::Sw(t, tid, 0));
+        }
+        let end_of = |e: &Ev| match *e {
+            Ev::Sw(t, ..) => t,
+            Ev::Iv(_, e, _) => e,
+        };
+        let horizon = streams
+            .iter()
+            .map(|s| end_of(s.last().unwrap()))
+            .max()
+            .unwrap();
+        let mut pos = vec![0usize; cpus];
+        let mut frames = Vec::new();
+        loop {
+            let heads: Vec<(usize, u64)> = (0..cpus)
+                .filter(|&c| pos[c] < streams[c].len())
+                .map(|c| (c, end_of(&streams[c][pos[c]])))
+                .collect();
+            let Some(oldest) = heads.iter().map(|h| h.1).min() else {
+                break;
+            };
+            let live: Vec<usize> = heads
+                .iter()
+                .filter(|h| h.1 <= oldest + 200_000_000)
+                .map(|h| h.0)
+                .collect();
+            let c = live[(next() as usize) % live.len()];
+            for _ in 0..1 + (next() % 30) as usize {
+                let Some(&e) = streams[c].get(pos[c]) else {
+                    break;
+                };
+                pos[c] += 1;
+                match e {
+                    Ev::Sw(t, old, new) => {
+                        let o = if new == 0 {
+                            IDLE
+                        } else {
+                            owners[new as usize - 1]
+                        };
+                        a.switch(c as u32, t, old, new, o);
+                    }
+                    Ev::Iv(s0, e0, o) => a.interval(c as u32, s0, e0, o),
+                }
+            }
+            frames.extend(a.take_ready());
+        }
+        for c in 0..cpus {
+            a.observe(c as u32, horizon + 2 * P);
+        }
+        frames.extend(a.take_ready());
+        let (mut isr, mut dpc) = (0u64, 0u64);
+        for f in &frames {
+            check_frame(f, cpus).unwrap();
+            for cpu in &f.cpus {
+                for sh in &cpu.shares {
+                    match f.owners[sh.owner as usize].kind {
+                        OwnerKind::Interrupt => isr += sh.ns,
+                        OwnerKind::Dpc => dpc += sh.ns,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(a.counters.late_events, 0);
+        assert_eq!(a.counters.discontinuities, 0);
+        assert_eq!(isr, isr_total);
+        assert_eq!(dpc, dpc_total);
+    }
+
+    /// Finding 10, accountant half: an owner is reclaimed only once nothing open references it, its
+    /// id is then reused for a new identity, and an already-built frame keeps its own copy.
+    #[test]
+    fn owner_ids_are_reclaimed_only_when_unreferenced() {
+        let mut a = Accountant::new(1, P, 350 * MS);
+        let p1 = app(&mut a, 1);
+        let p2 = app(&mut a, 2);
+        assert_eq!(a.collect_owners([]), 2, "never used: both reclaimable");
+        let p1 = {
+            let id = app(&mut a, 1);
+            assert!(id == p1 || id == p2, "a reclaimed id is reused");
+            id
+        };
+        a.switch(0, 0, u32::MAX, 10, p1);
+        assert_eq!(a.collect_owners([]), 0, "running");
+        a.switch(0, 100 * MS, 10, 0, IDLE);
+        assert_eq!(a.collect_owners([]), 0, "still in the open frame");
+        a.switch(0, P, 0, 0, IDLE);
+        let closed = a.take_ready();
+        assert_eq!(a.collect_owners([]), 1);
+        assert_eq!(a.retained_owners(), 4);
+        let p9 = app(&mut a, 9);
+        assert_eq!(p9, p1, "the freed id now names p9");
+        a.switch(0, P + 10 * MS, 0, 90, p9);
+        a.switch(0, 2 * P, 90, 0, IDLE);
+        let next = a.take_ready();
+        assert_eq!(share(&closed[0], 0, OwnerKind::Application, 1), 100 * MS);
+        assert_eq!(share(&next[0], 0, OwnerKind::Application, 9), 240 * MS);
+        assert_eq!(share(&next[0], 0, OwnerKind::Application, 1), 0);
     }
 
     #[test]

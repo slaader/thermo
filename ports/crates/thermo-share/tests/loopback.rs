@@ -615,3 +615,191 @@ async fn mac_style_v1_certificate() {
     server.shutdown();
     std::fs::remove_dir_all(&dir.root).unwrap();
 }
+
+async fn account_server(tag: &str) -> (PrivateDir, Arc<ShareServer>, PeerInvite) {
+    let dir = temp_dir(tag);
+    dir.update_accounts(|f| {
+        f.accounts.push(
+            thermo_core::accounts::record("lag", "password12", &[4; 16], 100_000, 1_762_870_000.0)
+                .unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let server = Arc::new(server(&dir, Fake::new()).await);
+    let port = server.local_addr().port();
+    let invite = login("127.0.0.1", port, server.pin(), "lag", "password12", tag)
+        .await
+        .unwrap();
+    (dir, server, invite)
+}
+
+/// Review finding 7: a consumer that does not read keeps one snapshot (the newest), not a backlog.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_consumer_keeps_only_the_latest_snapshot() {
+    let (dir, server, invite) = account_server("backlog").await;
+    let mut conn = RemoteConnection::connect(&invite, 250, None).await.unwrap();
+    let host = server.host_id();
+    let mut most = 0;
+    for seq in 1..=300 {
+        server.publish(snapshot(&host, seq));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        most = most.max(conn.queued_events());
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        most <= 1,
+        "queued {most} snapshots behind a consumer that does not read"
+    );
+    assert!(conn.last_arrival() > 0.0);
+    let mut delivered = vec![];
+    while let Ok(Some(e)) =
+        tokio::time::timeout(Duration::from_millis(300), conn.next_event()).await
+    {
+        match e {
+            RemoteEvent::Snapshot { snapshot, age } => {
+                // The age is as of delivery: it includes the ~500 ms it waited.
+                assert!(age >= 0.4, "{age}");
+                delivered.push(snapshot.sequence)
+            }
+            e => panic!("unexpected {e:?}"),
+        }
+    }
+    assert_eq!(
+        delivered,
+        vec![300],
+        "only the newest snapshot is delivered"
+    );
+    server.shutdown();
+    std::fs::remove_dir_all(&dir.root).unwrap();
+}
+
+/// Review finding 7: the peer's own event buffer is bounded the same way, and dropping the
+/// receiver releases the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_events_are_bounded_and_dropping_them_stops_the_peer() {
+    let (dir, server, invite) = account_server("peer-backlog").await;
+    let (peer, mut events) = RemotePeer::start(invite);
+    peer.subscribe(None, true, None);
+    let started = std::time::Instant::now();
+    while server.connections() == 0 && started.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(server.connections(), 1);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let host = server.host_id();
+    for seq in 1..=300 {
+        server.publish(snapshot(&host, seq));
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        // one latest state (Connected) + one latest snapshot
+        assert!(events.queued() <= 2, "{}", events.queued());
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut snapshots = vec![];
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_millis(300), events.recv()).await {
+        match e {
+            PeerEvent::Connected { .. } => {}
+            PeerEvent::Event(RemoteEvent::Snapshot { snapshot, .. }) => {
+                snapshots.push(snapshot.sequence)
+            }
+            PeerEvent::Event(RemoteEvent::Pong { .. }) => {}
+            e => panic!("unexpected {e:?}"),
+        }
+    }
+    assert_eq!(snapshots, vec![300]);
+    // Nobody listens any more: the peer says bye and the host sees the connection go. The stream
+    // keeps flowing meanwhile, so this is not the 5 s stale-stream reconnect.
+    let publish = {
+        let server = server.clone();
+        tokio::spawn(async move {
+            for seq in 301..100_000 {
+                server.publish(snapshot(&server.host_id(), seq));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+    };
+    drop(events);
+    let started = std::time::Instant::now();
+    while server.connections() > 0 && started.elapsed() < Duration::from_secs(3) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        server.connections(),
+        0,
+        "peer still connected after its receiver was dropped"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(server.connections(), 0, "stopped peer reconnected");
+    publish.abort();
+    drop(peer);
+    server.shutdown();
+    std::fs::remove_dir_all(&dir.root).unwrap();
+}
+
+/// Review finding 8: a host that accepts TCP and never answers the TLS handshake. The token
+/// connection times out (instead of hanging), and the peer goes offline and tries again on its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_tls_handshake_times_out_and_peer_retries() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = accepted.clone();
+    let mute = tokio::spawn(async move {
+        let mut held = vec![];
+        while let Ok((socket, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            held.push(socket); // read nothing, write nothing, keep it open
+        }
+    });
+    let invite = PeerInvite {
+        major: 1,
+        host_id: thermo_core::accounts::new_uuid(),
+        name: "mute".into(),
+        hostname: "127.0.0.1".into(),
+        pin: "0".repeat(64),
+        token: thermo_wire::util::base64_encode(&[1; 32]),
+        port: port as i64,
+    };
+    invite.validate().unwrap();
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        RemoteConnection::connect(&invite, 250, None),
+    )
+    .await
+    .expect("connect hangs on a stalled TLS handshake");
+    assert!(
+        matches!(result, Err(thermo_share::ClientError::Timeout)),
+        "{:?}",
+        result.err()
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(4500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    // The peer: offline with the timeout, then a second attempt without any command.
+    let (peer, mut events) = RemotePeer::start(invite);
+    match tokio::time::timeout(Duration::from_secs(10), events.recv())
+        .await
+        .expect("peer never reports the stalled attempt")
+    {
+        Some(PeerEvent::Offline { reason, retry }) => {
+            assert_eq!(reason, "timed out");
+            assert_eq!(retry, 1.0);
+        }
+        e => panic!("unexpected {e:?}"),
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while accepted.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        accepted.load(Ordering::SeqCst) >= 3,
+        "peer did not try again"
+    );
+    peer.stop();
+    mute.abort();
+}

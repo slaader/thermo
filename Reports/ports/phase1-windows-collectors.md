@@ -11,7 +11,7 @@ every ETW session started was stopped (`logman query -ets` shows no `Thermo*` se
 
 | Check | macOS (aarch64) | Windows 11 (x86_64-pc-windows-msvc) |
 | --- | --- | --- |
-| `cargo test -p thermo-sys -p thermo-service` | **36 passed** (31 + 5) | **36 passed** |
+| `cargo test -p thermo-sys -p thermo-service` | **36 passed** (31 + 5) — after review round 1: **54** (42 + 12) | **36 passed** — after review round 1: **59** (43 + 16) |
 | `cargo clippy … --all-targets -- -D warnings` | clean (OS-neutral code) | clean (incl. all Win32 code) |
 | `cargo fmt --check` (default rustfmt) | clean | — |
 | `cargo build --release` (bins + examples) | — (Windows-only bins print "Windows only") | ok |
@@ -25,16 +25,20 @@ every ETW session started was stopped (`logman query -ets` shows no `Thermo*` se
 | Module | Contents |
 | --- | --- |
 | `model` | `HostTopology` (model, board, CPU, OS, logical CPUs, `LogicalCpu{group, number, core, smt_siblings, efficiency_class, l3_domain}`, `CoreGroup{name, kind, ids, physical_cores, l3_bytes}` ≈ Mac `CoreGroupInfo`), `CpuTimes`, `CoreLoad`/`CpuLoad`, `ProcessInfo` (pid, **birth = creation time in Unix µs**, same unit as Mac `OwnerIdentity.birth`, name, exe, user, cumulative CPU, cycle CPU, private WS/WS/commit), `GpuSection/GpuAdapter/GpuProcess`, `Memory`, `Disk`, `Sensor{id,label,kind,celsius,source}`, `SensorGap{kind,label,reason}`, `Fan`, `Power{cpu,gpu: Avail<PowerReading>}`, `Sample`, `SampleOptions`, **`Collector` trait**, trace frames (`TraceFrame/TraceOwner/TraceShare`, `OwnerKind` application/system/idle/interrupt/dpc/unassigned). Missing data is `None` or `Avail::Unavailable(reason)` — never a number. |
-| `trace::accounting` | `Accountant`: per-CPU, per-frame (250 ms) accounting of switch/interval/lost events into owners; frame closing rule for per-CPU-ordered, globally unordered real-time streams; `check_frame` invariant. |
+| `trace::accounting` | `Accountant`: per-CPU, per-frame (250 ms) accounting of switch/interval/lost events into owners; DPC/ISR as overlays (nested intervals arrive innermost first); frame closing rule for per-CPU-ordered, globally unordered real-time streams; owner reclamation (`collect_owners`); `check_frame` invariant. |
+| `trace::attribution` | `Attributor`: decoded `Event`s → thread/process identity → `Accountant`, with a `Kernel` trait for live lookups (fake in tests). Seeded from the pre-start snapshot; caches invalidated on any loss; Process End retires records (500 ms grace) and unreferenced owners are reclaimed. |
 | `trace::payload` | Decoders for MOF kernel payloads: CSwitch, Thread_TypeGroup1, Process_TypeGroup1 v3/v4 (SID skipping, 32/64-bit), DPC/ISR `InitialTime`; provider GUIDs/opcodes. |
 | `ntinfo` | Byte-level decoders: `SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION`, `SYSTEM_PROCESS_INFORMATION` + thread array (pointer-relative image names, bounds-checked), `SYSTEM_PAGEFILE_INFORMATION`, `GetLogicalProcessorInformationEx` → dense ids, SMT siblings, CCD groups; `cpu_load` (no value on counter regressions/zero intervals). |
 | `gpu` | PDH instance-name parsers (`pid_*_luid_*_phys_*_eng_*_engtype_*`, adapter/process memory) and the Task-Manager aggregation. |
 | `sensors` | `STORAGE_DEVICE_DESCRIPTOR`, `STORAGE_TEMPERATURE_DATA_DESCRIPTOR`, `VOLUME_DISK_EXTENTS`, ADL PMLog table + sensor-index map. |
 | `pacing` | Deadline pacer (`start + k·period`, skips rather than bursts) with measured interval/lateness distributions. |
 
-Unit tests (31): frame accounting (single/multi CPU, before-first-switch, silent CPU closed by slack,
+Unit tests (31 in phase 1, 42 after review round 1): frame accounting (single/multi CPU, before-first-switch, silent CPU closed by slack,
 discontinuity → unassigned, lost events → unassigned not idle, DPC/ISR carve-out, late events never rewrite
-closed time, pre-origin events, first-switch attribution, fuzz of 8 interleaved streams × 2000 switches),
+closed time, pre-origin events, first-switch attribution, fuzz of 8 interleaved streams × 2000 switches;
+review round 1: nested ISR-in-DPC incl. across a frame boundary, nested-interval fuzz with exact totals,
+loss semantics, owner-id reuse), attribution (TID reuse after an RT loss / a session-counter loss, 30 000-process
+churn with bounded owners, reordered switches of an ended process),
 payloads, NT structures (incl. out-of-range pointer rejection), topology of a synthetic 5900X, PDH names,
 GPU formula, storage descriptors, PMLog, pacing.
 
@@ -59,8 +63,9 @@ Binaries/examples: `thermo-probe` (one JSON document, `--watch`, `--bench`, `--t
 ### thermo-service (`src/`, `windows-service` 0.8)
 `--console` runs the collector + on-demand trace and serves `\\.\pipe\thermo-collector`; without `--console`
 it is the SCM entry point of service `ThermoCollector` (never installed in phase 1; refuses to start without
-`HKLM\SOFTWARE\Thermo\Collector\AuthorizedUserSid`). Example `pipe-client` stands in for the GUI. Protocol and
-trace-demand policy are OS-neutral and unit-tested (5 tests).
+`HKLM\SOFTWARE\Thermo\Collector\AuthorizedUserSid`). Example `pipe-client` stands in for the GUI. Protocol,
+trace-demand policy, the pipe-owner policy (`endpoint`) and the overlapped completion discipline (`overlapped`)
+are OS-neutral and unit-tested (5 tests in phase 1, 12 after review round 1; plus 4 Windows-only pipe tests).
 
 ## Decisions (and why)
 
@@ -85,7 +90,11 @@ trace-demand policy are OS-neutral and unit-tested (5 tests).
    PID 4; Idle = TID 0; Interrupt/DPC only with `--dpc` (then carved out of the interrupted thread);
    Unassigned = unknown thread, lost events (`RT_LostEvent` class `{6a399ae0-…}` or session `EventsLost`/
    `RealTimeBuffersLost` increase), discontinuity (switched-out TID ≠ the one we believed ran), before the first
-   switch. Lost events never become idle. Owners: `(pid, birth)` seeded from one process+thread snapshot just
+   switch. Lost events never become idle. *Review round 1:* a loss has no known position — all thread attribution
+   still in open frames becomes Unassigned (closed frames are never rewritten), plus each CPU's time until its next
+   switch, and the identity caches are dropped and re-verified from the live kernel. DPC/ISR intervals (reported
+   at their end, nested ones first) are overlays that claim only what no inner interval claimed, and a frame closes
+   per CPU only on a non-interval event past its end. Owners: `(pid, birth)` seeded from one process+thread snapshot just
    before the start, then Process/Thread Start events; a thread whose start event is still in another CPU's
    buffer is resolved with `OpenThread`/`GetProcessIdOfThread` (1–5 per run).
 5. **GPU formula (Task Manager's):** engine = sum over processes of the instance values (processes time-share an
@@ -106,7 +115,9 @@ trace-demand policy are OS-neutral and unit-tested (5 tests).
 9. **Process scans default to 1 Hz** (sample-and-hold, real interval) while CPU/memory/power/sensors run at the
    sample rate: the `SystemProcessInformation` call itself costs 2.1–2.5 ms in the kernel (≈ 190 processes,
    ≈ 3000 threads), which at 4 Hz alone is 0.85 % of a core. `processes_every_ms = 250` is available.
-10. **Pipe security**: protected DACL `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012008b;;;<user SID>)`; the user gets
+10. **Pipe security**: owner `BA` + protected DACL `O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012008b;;;<user SID>)`
+    (owner added in review round 1; clients refuse a pipe not owned by SYSTEM/Administrators and open it with SQOS
+    *identification*, so a squatting server can neither pass as the collector nor act as the client); the user gets
     FILE_GENERIC_READ | FILE_WRITE_DATA — **not FILE_APPEND_DATA (= FILE_CREATE_PIPE_INSTANCE)**, so the user can
     never create a server instance and impersonate the collector to an elevated client. First instance with
     `FILE_FLAG_FIRST_PIPE_INSTANCE` (squatting → refused, verified), `PIPE_REJECT_REMOTE_CLIENTS`. A deny ACE for
@@ -196,6 +207,37 @@ Task Manager's GUI itself was not inspected (headless SSH session); its numbers 
 | CPU package power | 38–82 W | `\Energy Meter(RAPL_Package0_PKG)\Power` 36–85 W | same source; `AverageCount64` = ΔEnergy/ΔTime of each collection interval |
 | GPU temperature | ADL edge 50 °C | D3DKMT perf data 50 °C (Task Manager's source) | match (also 55 = 55 earlier) |
 
+### Review round 1 (2026-11-11, findings 1–4, 9, 10)
+Re-measured on the same PC with `d155d2e` ("base") and the fixed tree ("new") built side by side and run
+interleaved (3 rounds for the trace, 2 for the service). The PC was busier than in the phase 1 runs: an idle
+trace now sees ~29 500 events/s (was 3 900–4 600), ~100 process exits per 20 s, ~45 threads/s that exit before
+resolution (Unassigned 0.18 % in **both** builds), and Defender was scanning freshly built binaries. Absolute
+numbers are therefore higher than the tables above for both builds; the differences are what the fixes cost.
+
+| Measurement | base | new | Δ |
+| --- | --- | --- | --- |
+| trace, idle (≈ 29.5 k ev/s), % of one core | 0.461 / 0.491 / 0.487 | 0.501 / 0.506 / 0.508 | +0.025 pp |
+| trace, 48-thread storm (≈ 100 k ev/s) | 1.403 / 1.380 / 1.395 | 1.473 / 1.450 / 1.493 | +0.08 pp (≈ +8 ns/event: 139 → 147 ns) |
+| trace, storm `--dpc` (≈ 102 k ev/s) | 1.423 / 1.388 / 1.412 | 1.486 / 1.503 / 1.508 | +0.09 pp |
+| collector `--bench 20 --hz 4` (unchanged code) | 1.079 / 1.082 % | 1.096 / 1.030 % | none (noise) |
+| service, 4 Hz subscriber, trace off (3 × 10 s windows, 2 runs) | 1.126–1.194 % | 1.143–1.216 % | none |
+| service, 4 Hz subscriber + trace | 1.572–1.637 % | 1.581–1.692 % | +0.025 pp |
+
+Every run: 0 lost / 0 late / 0 discontinuities / 0 invariant violations (consumer, probe and pipe client), first
+frame 0.46 s (probe), 420 ms (service, from `trace on`). New summary fields per 20 s run: 96–100 processes retired,
+92–98 owners reclaimed, 323–329 owners retained (flat across runs); `identity_cache_resets` 0 (no loss occurred).
+
+Pinned attribution (new build; another process can still preempt a pinned thread, so on this busier PC the
+remainder is other applications on that CPU, not Unassigned): CPU 7 pinload **99.979 %**, CPU 19 **99.979 %**,
+Unassigned 0 on both (base in the same session: 99.999 / 99.999 %, then 99.68 / 99.41 % when WhatsApp ran on CPU 7).
+With `--dpc`: CPU 7 pinload 99.964 % + DPC/ISR 0.021 %, CPU 19 99.511 % + 0.094 % — interrupt time is carved out of
+the pinned application, not charged to it; mean DPC/ISR over all CPUs 0.033 % (base 0.034 %).
+
+Service live: `--console` + `pipe-client --seconds 20 --hz 4 --trace`: 80 frames, arrival p50 249.9 ms, 79 trace
+frames, 0 violations, `client_user` resolved through the identification-level token; `--restricted` connects. A
+non-elevated squatter (`runas /trustlevel:0x20000`) serving a test name was refused by the client before any byte
+was sent. `logman query -ets` showed no Thermo session at the end; every started process was stopped by PID.
+
 ## Sensor inventory found on this PC
 
 | Sensor | Value seen | Source | Status |
@@ -227,8 +269,9 @@ Task Manager's GUI itself was not inspected (headless SSH session); its numbers 
 
 ## Pipe protocol v1 (for the GUI / CLI agents)
 - Name `\\.\pipe\thermo-collector`. **Open with `FILE_GENERIC_READ | FILE_WRITE_DATA` (0x0012008B) and
-  `FILE_FLAG_OVERLAPPED` — not `GENERIC_WRITE`**, which includes FILE_CREATE_PIPE_INSTANCE and is refused for the
-  user (by design). Byte mode.
+  `FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` — not `GENERIC_WRITE`**, which includes
+  FILE_CREATE_PIPE_INSTANCE and is refused for the user (by design). Byte mode. Before sending anything, check the
+  pipe's owner (`GetSecurityInfo`, OWNER) is `S-1-5-18` or `S-1-5-32-544`; `PipeConn::open` does both.
 - Framing: 4-byte big-endian length + UTF-8 JSON (as FrameCodec), cap **4 MiB** (a sample with all processes is
   ~80–90 KB). Oversized or malformed frames close the connection.
 - Client → server: `{"type":"hello","version":1,"client":"…"}` (must be first), `{"type":"subscribe","hz":0|1|2|4}`,
@@ -250,6 +293,11 @@ Task Manager's GUI itself was not inspected (headless SSH session); its numbers 
 - `ADL2_New_QueryPMLogData_Get` was used from an elevated SSH (session 0-like, no desktop on the adapter): all
   ADL adapter indices report "inactive" there, so `Active_Get` is not used as a filter. To re-verify from the
   real LocalSystem service in phase 2.
+- All Thermo sessions share one `SESSION_GUID`: a second Thermo session under another name (e.g. `thermo-probe
+  --trace` while the service traces) fails with 183 `ERROR_ALREADY_EXISTS` and stop-by-name cannot clear it
+  (found in review round 1; derive the GUID from the name in phase 2).
+- After an ETW loss every thread/process is re-verified lazily from the live kernel (one `OpenThread` + one
+  `OpenProcess` per distinct thread/process seen next); a thread that exited meanwhile is Unassigned.
 - `TraceSetInformation(TraceSystemTraceEnableFlagsInfo)` is applied in addition to `EnableFlags` (both succeed
   on build 26200); which one a given Windows build honours for system loggers was not isolated.
 - The ETW consumer resolves unknown threads/processes with `OpenThread`/`OpenProcess` on the consumer thread

@@ -113,7 +113,7 @@ mod win {
             Err(e) => return json!({"connected": false, "restricted": restricted, "error": e}),
         };
         let send = |conn: &mut PipeConn, m: &ClientMessage| {
-            conn.write_all(&encode(m).unwrap(), 5000)
+            conn.write_all(&std::sync::Arc::new(encode(m).unwrap()), 5000)
                 .map_err(|e| e.to_string())
         };
         let t0 = Instant::now();
@@ -147,7 +147,7 @@ mod win {
                 error = Some(e.to_string());
                 break;
             }
-            if unsafe { WaitForSingleObject(conn.read_event.raw(), 200) } != WAIT_OBJECT_0 {
+            if unsafe { WaitForSingleObject(conn.read_event(), 200) } != WAIT_OBJECT_0 {
                 continue;
             }
             match conn.finish_read() {
