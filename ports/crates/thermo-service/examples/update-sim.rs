@@ -1607,6 +1607,109 @@ mod sim {
         Ok(())
     }
 
+    /// Review phase 3 round 3, finding 14: the hand-off's task is queued; meanwhile another SYSTEM
+    /// recovery (the boot task) finishes the transaction; then the queued task runs. The waiting
+    /// caller — the administrator's entry point, and `thermo update status` — gets that run's own
+    /// result promptly: nothing pending, the app back once, the run's task removed.
+    fn c_handoff_after_recovery(env: &Env) -> R {
+        for via in ["entry point", "status"] {
+            let r = new_root(env, &format!("handoff after recovery {via}"))?;
+            let old = pkg(
+                env,
+                200,
+                Behaviour {
+                    refuse_downgrade: true,
+                    ..ok()
+                },
+            );
+            base(&r, &old)?;
+            release(env, &r, &old)?;
+            entry(env, &r, &pkg(env, 201, unhealthy()))?;
+            start_app(&r, false)?;
+            crashed_in_gap(env, &r)?;
+            let scm = r.layout.sim_dir("scm").unwrap();
+            std::fs::write(scm.join("task-hold"), b"").map_err(|e| e.to_string())?;
+            let entry_exe = r.layout.bin().join("thermo-update-recover.exe");
+            let mut caller = if via == "status" {
+                Command::new(env.bin.join("thermo.exe"))
+                    .args(["update", "status", "--simulate", "--prefix"])
+                    .arg(&r.root)
+                    .env("THERMO_CONFIG_ROOT", r.root.join("User").join("config"))
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+            } else {
+                Command::new(&entry_exe)
+                    .args(["--update-recover", "--update-sim-root"])
+                    .arg(&r.root)
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+            }
+            .map_err(|e| e.to_string())?;
+            // The hand-off is registered and queued.
+            let tasks = scm.join("tasks");
+            let mut queued: Option<(String, String)> = None;
+            wait_for("the queued hand-off", 60, || {
+                queued = std::fs::read_dir(&tasks)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find_map(|e| {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        let t: effects::SimTask =
+                            thermo_service::update::fsutil::read_json(&e.path(), 1 << 16)?;
+                        (n.starts_with("UpdateRecoveryNow-")).then(|| (t.name, t.args[2].clone()))
+                    });
+                queued.is_some()
+            })?;
+            let (task, id) = queued.unwrap();
+            // A competing SYSTEM recovery (the boot task) finishes the transaction first.
+            let o = Command::new(&entry_exe)
+                .args(["--update-recover", "--update-sim-root"])
+                .arg(&r.root)
+                .env("THERMO_SIM_SYSTEM", "1")
+                .output()
+                .map_err(|e| e.to_string())?;
+            ensure!(
+                o.status.success(),
+                "competing recovery: {:?}",
+                o.status.code()
+            );
+            ensure!(
+                thermo_service::update::txn::Journal::load(&r.layout.journal())
+                    .is_some_and(|j| !j.pending()),
+                "the competitor left it pending"
+            );
+            // Now the queued task runs.
+            std::fs::remove_file(scm.join("task-hold")).map_err(|e| e.to_string())?;
+            effects::task_run(&r.layout, &task)?;
+            let end = Instant::now() + Duration::from_secs(120);
+            let status = loop {
+                if let Some(st) = caller.try_wait().map_err(|e| e.to_string())? {
+                    break st;
+                }
+                if Instant::now() > end {
+                    let _ = caller.kill();
+                    return Err(format!("{via}: the caller got no result within 120 s"));
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            };
+            ensure!(status.success(), "{via}: exit {:?}", status.code());
+            let res: thermo_service::update::proto::RunResult =
+                thermo_service::update::fsutil::read_json(&r.layout.run_result(&id), 1 << 20)
+                    .ok_or(format!("no result for the handed run {id}"))?;
+            ensure!(res.exit_code == 0, "handed run: {res:?}");
+            ensure!(
+                !effects::sim_task_file(&r.layout, &task).unwrap().exists(),
+                "the run's task was not removed"
+            );
+            consistent(&r, 200)?;
+            recovered_as_system(&r)?;
+        }
+        Ok(())
+    }
+
     /// Review phase 3 round 2, finding 11: when the SYSTEM hand-off cannot be set up, an
     /// administrator's recovery restores the product but cannot restart the app (1314): it stays
     /// pending (16) — never "signed out" — and the restored service's own recovery completes it.
@@ -2192,6 +2295,10 @@ mod sim {
             (
                 "round 2 review 12: no uninstall without the boot-time backstop; task as SYSTEM".into(),
                 Box::new(c_backstop_required),
+            ),
+            (
+                "round 3 review 14: a hand-off that finds the recovery finished still answers its caller".into(),
+                Box::new(c_handoff_after_recovery),
             ),
             (
                 "planted junction / hard link in the store are removed, not followed".into(),

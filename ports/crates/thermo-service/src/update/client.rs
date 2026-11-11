@@ -651,7 +651,10 @@ mod win {
             })();
             match handed {
                 Ok(()) => {
-                    s.log(&format!("run {id}: handed to SYSTEM ({})", crate::update::effects::NOW_TASK));
+                    s.log(&format!(
+                        "run {id}: handed to SYSTEM ({})",
+                        crate::update::effects::now_task(&id)
+                    ));
                     return Ok(Some(id));
                 }
                 Err(e) => s.log(&format!(
@@ -1075,6 +1078,7 @@ mod win {
                     // fallback's uninstall) — both may hide an interrupted transaction.
                     if (e.code == 17 || e.code == 11)
                         && last_recover.elapsed() > Duration::from_secs(20)
+                        && !crate::update::runner::handed_in_flight(&s.layout, run_id)
                     {
                         last_recover = Instant::now();
                         if let Ok(Some(id)) = recover_without_service(s) {

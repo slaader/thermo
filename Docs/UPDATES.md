@@ -783,7 +783,7 @@ idempotent.
 | Phase | Step |
 | --- | --- |
 | `prepared` | journal written: from/to (version, build), both packages in the store, keys each installs |
-| `apps_stopped` | the connected apps are listed and their sessions **journaled durably first**; only then does the runner ask the service to tell **exactly those** (by pid) to quit (`UpdateQuit`); an app that connected meanwhile is not told, but found by the next listing and journaled before it is (at most three rounds). Each saves the reopen mark if its main window is open and exits; stragglers are terminated after 15 s (pid + image path checked). A crash right after a quit is delivered still restarts every session told, once. Only an app whose session is in the durable journal is ever told: in a forward run a failed journal write stops the update; in an undo, apps of sessions that could not be journaled are left running |
+| `apps_stopped` | the connected apps are listed and their sessions **journaled durably first**; only then does the runner ask the service to tell **exactly those instances** to quit (`UpdateQuit`). An instance is its pipe registration, pid, session and process creation time, never a pid alone: an app that registers with a recycled pid — in another session — is not told on the strength of the saved entry. An app that connected meanwhile is not told, but found by the next listing and journaled before it is (at most three rounds). Each saves the reopen mark if its main window is open and exits; stragglers are terminated after 15 s (pid, creation time and image path checked). A crash right after a quit is delivered still restarts every session told, once. Only an app whose session is in the durable journal is ever told: in a forward run a failed journal write stops the update; in an undo, apps of sessions that could not be journaled are left running |
 | `installing` → `installed` | `msiexec /i <store copy> /qn /norestart /l*v <log> THERMO_UPDATE=1 MSIRESTARTMANAGERCONTROL=Disable` (exit 0 or 3010; 1618 = retried for 5 min). The MSI stops `ThermoCollector`, replaces the files, starts it. Restart Manager is off: the runner stops and restarts the apps itself; with it on, the real PC's Windows Installer service terminated during the nested removal of the old product (exit 1601) while RM tried to close a waiting console `thermo`. Executables a user process still runs (`bin\thermo.exe` of the waiting CLI, an app the service cannot reach) are first moved aside (`*.exe.update-<run>.old`, a running image may be renamed), put back if msiexec fails, deleted afterwards or at reboot, and repaired at the next runner start |
 | `uninstalling` → `uninstalled` | only for a **downgrade** the package refuses (see below). Right before the uninstall, the protected entry point `%ProgramData%\Thermo\Updates\bin\thermo-update-recover.exe` is staged (a byte-for-byte copy of the runner image, checked) and a boot-time task `\Thermo\UpdateRecovery` (SYSTEM, at start-up, highest privileges) is registered that runs it with `--update-recover`: until the reinstall there is no service to recover at boot. **Without that backstop the product is not removed**: if the image cannot be staged or `schtasks /Create` cannot start, times out or exits non-zero, the fallback stops before `msiexec /x`, the installed build and its service stay, and the run fails (`the boot-time recovery could not be set up …`). The task is removed when no transaction is pending; a failed removal is logged and retried by the next run |
 | `started` | the service is running (started if the MSI left it stopped); the apps are restarted in their sessions (`WTSQueryUserToken` + `CreateProcessAsUserW`: `Thermo.exe --background --after-update <run>`). The instances started are journaled (`launched`: pid + creation time) with this phase, so an undo by a later runner (after a crash, with the service gone) still stops them: pid, creation time and image are checked before it terminates one, and an instance whose image was already moved aside is left running |
@@ -841,9 +841,16 @@ the installed service binary; all admin-only images. With no CLI left at all, an
 boot-time task does the same at the next start-up. **An administrator does not run that recovery
 itself:** only LocalSystem may start the stopped apps in their users' sessions (`WTSQueryUserToken`
 needs SeTcbPrivilege; an administrator gets error 1314). Both the `status` fallback and the direct entry
-point therefore register a one-off task `\Thermo\UpdateRecoveryNow` (SYSTEM) running
+point therefore register a one-off task `\Thermo\UpdateRecoveryNow-<id>` (SYSTEM, one per run, so
+a second hand-off never replaces a queued one) running
 `thermo-update-recover.exe --update-recover --update-run <id>`, start it with `schtasks /Run`, and wait
-for that run's result; the SYSTEM run removes the task when it finishes. Only if the task cannot be set
+for that run's own result. The handed run marks itself started (`runs\<id>.accepted`; the caller gives
+up after a minute without it, not judging by anybody else's lock), waits while another runner holds the
+update lock, and always goes through the locked runner, so it publishes a result even when the boot
+task or the restored service finished the transaction meanwhile (`nothing_to_do`, 0). It removes its
+task after publishing; the caller removes it when `/Run` fails. A crash between the two can leave a
+stale one-shot task behind: it never triggers again, and a later run of it only answers `nothing_to_do`.
+While a handed run is in flight, `thermo update status` does not start another one. Only if the task cannot be set
 up does the administrator recover alone: the product and service are restored, but a stopped app cannot
 be restarted, so the recovery stays pending (`rollback_incomplete`, 16; 1314 is never treated as
 "signed out") until the restored service's own recovery (`thermo update status`, service start) or the
@@ -939,6 +946,9 @@ launched and a signed-out session, a crash right after the apps were told to qui
 replaced while the dialog is open, `rollback` right after a crash; round 2: the downgrade-uninstall
 recovery with a recorded app session, by `status` and by the entry point, done as the simulated SYSTEM;
 an administrator's recovery whose SYSTEM hand-off fails (16, pending, then completed by the service);
+round 3: a hand-off queued while the boot task finishes the transaction, by the entry point and by
+`status` (each gets its own result promptly, the app back once, its task removed; test hook
+`scm\task-hold`);
 Task Scheduler failing to start, timing out or refusing, and an entry point that cannot be staged — no
 uninstall, product and service kept — and a registered task checked for SYSTEM, start-up, exact image
 and arguments, and removal). The simulation models identity: only the simulated service and the
@@ -952,4 +962,6 @@ both modes, with and without an unhealthy build and a refused downgrade, also in
 inject failures at every step including journal writes; they also cover an app that connects in a
 second session between the listing and the quit (every app told is journaled first, each session
 restarted once) and an undo whose journal cannot be written (an app of an unjournaled session is never
-told).
+told), each also with the listed app replaced by one in another session with its recycled pid (never
+told on the saved entry). `update::apps` has the same replacement test against the service's real
+registry (Windows).

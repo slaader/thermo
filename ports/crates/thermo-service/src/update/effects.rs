@@ -287,9 +287,12 @@ pub fn run_bounded(exe: &Path, args: &[&str], timeout: Duration) -> Result<(i32,
 /// right before the downgrade fallback removes the product (no service exists until the reinstall),
 /// removed when no transaction is pending.
 pub const BOOT_TASK: &str = r"Thermo\UpdateRecovery";
-/// A one-off task an administrator's recovery hands its work to: only LocalSystem may start apps in
-/// user sessions (`WTSQueryUserToken` needs SeTcbPrivilege; review phase 3 round 2, finding 11).
-pub const NOW_TASK: &str = r"Thermo\UpdateRecoveryNow";
+/// The one-off task an administrator's recovery `id` hands its work to: only LocalSystem may start
+/// apps in user sessions (`WTSQueryUserToken` needs SeTcbPrivilege; review phase 3 round 2,
+/// finding 11). One per run (round 3, finding 14).
+pub fn now_task(id: &str) -> String {
+    format!(r"Thermo\UpdateRecoveryNow-{id}")
+}
 
 /// What a simulation records instead of registering a real task (`<sim>\scm\tasks\<name>.json`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -379,6 +382,13 @@ pub fn task_run(l: &Layout, name: &str) -> Result<(), String> {
     let f = sim_task_file(l, name).ok_or("not a simulation")?;
     let t: SimTask = super::fsutil::read_json(&f, 1 << 16).ok_or("no such task")?;
     let root = l.sim.as_ref().ok_or("not a simulation")?;
+    // Test hook `<sim>\scm\task-hold`: the task is queued, and the harness releases it later
+    // (with this function, the hook removed).
+    if l.sim_dir("scm")
+        .is_some_and(|d| d.join("task-hold").exists())
+    {
+        return Ok(());
+    }
     let out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1146,19 +1156,24 @@ impl Effects for WinEffects {
     fn quit_apps(&self, _j: &Journal, targets: &[AppSession]) {
         self.apps_request(UpdateRequest::QuitApps {
             run_id: self.run_id.clone(),
-            pids: targets.iter().map(|a| a.pid).collect(),
+            apps: targets.to_vec(),
         });
     }
 
     fn wait_apps(&self, j: &Journal) -> Result<(), String> {
         let image = self.app_image();
         for a in &j.apps {
+            // A known birth tells the listed instance from a process that reuses its pid.
+            let created = (a.created != 0).then_some(a.created);
+            if created.is_some_and(|c| !alive(a.pid, c)) {
+                continue;
+            }
             if !wait_exit(a.pid, Duration::from_secs(15)) {
                 self.log(&format!(
                     "app pid {} did not quit in 15 s; terminating it",
                     a.pid
                 ));
-                terminate_verified(a.pid, None, &image)?;
+                terminate_verified(a.pid, created, &image)?;
             }
         }
         // Instances this transaction restarted (this runner, or one that crashed: the journal):

@@ -384,7 +384,7 @@ fn transaction(
 /// that task cannot be set up does it recover itself, and a stopped app it cannot restart then
 /// leaves the recovery pending (16) for the service or the boot task.
 pub fn recover_entry(args: &[String]) -> i32 {
-    use super::effects::{is_system, task_delete, NOW_TASK};
+    use super::effects::{is_system, now_task, task_delete};
     let sim = value(args, "--update-sim-root");
     if let Some(r) = &sim {
         match super::layout::simulation_root(r) {
@@ -407,11 +407,14 @@ pub fn recover_entry(args: &[String]) -> i32 {
             && id.len() < 80
             && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     });
-    if pending_journal().is_none() {
+    if let Some(id) = &handed {
+        // Accepted: the caller now waits for this run's own result, however it ends.
+        let _ = write_json(&accepted(l, id), &now_iso());
+    }
+    // A handed run always goes through the locked runner below, which publishes this run's
+    // result even when another recovery finished meanwhile (`nothing_to_do`; round 3, finding 14).
+    if handed.is_none() && pending_journal().is_none() {
         super::effects::remove_boot_task(l);
-        if handed.is_some() {
-            let _ = task_delete(l, NOW_TASK);
-        }
         println!("nothing to recover");
         return 0;
     }
@@ -427,7 +430,7 @@ pub fn recover_entry(args: &[String]) -> i32 {
     if handed.is_none() && !is_system(l) {
         match recover_as_system(l, &id) {
             Ok(()) => {
-                println!("recovering as SYSTEM (task {NOW_TASK}, run {id})");
+                println!("recovering as SYSTEM (task {}, run {id})", now_task(&id));
                 return print_result(wait_result(l, &id));
             }
             Err(e) => {
@@ -444,10 +447,18 @@ pub fn recover_entry(args: &[String]) -> i32 {
     if let Some(r) = sim {
         a.extend(["--update-sim-root".into(), r]);
     }
+    if handed.is_some() {
+        // Another runner (the boot task, the restarted service) may be finishing the same
+        // transaction: wait for it rather than answering busy.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(1800);
+        while Lock::held(&l.lock()) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
     main(&a);
     if handed.is_some() {
-        if let Err(e) = task_delete(l, NOW_TASK) {
-            l.log(&format!("removing {NOW_TASK}: {e}"));
+        if let Err(e) = task_delete(l, &now_task(&id)) {
+            l.log(&format!("removing {}: {e}", now_task(&id)));
         }
     }
     print_result(read_json::<RunResult>(&l.run_result(&id), 1 << 20))
@@ -470,32 +481,50 @@ fn print_result(r: Option<RunResult>) -> i32 {
 /// (its request already written). The entry point is staged first when this process is one of the
 /// store's runner images.
 pub fn recover_as_system(l: &Layout, id: &str) -> Result<(), String> {
-    use super::effects::{task_create, task_run, NOW_TASK};
+    use super::effects::{now_task, task_create, task_delete, task_run};
     let entry = l.bin().join(super::layout::RECOVER_EXE);
     if !entry.is_file() {
         return Err(format!("{} is missing", entry.display()));
     }
-    task_create(
-        l,
-        NOW_TASK,
-        false,
-        &["--update-recover", "--update-run", id],
-    )?;
-    task_run(l, NOW_TASK)
+    // One task per run: a second hand-off never replaces a queued one (`/F`).
+    let task = now_task(id);
+    task_create(l, &task, false, &["--update-recover", "--update-run", id])?;
+    task_run(l, &task).inspect_err(|_| {
+        if let Err(e) = task_delete(l, &task) {
+            l.log(&format!("removing {task}: {e}"));
+        }
+    })
 }
 
-/// Waits (≤ 30 min) for the result of a run started elsewhere; gives up after a minute in which
-/// no runner took the update lock (the task did not start).
+/// `runs\<id>.accepted`: the handed run `id` has started (its own marker, not anybody's lock).
+pub fn accepted(l: &Layout, id: &str) -> std::path::PathBuf {
+    l.runs().join(format!("{id}.accepted"))
+}
+
+/// A handed run whose task has started, or was started less than 90 s ago: it publishes its own
+/// result, so nobody needs to start another recovery for it.
+pub fn handed_in_flight(l: &Layout, id: &str) -> bool {
+    if l.run_result(id).exists() || !l.run_request(id).exists() {
+        return false;
+    }
+    accepted(l, id).exists()
+        || std::fs::metadata(l.run_request(id))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < std::time::Duration::from_secs(90))
+}
+
+/// Waits (≤ 30 min) for the result of handed run `id`; gives up after a minute in which that run
+/// did not start (its task never ran).
 pub fn wait_result(l: &Layout, id: &str) -> Option<RunResult> {
     use std::time::{Duration, Instant};
     let start = Instant::now();
-    let mut started = false;
     while start.elapsed() < Duration::from_secs(1800) {
         if let Some(r) = read_json::<RunResult>(&l.run_result(id), 1 << 20) {
             return Some(r);
         }
-        started |= Lock::held(&l.lock());
-        if !started && start.elapsed() > Duration::from_secs(60) {
+        if !accepted(l, id).exists() && start.elapsed() > Duration::from_secs(60) {
             return None;
         }
         std::thread::sleep(Duration::from_millis(250));

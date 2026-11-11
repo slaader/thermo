@@ -542,13 +542,13 @@ impl<'a> Transaction<'a> {
     /// (at most three rounds). Only an app whose session is in the durable journal is ever told:
     /// a forward run whose journal write fails stops; an undo leaves apps of new sessions running.
     fn stop_apps_journaled(&mut self, undo: bool) -> Result<(), Step> {
-        let mut told: Vec<u32> = vec![];
+        let mut told: Vec<AppSession> = vec![];
         for _ in 0..3 {
             let fresh: Vec<AppSession> = self
                 .effects
                 .list_apps(&self.journal)
                 .into_iter()
-                .filter(|a| !told.contains(&a.pid))
+                .filter(|a| !told.iter().any(|t| t.same_instance(a)))
                 .collect();
             if fresh.is_empty() {
                 break;
@@ -574,7 +574,7 @@ impl<'a> Transaction<'a> {
                 break;
             }
             self.effects.quit_apps(&self.journal, &targets);
-            told.extend(targets.iter().map(|a| a.pid));
+            told.extend(targets);
         }
         self.after(if undo { "undo-quit-apps" } else { "quit-apps" })?;
         self.effects.wait_apps(&self.journal).map_err(Step::Failed)
@@ -592,7 +592,7 @@ impl<'a> Transaction<'a> {
     fn merge_apps(&mut self, apps: Vec<AppSession>) -> bool {
         let mut changed = false;
         for a in apps {
-            if !self.journal.apps.iter().any(|x| x.pid == a.pid) {
+            if !self.journal.apps.iter().any(|x| x.same_instance(&a)) {
                 self.journal.apps.push(a);
                 changed = true;
             }
@@ -906,14 +906,21 @@ mod tests {
             if let Some(c) = self.connected.borrow_mut().as_mut() {
                 let now = c.clone();
                 *self.listings.borrow_mut() += 1;
-                // Another session's app connects between this listing and the quit.
+                // Another session's app connects between this listing and the quit; one with the
+                // pid of a listed app replaces it (that app exited and its pid was reused).
                 if *self.listings.borrow() >= (*self.late_at.borrow()).max(1) {
-                    c.append(&mut self.late.borrow_mut());
+                    let late: Vec<AppSession> = self.late.borrow_mut().drain(..).collect();
+                    c.retain(|a| !late.iter().any(|l| l.pid == a.pid));
+                    c.extend(late);
                 }
                 return now;
             }
             if *self.apps_running.borrow() > 0 {
-                vec![AppSession { pid: 1, session: 1 }]
+                vec![AppSession {
+                    pid: 1,
+                    session: 1,
+                    ..Default::default()
+                }]
             } else {
                 vec![]
             }
@@ -925,7 +932,8 @@ mod tests {
                 let path = self.journal_path.borrow().clone().unwrap();
                 let disk = Journal::load(&path).map(|j| j.apps).unwrap_or_default();
                 for t in targets {
-                    if let Some(i) = c.iter().position(|a| a.pid == t.pid) {
+                    // The production registry's matching (`apps::quit`).
+                    if let Some(i) = c.iter().position(|a| t.same_instance(a)) {
                         let a = c.remove(i);
                         if !disk.iter().any(|d| d.session == a.session) {
                             self.violations.borrow_mut().push(format!(
@@ -955,6 +963,7 @@ mod tests {
                         c.push(AppSession {
                             pid: 100 + s,
                             session: s,
+                            ..Default::default()
                         });
                         self.restarted_sessions.borrow_mut().push(s);
                     }
@@ -1208,7 +1217,14 @@ mod tests {
         assert!(matches!(t.run(), Err(RunError::Crash(_))));
         assert_eq!(*m.apps_running.borrow(), 0, "the app was told to quit");
         let disk = Journal::load(&path).unwrap();
-        assert_eq!(disk.apps, vec![AppSession { pid: 1, session: 1 }]);
+        assert_eq!(
+            disk.apps,
+            vec![AppSession {
+                pid: 1,
+                session: 1,
+                ..Default::default()
+            }]
+        );
         let mut r = Transaction::new(&path, &m, disk);
         let j = r.recover().unwrap();
         assert!(!j.pending());
@@ -1216,8 +1232,21 @@ mod tests {
     }
 
     fn two_sessions(m: &Machine, path: &Path) {
-        *m.connected.borrow_mut() = Some(vec![AppSession { pid: 1, session: 1 }]);
-        *m.late.borrow_mut() = vec![AppSession { pid: 2, session: 2 }];
+        two_sessions_late(m, path, app(2, 2, 2, 20));
+    }
+
+    fn app(pid: u32, session: u32, id: u64, created: u64) -> AppSession {
+        AppSession {
+            pid,
+            session,
+            id,
+            created,
+        }
+    }
+
+    fn two_sessions_late(m: &Machine, path: &Path, late: AppSession) {
+        *m.connected.borrow_mut() = Some(vec![app(1, 1, 1, 10)]);
+        *m.late.borrow_mut() = vec![late];
         *m.journal_path.borrow_mut() = Some(path.to_path_buf());
     }
 
@@ -1262,6 +1291,51 @@ mod tests {
         assert_eq!(*m.violations.borrow(), Vec::<String>::new());
         let told: Vec<u32> = m.told.borrow().iter().map(|a| a.pid).collect();
         assert_eq!(told, vec![1, 101], "the unjournaled session-2 app was told");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review phase 3 round 3, finding 13: the listed app exits and another registers in a second
+    /// session with its recycled pid before the quit; the runner dies right after the quits are
+    /// delivered. The stale target never reaches the replacement; the replacement is journaled
+    /// before it is told, and both sessions come back exactly once.
+    #[test]
+    fn a_recycled_pid_never_quits_an_unjournaled_session() {
+        let m = machine();
+        let d = dir();
+        let path = d.join("state.json");
+        two_sessions_late(&m, &path, app(1, 2, 2, 20));
+        let mut t = Transaction::new(&path, &m, journal(Mode::Install));
+        t.faults = Faults::parse("crash-after:quit-apps").unwrap();
+        assert!(matches!(t.run(), Err(RunError::Crash(_))));
+        assert_eq!(*m.violations.borrow(), Vec::<String>::new());
+        let disk = Journal::load(&path).unwrap();
+        let mut sessions: Vec<u32> = disk.apps.iter().map(|a| a.session).collect();
+        sessions.sort_unstable();
+        assert_eq!(sessions, vec![1, 2], "{:?}", disk.apps);
+        let mut r = Transaction::new(&path, &m, disk);
+        assert!(!r.recover().unwrap().pending());
+        let mut back = m.restarted_sessions.borrow().clone();
+        back.sort_unstable();
+        assert_eq!(back, vec![1, 2]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The same in an undo whose journal cannot be written: the restarted session-1 app is
+    /// replaced by a session-2 app with its pid; the replacement is never told.
+    #[test]
+    fn undo_with_a_broken_journal_never_quits_a_recycled_pid() {
+        let m = machine();
+        m.unhealthy.borrow_mut().push(117);
+        let d = dir();
+        let path = d.join("state.json");
+        two_sessions_late(&m, &path, app(101, 2, 7, 70));
+        *m.late_at.borrow_mut() = 3;
+        let mut t = Transaction::new(&path, &m, journal(Mode::Install));
+        t.faults = Faults::parse("fail:journal-write@undoing").unwrap();
+        let _ = t.run();
+        assert_eq!(*m.violations.borrow(), Vec::<String>::new());
+        let told: Vec<(u32, u32)> = m.told.borrow().iter().map(|a| (a.pid, a.session)).collect();
+        assert_eq!(told, vec![(1, 1)], "a stale target reached the replacement");
         let _ = std::fs::remove_dir_all(&d);
     }
 

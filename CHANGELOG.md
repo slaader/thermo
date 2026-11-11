@@ -5,6 +5,20 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [Unreleased]
+
+### Windows port (not yet released)
+- **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
+  `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
+  a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,
+  boot-time task); every use of a retained package re-verified; an app that cannot be restarted fails
+  the health check; app sessions journaled before the apps quit; only the confirmed release installed;
+  `rollback` recovers first; policy changes serialized; the VC++ runtime linked statically. Round 2:
+  only journaled app instances are told to quit; an administrator's recovery hands off to SYSTEM so the
+  apps come back; no uninstall without the boot-time backstop. Round 3: app instances are identified by
+  registration, pid, session and creation time (a recycled pid cannot quit an unjournaled session); a
+  hand-off that finds the recovery already finished still answers its caller.
+
 ## [0.15.1] - 2026-11-11 (build 115)
 
 ### Fixed

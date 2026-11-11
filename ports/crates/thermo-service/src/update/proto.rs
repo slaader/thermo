@@ -15,7 +15,7 @@
 //! recover                        → started {run_id} | result (nothing to do)
 //! result {run_id}                → result | pending
 //! list_apps {run_id}             → apps_notified      (the connected apps; nothing is sent)
-//! quit_apps {run_id, pids}       → apps_notified      (the runner asks exactly these apps to quit)
+//! quit_apps {run_id, apps}       → apps_notified      (the runner asks exactly these instances to quit)
 //! ```
 
 use serde::{Deserialize, Serialize};
@@ -107,11 +107,11 @@ pub enum UpdateRequest {
     Result {
         run_id: String,
     },
-    /// Tells exactly the listed app instances (by pid) to quit.
+    /// Tells exactly the listed app instances to quit (matched by [`AppSession::same_instance`]).
     QuitApps {
         run_id: String,
         #[serde(default)]
-        pids: Vec<u32>,
+        apps: Vec<AppSession>,
     },
     /// The connected apps, without telling them anything (journaled before `quit_apps`).
     ListApps {
@@ -222,11 +222,30 @@ pub enum UpdateResponse {
     },
 }
 
-/// A running app instance the update stops and restarts (journaled).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A running app instance the update stops and restarts (journaled). A pid alone does not identify
+/// it (Windows reuses pids): the service's registration id and the process creation time do, as
+/// (pid, birth) does everywhere else in Thermo (review phase 3 round 3, finding 13).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSession {
     pub pid: u32,
     pub session: u32,
+    /// The service's registration of the app's connection (0 = unknown: an older journal).
+    #[serde(default)]
+    pub id: u64,
+    /// Process creation time (FILETIME) (0 = unknown).
+    #[serde(default)]
+    pub created: u64,
+}
+
+impl AppSession {
+    /// The same app instance: same pid and session, and the same registration and process birth
+    /// wherever both sides know them.
+    pub fn same_instance(&self, o: &AppSession) -> bool {
+        self.pid == o.pid
+            && self.session == o.session
+            && (self.id == 0 || o.id == 0 || self.id == o.id)
+            && (self.created == 0 || o.created == 0 || self.created == o.created)
+    }
 }
 
 #[cfg(test)]
