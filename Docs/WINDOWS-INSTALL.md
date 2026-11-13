@@ -170,6 +170,12 @@ delete logs and your data). See the table above for what goes and what stays.
 
 On the Windows build machine (Rust MSVC, Node, VS Build Tools):
 
+Workspace checks on Windows leave out the Linux-only crate:
+`cargo clippy --workspace --exclude thermo-linux --all-targets -- -D warnings` and
+`cargo test --workspace --exclude thermo-linux`. `thermo-sys/tests/control_windows.rs` needs a desktop
+session (over SSH, session 0 has no window to find; run it from a console or an interactive scheduled
+task).
+
 ```bat
 powershell -NoProfile -ExecutionPolicy Bypass -File ports\installer\build-msi.ps1 [-SkipNpmInstall] [-SkipIce] [-Dev [-Build <n>]]
 ```

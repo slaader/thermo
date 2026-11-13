@@ -192,7 +192,40 @@ tokenRevoked true
 
 So a Mac shows the new state through its message, as designed.
 
-### Windows PC (windows-28) — NOT DONE (PC offline)
+### Windows PC (windows-28) — run on 2026-11-13 (integration branch `integrate-0.18`)
+
+Done by the coordinator once the PC came online, on a `git archive` of the integration branch
+(Windows parity + Linux, all review rounds) in `D:\thermo-dev\p5`:
+
+- **Step 2, build and tests:** `cargo fmt --check` clean; `cargo clippy --workspace --exclude
+  thermo-linux --all-targets -- -D warnings` clean (first compile of all phase-4 Windows code; no
+  error); `cargo test --workspace --exclude thermo-linux` with `THERMO_EXPECT_INSTALLED=1`: everything
+  passes, including `acl_windows` (4, the installed chain checked) and the Swift↔Rust fixtures.
+  `control_windows` fails only over SSH (session 0 has no desktop: "the helper window appeared"); run
+  in the console session through an interactive scheduled task it passes 5/5 (WM_CLOSE exit 42,
+  suspend/resume, recycled birth, windowless sleeper, exit-259 object). `thermo-linux` is Linux-only
+  and must be excluded on Windows.
+- **Step 3, MSI:** `build-msi.ps1 -Dev -Build 121` → `Thermo_0.17.1_x64.msi`; ICE exit 0 (only the
+  dev ICE61 warning). Tables: `Feature` = MainProgram only; no PawnIO custom action; `File` has the
+  four module files and no `PawnIOSetup`; `WIXUI_EXITDIALOGOPTIONALTEXT` = the Czech + English text;
+  WelcomeDlg/Next → VerifyReadyDlg (Ordering 3).
+- **Step 4, upgrade with PawnIO 2.2.0 installed:** from 0.15.1 build 117 (installed without the old
+  PawnIO feature) with `msiexec /i … /qn`: status 0, `HKLM\SOFTWARE\Thermo` Build 121, PawnIO
+  DisplayVersion 2.2.0.0 and its service unchanged, modules present, no `PawnIO_setup.exe`; service log
+  "CPU temperature: PawnIO 2.2.0, module …AMDFamily17.bin". Note: a silent `msiexec` does not restart
+  the running app (the old 0.15.1 window kept running against the new service); the updater's own
+  path quits and restarts apps.
+- **Step 5, remote quit Mac → PC (`signal_probe`, installed app, sharing and a test account enabled
+  for the test and removed afterwards):** setting off → `disabled`; on: charmap (started for the test)
+  with a wrong birth → `gone`, the process untouched; with its birth → `sent`, window closed; csrss
+  (session 3) → `refused`; spoolsv (SYSTEM) → `notOwned`; both untouched. `ping -t` in a console
+  window → `quit` = `sent` and the console closed (Windows attributes a conhost console window to the
+  client process; under Windows Terminal it would be `noWindow`). The busy throttle was not reached
+  this way (the PC's sign-in throttle limits parallel probes first; unit tests cover it). Each request
+  is in the PC's `thermo.log` ("gui: another computer asked to …").
+- **Not run:** steps 6 (GUI by hand), 8–15 and 17–30 (debugger breaks, fault injection, second
+  accounts, test VM). They remain the native check list; their logic is covered by the unit tests.
+
 
 Runbook for the verification that is still owed (only processes started for the test may be acted on):
 

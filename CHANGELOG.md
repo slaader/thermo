@@ -5,225 +5,55 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
-## [Unreleased]
+## [0.18.0] - 2026-11-13 (build 121)
+
+The first release for all three platforms from one repository, with one version and build number:
+macOS (as before), **Windows 11** (MSI, update feed `windows/`) and **Linux, headless** (Debian/Ubuntu
+`.deb`, update feed `linux/`). Review history: `Reports/ports/phase4-windows-parity.md`,
+`Reports/ports/phase4-linux-headless.md` and the `review-phase4-*` reports next to them.
+
+### Added
+- **Thermo for Windows now has the Mac's 0.16–0.17 features.**
+  - **Update center** at the update icon: this PC and every paired computer with its version; the ones
+    behind the newest build are ticked; **Update / Update Selected (n) / Update All (n)**; the other
+    computers first, this PC last. The ThermoCollector service alone decides whether an update is
+    running here (`thermo update status` shows "Running now"); Docs/UPDATES.md → "When this PC stays
+    busy" says what to do if it ever stays busy.
+  - **Right-click menu on a process**: details, highlight, copy, open file location, bring to front,
+    **End Task / Force End / Suspend / Resume**. Each action re-checks the process's creation time. A
+    process of another user or an elevated one needs the Windows administrator prompt; only the
+    installed `C:\Program Files\Thermo\Thermo.exe` is ever elevated, with every folder of its path
+    checked and held until the elevated copy runs. Windows' own processes (System, csrss, lsass,
+    winlogon, dwm, LogonUI, …), critical processes and Thermo itself are refused.
+  - **Quit a process on another computer**, off by default ("Let my other computers quit my processes
+    here"): only the logged-in user's own, unelevated processes. End Task closes the program's windows
+    (for a console program that is its console window, which ends it, like closing the terminal); a
+    process without a window answers "no window" instead of being force-ended.
+- **Thermo for Linux, headless (first version).** A `.deb` with the `thermo.service` daemon under its
+  own system user (no extra privileges), the `thermo` command line and the share server on 49286; you
+  watch the Linux machine from the Mac or Windows app. Readings: per-core CPU, processes, memory, disks,
+  hwmon temperatures and fans, amdgpu load and memory, power where readable. Signed updates from
+  `linux/` with `sudo thermo update`: dpkg installs, health check, automatic rollback and quarantine,
+  recovery of an interrupted update at boot or within 5 minutes; an update another computer asks for
+  reaches root only through one fixed systemd unit. A package you remove yourself is never reinstalled.
+  Remote quit is not available on Linux in this version. Docs/LINUX-INSTALL.md.
+- **The Mac asks a Windows PC (build 121 or newer) to quit a process** too, worded for Windows, and
+  shows the new "no window" answer in Czech and English.
 
 ### Changed
-- **Quitting a process on a Thermo for Windows host is worded for Windows on the Mac.** The banner
-  says "… Windows needs it", "belongs to another user or runs as administrator there; quit it on that
-  computer", and the new Windows reply "has no window to close, so it was not quit; use Force Quit" is
-  shown in Czech and English (`SignalReply.State.noWindow`). The confirmation and the menu note for a
-  Windows host below build 121 name Windows too. Replies from a Mac read as before.
+- **Thermo for Windows no longer ships or runs the PawnIO driver setup.** CPU temperature and fans on
+  Windows need the free PawnIO driver; the installer's last page and the CPU card link to
+  https://pawnio.eu, and Thermo picks the driver up within 30 s. An installed PawnIO is never removed.
+- **Builds are compared only within the same platform's feed** in the update center: from Windows a Mac
+  is "checks its own update feed", and the other way round.
 
-### Linux (headless v1, not yet released)
-- **Thermo for Linux, headless** (Docs/LINUX-INSTALL.md, `Reports/ports/phase4-linux-headless.md`):
-  a Debian package (`ports/installer/linux/build-deb.sh`, plain `dpkg-deb`, lintian clean) with the
-  daemon `thermod` as the hardened systemd service `thermo.service` running as the system user
-  `thermo`. It samples per-core load (`/proc/stat`), processes (`/proc/<pid>/stat`, birth = start
-  time in Unix µs), memory, mounted file systems, hwmon temperatures and fans (k10temp/coretemp, NVMe,
-  SATA drives, DDR5, amdgpu), amdgpu load and VRAM, and power only where a measured source is
-  readable (RAPL is root-only on current kernels; an APU's amdgpu PPT is reported as package power,
-  never as GPU power). It serves the same TLS share protocol on 49286 as the Mac and Windows: Macs
-  sign in with `thermo hosts login`, Home Hub polls `samples`/`minutes`/`disks`. 1 Hz idle, 4 Hz
-  while a viewer watches live (0.22 % / 0.78 % of one core measured). Remote quit is not offered.
-- **`thermo` on Linux**: `status`, `doctor`, `sensors`, `disks`, `accounts`, `samples`, `minutes`,
-  `hosts login --test`, `update check|apply|rollback|status` with the documented exit codes; as root it
-  becomes the `thermo` user before touching the daemon's private data.
-- **Linux updater**: the signed feed `<feed>/linux/` (product `cz.sgdovin.Thermo.linux`, platform
-  `linux-x64`, `.deb`, minimum glibc), installed by `sudo thermo update` with dpkg, health check,
-  automatic rollback and quarantine on the shared journaled transaction. Another computer's "Update
-  all" reaches a root install only through `thermo-update.path` → `thermo-update.service`, which uses
-  the system feed and keys and nothing from the daemon. `Tools/publish-linux-release.sh` (+ test) and
-  `Tools/test-update-sim-linux.sh` (12 cases incl. a crash after every step).
-- **Linux review round 1** (`Reports/ports/review-phase4-linux-sol.md`; fixes, tests and commits in
-  `Reports/ports/phase4-linux-headless.md`, "Round 1 fixes"):
-  - RAPL: only `package-N` zones are CPU-package power; the `psys` platform zone and child zones
-    (core, uncore, dram) are separate readings instead of being added to it (finding 7).
-  - Processes: after `exec()` (same pid and start time) the name and executable follow the new
-    program instead of keeping the launcher's; the user is the current effective uid; details
-    enabled later are fetched then (finding 6).
-  - CPU hot-plug: a CPU going offline (or coming online) rebuilds the topology for the CPUs
-    `/proc/stat` lists, starts a new baseline and a new session; the other CPUs keep their readings
-    instead of every CPU reading disappearing until a restart (finding 5). `HostModel` also starts
-    over when the CPU groups change at an equal count.
-  - Remote-update opt-out fails closed: an `update.conf` that exists but cannot be read or parsed
-    (permissions, over 64 KiB, not UTF-8, `remote-updates` neither yes nor no) refuses remote
-    requests instead of falling back to "allowed"; the root `thermo-update.service` checks
-    `remote-updates` itself (`--unattended`); `thermo doctor` reports such a file (finding 4).
-  - Rollback package repair: a damaged retained package of the installed build is replaced by the
-    feed's verified copy instead of being kept because its metadata matched, and the retained bytes
-    are re-verified before an update counts as rollback-safe (finding 1).
-  - Quarantine survives a crash: the last journal's terminal policy (quarantine of a build that
-    failed its health check or was rolled back) is applied again before any offer is evaluated, at
-    recovery and before a rollback; a failed policy write is reported and blocks a new transaction
-    instead of being ignored (finding 3).
-  - Interrupted updates recover on their own: before changing anything the updater keeps a
-    root-owned copy of the CLI (`/var/lib/thermo-update/bin/thermo-recover`, outside the files dpkg
-    replaces) and a `recovery-needed` marker; `thermo-update-recover.service` runs it at boot, every 5
-    minutes (`thermo-update-recover.timer`; since round 2 the updater's own `thermo-recover.*`) and when `thermo-update.service` fails, and only
-    recovers. A remote request meanwhile answers `busy` (and asks the root side, which recovers
-    first) instead of `upToDate` (finding 2).
-  - The Linux simulation example is now `linux-update-sim` (it collided with the Windows
-    `update-sim` after the merge).
-- **Linux review round 2** (`Reports/ports/review-phase4-linux-round2-sol.md`; mapping in
-  `Reports/ports/phase4-linux-headless.md`, "Round 2 fixes"):
-  - Processes: an `exec()` that keeps `comm` (same basename elsewhere, or long names sharing their
-    first 15 bytes) is seen too: a readable executable link is compared every scan, and names and
-    details are read again at least every 10 s (finding 6, rest).
-  - CPU replacement at an equal count (`[0,1]` → `[0,2]`, or a same-group swap across clusters)
-    starts a new session and per-core history too; the daemon resets the model on every change of
-    the measured CPU set (`HostModel::replace_topology`), not only on a changed count or groups
-    (finding 10).
-  - Recovery no longer depends on the feed setting: an invalid feed in the package default or
-    `update.conf` is recorded (check/apply refuse with exit 2 and the reason, `thermo doctor`
-    fails it) instead of stopping every update command, so `update _recover` restores an
-    interrupted update with any feed configuration (finding 11).
-  - An orphan recovery marker (a crash after it was written, before the transaction's first
-    journal — nothing changed) is cleared by the recovery instead of failing every 5 minutes and
-    keeping remote updates `busy`; a journal that exists but cannot be read keeps the marker and
-    blocks updates (`recovery_failed`, 16) (finding 9).
-  - Recovery survives the package: its units are now the updater's own
-    (`/etc/systemd/system/thermo-recover.{service,timer}`, written before the marker, removed with
-    it), not package files, so the downgrade fallback's `dpkg --remove` or an older package without
-    them cannot delete them; the updater marks its own dpkg runs (`THERMO_UPDATE_TRANSACTION=1`),
-    and only a deliberate `apt remove`/`purge` cancels a pending recovery, under the update lock
-    (finding 8).
-- **Linux review round 3** (`Reports/ports/review-phase4-linux-round3-sol.md`; mapping in
-  `Reports/ports/phase4-linux-headless.md`, "Round 3 fixes") — a simplification:
-  - Rollback, undo and recovery are a plain `dpkg -i` of the retained package; the Linux updater
-    never removes the package (no uninstall/downgrade fallback). Thermo packages ship no `preinst`
-    (`build-deb.sh` refuses one; tested), and a downgrade target that ships one is refused inside
-    the journaled transaction before dpkg runs.
-  - The dpkg state decides recovery: a package that is not installed, has only its configuration
-    left, or whose removal was requested was removed deliberately — recovery cancels the unfinished
-    update (journal set aside, marker and units removed) and never reinstalls; unfinished dpkg
-    states and a wrong installed version are restored. The install step refuses to reinstall a
-    removed package, and an update, rollback or recovery that a removal interrupted while it ran
-    (e.g. during its health check) is cancelled by that same run instead of leaving a pending
-    journal behind. Removed: the `THERMO_UPDATE_TRANSACTION` flag and the `prerm` cancellation
-    under `flock`; `prerm remove` only disarms a pending recovery as a best-effort courtesy
-    (findings 13, 14, 15, rest of 8).
-  - Pre-release development packages must be purged before installing the first public package
-    (no migration from their recovery layouts; finding 12).
-- **Linux review round 4** (`Reports/ports/review-phase4-linux-round4-sol.md`; mapping in
-  `Reports/ports/phase4-linux-headless.md`, "Round 4 fixes"):
-  - Every `dpkg -i` of the updater runs under dpkg's frontend lock (`/var/lib/dpkg/lock-frontend`,
-    the lock apt takes), taken before the package's state is checked and held until dpkg exits
-    (`DPKG_FRONTEND_LOCKED=1`): a removal can no longer finish between the check and the install
-    and be undone (finding 16).
-  - A run acts only on its own package: dpkg's status, version and the identity of
-    `/var/lib/dpkg/info/thermo.list` (new on every unpack) are recorded under that lock before and
-    after each `dpkg -i` (`ownership.json`). A removal or any install by someone else since then
-    cancels the run — at every health-check poll (no more waiting out the deadline), before an
-    undo, a commit, a recovery and every install — instead of rolling back over, committing, or
-    later "recovering" the administrator's package; a cancelled run changes no policy (finding 17).
-- Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
-  `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
-  on Linux through `/usr/bin/curl`.
-
-### Windows port (not yet released)
-- **The Mac's 0.16–0.17.1 features on Windows** (`Reports/ports/phase4-windows-parity.md`):
-  - **Update center**: the new update icon in the main window's title bar (also the tray item and
-    Settings → Updates / Hosts → **Update Computers…**) lists this PC and every paired host with its
-    version, ticks the ones behind the feed and updates them with **Update / Update Selected (n) /
-    Update All (n)**: other hosts first, this PC last through the Windows updater, each line with its
-    progress and "updated to …" once the host is back. Builds are compared only within one platform's
-    feed: from Windows a Mac "checks its own update feed" (offered, not ticked). Replaces the Yes/No box.
-  - **Right-click menu in the process table**: Show Details… (path, parent, user, start time and
-    uptime, command line, threads, total CPU time, memory), Highlight / Show All Processes, Copy (name,
-    PID, path, command line), Open File Location, Bring to Front (windowed apps), End Task… (asks the
-    app's windows to close, as Task Manager does first), Force End…, Suspend… / Resume, with the Mac's
-    confirmations and a "still running after 4 s" note. Every action checks that the PID still has the
-    creation time of the row. A process of another user or an elevated one is offered only through the
-    UAC prompt (an elevated `Thermo.exe --process-action …` that checks the creation time again); the
-    ThermoCollector service is never used for it. Processes Windows needs (System, Registry, smss, csrss,
-    wininit, winlogon, services, lsass, LsaIso, dwm, fontdrvhost, …) and Thermo are never offered.
-  - **Quit a process on another computer**: **End Task on <host>… / Force End on <host>…** for a Mac
-    from 0.17 (build 119) and a Windows PC from build 121. A PC answers only if Settings → General →
-    **Let my other computers quit my processes here** is on (off by default), and only for its user's
-    own, non-elevated processes; a process without a window is not ended by End Task (reply `noWindow`).
-    Logged in `thermo.log` and shown in the asked PC's banner. The Mac's gate accepts Windows from build
-    121 (`RemoteProcessControl.minimumPortBuild`), and the Mac's update plan compares builds only within
-    the local platform (no change on a Mac).
-  - Wording: "computers" for anything that covers every paired host.
-- **Thermo no longer ships or runs the PawnIO driver setup.** The MSI's optional "PawnIO" feature
-  (`INSTALLPAWNIO`, `ADDLOCAL=PawnIO`, the bundled `PawnIO_setup.exe` and its install hook) is gone:
-  Thermo does not redistribute or run third-party driver installers; the user installs PawnIO from its
-  own site, <https://pawnio.eu> (as its author asks). The installer's last page and the main window's
-  CPU card (*Temperature: install PawnIO ↗*, a link) say so when the driver is missing; Thermo picks it
-  up within 30 s, without a restart. The signed PawnIO modules Thermo loads into the driver are still
-  installed. An upgrade from a build with the feature keeps an installed PawnIO (only the old copy of the
-  setup goes). The setup pages are now Welcome → Install (one required feature).
-- `THERMO_CONFIG_ROOT=<dir>` also isolates the app (settings, `thermo.log`, Sharing, History), as it
-  does for the CLI, so a development build runs next to an installed Thermo.
-- **Review round 1 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-sol.md`):
-  - The UAC prompt of the process menu only ever starts the installed, administrator-protected
-    `%ProgramFiles%\Thermo\Thermo.exe`, and only from that copy: locations from HKLM, ACLs and links
-    checked first, a fixed working directory. A development or copied build no longer offers it
-    (finding 1, P1).
-  - The process menu and remote quit also refuse the updater's own processes
-    (`thermo-update-recover.exe`, `thermo-update-runner-<run>.exe`), like the service (finding 3).
-  - Remote quit never reaches an elevated process of the same user, also when Thermo itself runs
-    elevated: the target's integrity level is checked on its own token (finding 2).
-  - A process that has exited while something still holds its handle counts as ended: End Task's
-    "still running" note no longer appears for it, and a second Force End says it is gone instead of
-    offering UAC (finding 4).
-  - The update center's round reserves this PC's updater: while it asks the other hosts, a scheduled
-    automatic install or an update request from another computer cannot start this PC's install
-    first (they wait or answer busy); at most one local install starts (finding 5).
-  - The UAC-approved helper enables the debug privilege (needed for another user's process) only
-    after its refusal checks, never in the app or the service, and says when the administrator lacks
-    it; every action except Resume refuses a process Windows marks critical (checked on its handle,
-    failing closed), and `LogonUI.exe` joins the refused list (finding 6 and the reviewer's notes).
-- **Review round 5 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round5-sol.md`):
-  the service's "is an update running or pending here" is one read taken under its update lock, so
-  the activity and the journal it reports always belong together (finding 15); a runner start is
-  counted from before the upload or rollback lock is released, and a runner acts only once its own
-  start is on record — a start that cannot be recorded fails, and a runner without a record ends
-  without acting — so no runner can act unseen by the status (finding 14; completes 5 and 11).
-  `thermo update status` names what runs ("run <id>: runner pid <pid> since <time>"), and Docs/UPDATES.md
-  "When this PC stays busy" now covers a runner that stays alive without progress: restart Windows,
-  then confirm "Running now: no" and "Pending recovery: no" (finding 13).
-- **Review rounds 3 and 4 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round3-sol.md`,
-  `-round4-sol.md`): whether an update runs on this PC is now only the ThermoCollector service's answer.
-  Its status counts a runner it started as busy until the runner published its result or its process
-  ended — also before the runner holds the update lock — and an interrupted transaction as pending.
-  The update center starts a round that includes this PC only when the service answers that nothing
-  runs or is pending here, and otherwise says why and what to do (a round without this PC also runs
-  when the service is not answering, with a note); the app's own guard only keeps its own operations from
-  overlapping and is never held after they returned, so Thermo can no longer stay "busy" by itself,
-  and a restart changes nothing. `thermo update status` shows "Running now"; as administrator it
-  recovers a pending transaction (Docs/UPDATES.md, "When this PC stays busy"). A lost answer to the
-  install request says that the run may have started (findings 11–13; completes round-1 finding 5).
-  Known limitation: an install started elsewhere during a round (`thermo update`, another user's
-  Thermo) is not prevented.
-- **Review round 2 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round2-sol.md`):
-  - The UAC launch path is trusted end to end: the registry keys it comes from are checked, every
-    directory from the drive root down is checked (an ancestor someone else could rename refuses), and
-    the whole chain is held open — nothing in it can be renamed or replaced — until the elevated
-    process exists (finding 7, P1; completes round-1 finding 1).
-  - A process whose name cannot be read is never acted on: the process list is checked before any
-    privilege (unreadable = refused, exit 9) and the name is checked again on the action's own handle,
-    for the menu, the elevated helper and remote quit (finding 10). A failed privilege call is reported
-    as a failure, not as a missing "Debug programs" right; the helper's exit codes are in Docs/CLI.md.
-  - A feed check (also the update center's own, which now waits for Thermo's other update operations)
-    can no longer clear the "Updating" display of an install in progress (finding 8). An update
-    requested by another computer that fails, or finds nothing to install, ends with a clear state
-    instead of leaving this PC "busy" until a restart (finding 9; since round 4 the service decides
-    what is running, see above).
-- **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
-  `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
-  a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,
-  boot-time task); every use of a retained package re-verified; an app that cannot be restarted fails
-  the health check; app sessions journaled before the apps quit; only the confirmed release installed;
-  `rollback` recovers first; policy changes serialized; the VC++ runtime linked statically. Round 2:
-  only journaled app instances are told to quit; an administrator's recovery hands off to SYSTEM so the
-  apps come back; no uninstall without the boot-time backstop. Round 3: app instances are identified by
-  registration, pid, session and creation time (a recycled pid cannot quit an unjournaled session); a
-  hand-off that finds the recovery already finished still answers its caller.
-- **Updater: phase 3 review round 4 fixed** (`Reports/ports/review-phase3-round4-sol.md`): a handed
-  SYSTEM recovery that dies before its result is detected by its process identity and handed again
-  under the same run id, so its waiting caller still gets an answer; new manual native Task Scheduler
-  check `Tools/check-task-scheduler-windows.ps1` (creates SYSTEM test tasks: approved machines only).
+### Notes
+- Verified on the Windows test PC: the Windows code builds with no clippy warnings and its tests pass
+  (window and suspend tests in a desktop session); the MSI upgrade from 0.15.1 with PawnIO 2.2.0
+  installed keeps PawnIO and CPU temperature; remote quit from the Mac answered disabled / gone /
+  refused (csrss) / notOwned (SYSTEM service) / sent (window closed) as designed. Not run: the
+  debugger and test-VM fault-injection steps of the Windows runbook (covered by unit tests).
+- On Windows, `cargo build --workspace` needs `--exclude thermo-linux` (a Linux-only crate).
 
 ## [0.17.1] - 2026-11-13 (build 120)
 
