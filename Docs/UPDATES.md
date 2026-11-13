@@ -1177,9 +1177,17 @@ already lists the offered build (review round 1, finding 2).
 The Windows transaction and journal (`txn::Transaction`, `journal.json` in
 `/var/lib/thermo-update`), with Linux effects: there are no app instances to stop (headless);
 `install` = `dpkg -i --force-confold <store>/<build>/thermo_….deb` (the package's `postinst` runs
-`systemd-sysusers`, `daemon-reload` and `deb-systemd-invoke restart thermo.service`); `uninstall`
-(only the downgrade fallback, which dpkg normally does not need) = `dpkg --remove thermo` (not purge);
-`start_service` = `systemctl start thermo.service`. Recovery waits while dpkg's frontend lock is held
+`systemd-sysusers`, `daemon-reload` and `deb-systemd-invoke restart thermo.service`);
+`start_service` = `systemctl start thermo.service`. **There is no uninstall** (review round 3): dpkg
+installs a lower version directly (its `downgrade` force is on by default; it only warns
+"downgrading"), so a rollback, an undo and a recovery are always a plain `dpkg -i` of the retained
+package, and the Linux updater never removes the package (`Effects::uninstall_fallback` is false;
+the shared transaction's uninstall + reinstall fallback is for MSIs that refuse a downgrade). What
+could refuse such a `dpkg -i` is the target package's own `preinst`: Thermo's packages ship none
+(`build-deb.sh` refuses to build one; `tests/packaging.rs` checks it and that the upgrade/downgrade
+branches of the other scripts succeed). A downgrade target that does ship a `preinst` is refused in
+the transaction's package verification — journaled, before dpkg runs — and the run ends `aborted`
+(1) with the installed build untouched. Recovery waits while dpkg's frontend lock is held
 (apt running). Every phase is durable before the next step; recovery inspects what dpkg reports as
 installed, so every step is idempotent.
 
@@ -1255,10 +1263,10 @@ and `--unattended` honouring `remote-updates = no` while a manual apply still in
 builds the real `thermo` CLI (`THERMO_SIM_CLI`) and installs it into every simulation root, so the
 recovery runner is the real binary. Round 2 cases: an orphan marker (crash after it, before the
 first journal) cleared by the entry point, corrupt and unreadable journals keeping it; recovery with
-an invalid default or `update.conf` feed; and a rollback whose target refuses the downgrade (fixture
-file `usr/share/thermo/sim-refuses-downgrade`), crashed right after the uninstall fallback removed
-the package's CLI and daemon, recovered at "boot" from the updater's own units in the simulation
-root's `/etc/systemd/system` (the boot cases now read those generated units, not package files).
+an invalid default or `update.conf` feed; the boot cases read the updater's own units generated in
+the simulation root's `/etc/systemd/system`. Round 3: a rollback target that ships a `preinst` is
+refused, journaled, with dpkg untouched (it replaces round 2's "survives the uninstall fallback"
+case: the updater no longer removes the package).
 
 Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
 `exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now

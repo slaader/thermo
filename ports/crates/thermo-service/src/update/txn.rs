@@ -184,6 +184,12 @@ pub trait Effects {
     fn install(&self, package: &Path, j: &Journal, step: &str) -> Result<(), String>;
     /// `msiexec /x <package>` (the undo fallback when a package refuses the downgrade).
     fn uninstall(&self, package: &Path, j: &Journal, step: &str) -> Result<(), String>;
+    /// Whether a refused downgrade may fall back to uninstall + install. Windows: yes (an MSI can
+    /// refuse a downgrade). Linux: no — dpkg installs a lower version directly and the updater
+    /// never removes the package (review round 3), so a failed install is just a failed step.
+    fn uninstall_fallback(&self) -> bool {
+        true
+    }
     /// The collector service is running (started if the package left it stopped).
     fn start_service(&self, j: &Journal) -> Result<(), String>;
     /// None = `want` is installed and healthy; otherwise the reason.
@@ -639,7 +645,7 @@ impl<'a> Transaction<'a> {
             )
         });
         let downgrade = now.as_ref().is_none_or(|v| want.build < v.build);
-        if !downgrade {
+        if !downgrade || !self.effects.uninstall_fallback() {
             return Err(Step::Failed(why));
         }
         self.effects.log(&format!(

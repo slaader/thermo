@@ -35,9 +35,9 @@ struct Pkg {
     deb_version: Option<String>,
     /// The package ships a `usr/bin/thermo` that cannot run (exit 127).
     broken_cli: bool,
-    /// Installing it over a newer build fails (the simulated dpkg honours
-    /// `usr/share/thermo/sim-refuses-downgrade`), forcing the transaction's uninstall fallback.
-    refuse_downgrade: bool,
+    /// The package ships a `preinst` (one that would refuse a downgrade). Thermo's packages never
+    /// do; the updater refuses such a rollback target (review round 3).
+    preinst: bool,
 }
 
 fn pkg(version: &'static str, build: i64) -> Pkg {
@@ -48,7 +48,7 @@ fn pkg(version: &'static str, build: i64) -> Pkg {
         keys: None,
         deb_version: None,
         broken_cli: false,
-        refuse_downgrade: false,
+        preinst: false,
     }
 }
 
@@ -108,7 +108,7 @@ impl Case {
     fn build_deb(&self, p: &Pkg) -> PathBuf {
         let tree = self.dir.join(format!(
             "pkg-{}-{:?}-{}-{}",
-            p.build, p.daemon as u8, p.broken_cli, p.refuse_downgrade
+            p.build, p.daemon as u8, p.broken_cli, p.preinst
         ));
         let _ = std::fs::remove_dir_all(&tree);
         let bin = tree.join("usr/libexec/thermo");
@@ -135,8 +135,14 @@ impl Case {
         std::fs::write(&d, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if p.refuse_downgrade {
-            std::fs::write(tree.join("usr/share/thermo/sim-refuses-downgrade"), "").unwrap();
+        if p.preinst {
+            let pre = tree.join("DEBIAN/preinst");
+            std::fs::write(
+                &pre,
+                "#!/bin/sh\nif [ \"$1\" = upgrade ]; then echo refusing >&2; exit 1; fi\nexit 0\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&pre, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         if p.broken_cli {
             let cli = tree.join("usr/bin/thermo");
@@ -166,7 +172,7 @@ impl Case {
         .unwrap();
         let out = self.dir.join(format!(
             "thermo-{}-{}-{}-{}.deb",
-            p.build, p.daemon as u8, p.broken_cli, p.refuse_downgrade
+            p.build, p.daemon as u8, p.broken_cli, p.preinst
         ));
         sh(Command::new("dpkg-deb")
             .args(["--root-owner-group", "-Zxz", "--build"])
@@ -931,14 +937,15 @@ fn boot(c: &Case, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Review round 2, finding 8: a transaction can remove the package (the downgrade fallback) or
-/// install one without recovery units; the recovery registration must survive both, so a crash
-/// right after the removal is still recovered at boot.
-fn recovery_survives_package_removal() -> Result<(), String> {
-    let c = Case::new("removal");
+/// Review round 3 (simplification): rollback and downgrade are a plain `dpkg -i` of the retained
+/// package and the package is never removed. A target that ships a `preinst` (which could refuse a
+/// downgrade; Thermo's packages ship none) is refused inside the journaled transaction before dpkg
+/// is touched.
+fn rollback_target_with_a_preinst_is_refused() -> Result<(), String> {
+    let c = Case::new("preinst");
     c.install_initial(&pkg("0.17.1", 100));
     c.publish(&Pkg {
-        refuse_downgrade: true,
+        preinst: true,
         ..pkg("0.17.1", 100)
     });
     c.publish(&pkg("0.18.0", 101));
@@ -948,28 +955,28 @@ fn recovery_survives_package_removal() -> Result<(), String> {
         r.result == "installed" && c.installed() == Some(101),
         &format!("101: {r:?}"),
     )?;
-    // The rollback target refuses the downgrade: the transaction removes the package first; it
-    // crashes right after the removal.
-    let o = ApplyOptions {
-        faults: Faults::parse("crash-after:uninstall").unwrap(),
-        ..opts()
-    };
-    let r = run::rollback(&s, None, &o, &quiet);
+    let log_before = std::fs::read_to_string(c.layout().log_file())
+        .unwrap_or_default()
+        .len();
+    let r = run::rollback(&s, None, &opts(), &quiet);
     check(
-        r.message.contains("simulated crash after uninstall"),
-        &format!("crash: {r:?}"),
+        r.result == "aborted" && r.exit_code == 1 && r.message.contains("preinst"),
+        &format!("refused, journaled: {r:?}"),
     )?;
-    check(c.installed().is_none(), "no package is installed")?;
+    let log = std::fs::read_to_string(c.layout().log_file()).unwrap_or_default();
     check(
-        !c.layout().cli().exists() && !c.layout().daemon().exists(),
-        "the package's CLI and daemon are gone",
+        !log[log_before..].contains("dpkg-deb -x") && !log[log_before..].contains("uninstall"),
+        "dpkg was not touched for the refused target, and nothing was removed",
     )?;
-    boot(&c, "after removal")?;
     check(
-        c.installed() == Some(101),
-        "101 reinstalled by the recovery",
+        c.installed() == Some(101) && c.running_build() == Some(101),
+        "101 stays",
     )?;
-    check(c.running_build() == Some(101), "and running")?;
+    check(!c.pending(), "the journal is terminal")?;
+    check(
+        !c.layout().recovery_marker().exists(),
+        "no recovery left armed",
+    )?;
     Ok(())
 }
 
@@ -1299,8 +1306,8 @@ fn main() {
             recovery_does_not_need_a_valid_feed,
         ),
         (
-            "recovery survives the package's removal (downgrade fallback) and reboot",
-            recovery_survives_package_removal,
+            "rollback target with a preinst is refused, journaled, dpkg untouched",
+            rollback_target_with_a_preinst_is_refused,
         ),
         (
             "interrupted update recovered by the boot/failure entry point, not a manual call",

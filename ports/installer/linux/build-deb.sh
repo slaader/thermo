@@ -79,6 +79,9 @@ if [[ -n $FEED ]]; then printf '%s\n' "$FEED" > "$STAGE/feed.txt"; install -m 06
 install -m 0644 "$L/update.conf" "$P/etc/thermo/update.conf"
 printf '/etc/thermo/update.conf\n' > "$P/DEBIAN/conffiles"
 install -m 0755 "$L"/debian/postinst "$L"/debian/prerm "$L"/debian/postrm "$P/DEBIAN/"
+# The updater installs a lower build directly with dpkg -i and never removes the package (rollback,
+# recovery): Thermo packages never ship a preinst, which could refuse that downgrade.
+[[ ! -e "$P/DEBIAN/preinst" ]] || die "Thermo packages never ship a preinst (it could refuse a downgrade)"
 # Justified lintian overrides (each explained in the file).
 install -d -m 0755 "$P/usr/share/lintian/overrides"
 install -m 0644 "$L/debian/lintian-overrides" "$P/usr/share/lintian/overrides/thermo"

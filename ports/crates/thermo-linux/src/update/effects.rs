@@ -100,6 +100,20 @@ pub fn deb_fields(pkg: &Path) -> Result<(String, String, String), String> {
     Ok(f)
 }
 
+/// Whether a `.deb` has a `preinst` maintainer script (`dpkg-deb -I <deb> preinst`).
+pub fn has_preinst(pkg: &Path) -> Result<bool, String> {
+    let mut c = command(DPKG_DEB);
+    c.arg("-I").arg(pkg).arg("preinst");
+    let (ok, _, err) = run(c, Duration::from_secs(60))?;
+    if ok {
+        return Ok(true);
+    }
+    if err.contains("contains no control component") {
+        return Ok(false);
+    }
+    Err(format!("dpkg-deb -I: {}", err.trim()))
+}
+
 /// The package carries exactly the name, version and architecture of `want`.
 pub fn check_deb(pkg: &Path, want: &InstalledVersion) -> Result<(), String> {
     let (p, v, a) = deb_fields(pkg)?;
@@ -396,27 +410,28 @@ impl Effects for LinuxEffects<'_> {
             return Err(format!("{} is not the stored package", package.display()));
         }
         self.store.verify_integrity(&s)?;
-        check_deb(package, want)
+        check_deb(package, want)?;
+        // A lower build is installed directly with `dpkg -i` and the package is never removed
+        // (review round 3). A `preinst` could refuse that downgrade; Thermo's packages ship none,
+        // so such a target is refused here — inside the journaled transaction, before dpkg runs.
+        let downgrade = self.installed().is_some_and(|i| want.build < i.build);
+        if downgrade && has_preinst(package)? {
+            return Err(format!(
+                "build {}'s package ships a preinst, which could refuse a downgrade; Thermo installs a lower build only directly with dpkg -i and never removes the package, so it is not installed",
+                want.build
+            ));
+        }
+        Ok(())
+    }
+
+    /// dpkg installs a lower version directly; the updater never removes the package.
+    fn uninstall_fallback(&self) -> bool {
+        false
     }
 
     fn install(&self, package: &Path, _j: &Journal, step: &str) -> Result<(), String> {
         if self.simulate() {
             let root = &self.s.layout.root;
-            // A fixture package can refuse a downgrade, as a real package's preinst may: it
-            // drives the transaction's uninstall fallback.
-            let mut list = command(DPKG_DEB);
-            list.arg("-c").arg(package);
-            let (_, contents, _) = run(list, Duration::from_secs(60))?;
-            let (_, v, _) = deb_fields(package)?;
-            let target = linux_feed::parse_deb_version(&v).map(|x| x.1).unwrap_or(0);
-            if contents.contains("usr/share/thermo/sim-refuses-downgrade")
-                && self.sim_installed().is_some_and(|i| i.build > target)
-            {
-                self.s.log(&format!(
-                    "{step}: the package refuses the downgrade (simulation)"
-                ));
-                return Err("the package refuses the downgrade (simulated preinst)".into());
-            }
             let mut c = command(DPKG_DEB);
             c.arg("-x").arg(package).arg(root);
             let (ok, out, err) = run(c, Duration::from_secs(300))?;
@@ -455,30 +470,12 @@ impl Effects for LinuxEffects<'_> {
         }
     }
 
-    /// The downgrade fallback: remove (not purge) the package, keeping conffiles and state.
+    /// Not used on Linux: the updater never removes the package (`uninstall_fallback` is false),
+    /// so a dpkg removal can only be someone else's deliberate one (review round 3).
     fn uninstall(&self, _package: &Path, _j: &Journal, step: &str) -> Result<(), String> {
-        if self.simulate() {
-            // Like dpkg --remove: the record, the daemon (stopped) and the package's files go.
-            let l = &self.s.layout;
-            if let Some(old) = read_json::<SimService>(&l.sim_service(), 4096) {
-                if alive(old.pid) && is_sim_daemon(old.pid, &l.root) {
-                    unsafe { libc::kill(old.pid as libc::pid_t, libc::SIGKILL) };
-                }
-            }
-            for f in [l.sim_installed(), l.sim_service(), l.cli(), l.daemon()] {
-                let _ = std::fs::remove_file(f);
-            }
-            return Ok(());
-        }
-        let mut c = dpkg_for_transaction();
-        c.args(["--remove", linux_feed::PACKAGE]);
-        let (ok, out, err) = run(c, Duration::from_secs(300))?;
-        self.log_output(&format!("{step}: dpkg --remove"), ok, &out, &err);
-        if ok {
-            Ok(())
-        } else {
-            Err(format!("dpkg --remove failed: {}", err.trim()))
-        }
+        Err(format!(
+            "{step}: the Linux updater never removes the package"
+        ))
     }
 
     fn start_service(&self, _j: &Journal) -> Result<(), String> {

@@ -80,6 +80,12 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     them cannot delete them; the updater marks its own dpkg runs (`THERMO_UPDATE_TRANSACTION=1`),
     and only a deliberate `apt remove`/`purge` cancels a pending recovery, under the update lock
     (finding 8).
+- **Linux review round 3** (`Reports/ports/review-phase4-linux-round3-sol.md`; mapping in
+  `Reports/ports/phase4-linux-headless.md`, "Round 3 fixes") — a simplification:
+  - Rollback, undo and recovery are a plain `dpkg -i` of the retained package; the Linux updater
+    never removes the package (no uninstall/downgrade fallback). Thermo packages ship no `preinst`
+    (`build-deb.sh` refuses one; tested), and a downgrade target that ships one is refused inside
+    the journaled transaction before dpkg runs.
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.
