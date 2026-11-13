@@ -456,13 +456,35 @@ shows the state, with details in the tooltip:
 | error | `exclamationmark.arrow.triangle.2.circlepath`, red | "Chyba aktualizace: <reason>" |
 
 **Clicking it** (or choosing the app menu item **Zkontrolovat aktualizace…** /
-**Aktualizovat na 0.7.2 (build 101)…**, which uses the same code path, `UpdateMonitor.userAction()`)
-checks the feed right away:
-- if a newer build is offered, it asks first (since 0.7.3): "Je k dispozici nová verze 0.7.3
-  (build 102)" with the installed version and the buttons **Ano** / **Zrušit** (a sheet on the main
-  window, or an app-modal alert when it is closed). **Ano** starts the update through the same
-  coordinator as `thermo update`; **Zrušit** leaves the icon in the "update available" state. Thermo
-  restarts, and a failed start rolls back automatically. Just before the coordinator starts, the GUI
+**Aktualizovat na 0.7.2 (build 101)…**, or **Aktualizovat Macy…** in Settings → Hosts) opens the
+**update center** (since 0.16, `Sources/ThermoApp/UpdateCenter.swift`; logic in
+`ThermoCore/UpdatePlan.swift`). It is a popover at the icon (the main window is opened first if it is
+closed). It checks this Mac's feed right away and lists one line per Mac:
+
+| line | when | ticked by default |
+| --- | --- | --- |
+| this Mac, "update to X" | the feed offers a newer build it will install | yes |
+| this Mac, "up to date" / refusal reason / "check failed" / "not set up" | otherwise (quarantined builds and stale feeds are never shown as up to date) | not selectable |
+| another Mac, "available: X" | connected, Thermo ≥ 0.14, and its build (from the connection's `ready` reply) is older than the feed build | yes |
+| another Mac, "up to date" | same or newer build | not selectable |
+| Thermo for Windows / Linux, or any host while this Mac's check failed | it has its own feed, so its build cannot be compared | selectable, not ticked |
+| "older than 0.14" | it would drop the connection on the request | not selectable |
+| "offline" | no snapshot for 80 s | not selectable |
+
+The platform comes from `HostInfo.os` of the host's snapshots (`HostPlatform.classify`): a Mac sends
+`ProcessInfo.operatingSystemVersionString` ("Version 27.2 (Build …)"). The button reads **Aktualizovat**
+for one ticked line, **Aktualizovat vše (n)** when every line that needs an update is ticked (optional
+extras such as a Windows host do not change that), and **Aktualizovat vybrané (n)** otherwise. While the
+center is open its lines are rebuilt every second, so a host that connects or reports a new build appears
+without reopening it.
+
+**Update** runs a round: every ticked host first gets the share request `update` (see *Unattended
+installs* below; 45 s timeout, each line shows "asking…" and then the reply), and only when all have
+answered, this Mac installs (`UpdateMonitor.installNow`, logged as `gui: install of <version> (update
+center)`) through the same coordinator as `thermo update`. Thermo restarts, and a failed start rolls back
+automatically. A host that answered `started` turns into "updated to X" once it reconnects with a newer
+build; that line is kept for 10 minutes if the center is reopened meanwhile. Closing the popover does not
+stop a round. Just before the coordinator starts, the GUI
   stores `reopenMainAfterUpdate` (a timestamp), `reopenMainRunID` (the run id) and `reopenMainBuild`
   (the expected build) in its defaults. An app launched while the mark is under 30 minutes old,
   although started as a `--background` LaunchAgent, reopens the main window and works out the outcome
@@ -472,10 +494,13 @@ checks the feed right away:
   it clears the mark and says "Thermo aktualizováno na …" or "Aktualizace se nedokončila (…); Thermo
   běží ve verzi …". A candidate killed by a rollback leaves the mark for the restored app, which
   reopens the window and reports the failure. Without an outcome the mark stays until it expires. A failed start clears the mark. `thermo update` never asks and
-  never reopens the window;
-- otherwise it shows a brief non-modal message, "Thermo je aktuální" or the refusal reason
-  (`Updater.explain`, e.g. quarantined or stale feed), and does nothing else. The message is a
-  transient popover at the icon, or a small HUD when the main window is closed.
+  never reopens the window.
+
+Until 0.15 a click asked "Je k dispozici nová verze … Ano / Zrušit" for this Mac alone and **Update All
+Macs** was a separate menu item with a summary alert; both are replaced by the center.
+
+`Thermo --render-update-center <dir>` (test hook) draws the center offscreen for fixed situations into
+`<dir>/update-center-*.png` and exits; it runs before the instance lock and touches nothing.
 
 Errors (check failed, update not installed) set the error state and show the same kind of brief
 message. Every state change is logged to `~/Library/Logs/Thermo/update.log` as
@@ -491,10 +516,11 @@ again, so neither can loop. The main window is reopened after the restart only i
 - **Automatic install**: Settings → General → "Install new versions automatically" (`autoUpdate`,
   off by default). The scheduled check (2 minutes after launch, then every 4 hours) installs what it
   finds. A check started by a click still asks.
-- **Update All Macs** (app menu, Settings → Hosts). The Mac where it is chosen sends the request
-  `update` to every paired Mac over the existing share connection, shows one line per Mac with what
-  it answered, and then updates itself last, because its own restart would end the round. The asked
-  Mac answers with `UpdateReply.state`:
+- **Update All Macs**, since 0.16 the update center above (update icon, app menu, Settings → Hosts).
+  The Mac where it is used sends the request `update` to every ticked host over the existing share
+  connection, shows on each line what it answered, and then updates itself last, because its own
+  restart would end the round. The asked Mac answers with `UpdateReply.state` (a bare `busy` message
+  from the 20 s throttle is shown as `busy`):
 
   | state | meaning |
   | --- | --- |

@@ -4,9 +4,9 @@ import ThermoCore
 extension AppDelegate {
  func setupPeers(){
   for invite in config.peers{
-   if let old=remotePeers[invite.hostID]{if old.invite.token==invite.token && old.invite.pin==invite.pin && old.invite.hostname==invite.hostname && old.invite.port==invite.port{continue};old.onSnapshot=nil;old.onState=nil;old.onHistory=nil;if old.invite.token != invite.token{old.revoke{_ in old.stop()}}else{old.stop()};remotePeers.removeValue(forKey:invite.hostID);remoteViews.removeValue(forKey:invite.hostID);remoteSnapshots.removeValue(forKey:invite.hostID);remoteAt.removeValue(forKey:invite.hostID);remoteStates.removeValue(forKey:invite.hostID);remoteVersions.removeValue(forKey:invite.hostID)}
+   if let old=remotePeers[invite.hostID]{if old.invite.token==invite.token && old.invite.pin==invite.pin && old.invite.hostname==invite.hostname && old.invite.port==invite.port{continue};old.onSnapshot=nil;old.onState=nil;old.onHistory=nil;if old.invite.token != invite.token{old.revoke{_ in old.stop()}}else{old.stop()};remotePeers.removeValue(forKey:invite.hostID);remoteViews.removeValue(forKey:invite.hostID);remoteSnapshots.removeValue(forKey:invite.hostID);remoteAt.removeValue(forKey:invite.hostID);remoteStates.removeValue(forKey:invite.hostID);remoteVersions.removeValue(forKey:invite.hostID);remoteOS.removeValue(forKey:invite.hostID)}
    let peer=RemotePeer(invite),presentation=RemotePresentation();remotePeers[invite.hostID]=peer;remoteViews[invite.hostID]=presentation
-   peer.onSnapshot={ [weak self] value,age in guard let self else{return};self.remoteSnapshots[invite.hostID]=presentation.snapshot(value,age:age);self.remoteAt[invite.hostID]=ContinuousTime.now;self.widgetCache.accept(value,sourceAge:age);if self.selectedHost==invite.hostID{self.latest=self.remoteSnapshots[invite.hostID]!;self.panels.forEach{$0.canvas.update(self.latest)};self.resolveProcessRoute();self.watchFocus(self.latest)} }
+   peer.onSnapshot={ [weak self] value,age in guard let self else{return};self.remoteSnapshots[invite.hostID]=presentation.snapshot(value,age:age);self.remoteAt[invite.hostID]=ContinuousTime.now;self.remoteOS[invite.hostID]=value.host.os;self.widgetCache.accept(value,sourceAge:age);if self.selectedHost==invite.hostID{self.latest=self.remoteSnapshots[invite.hostID]!;self.panels.forEach{$0.canvas.update(self.latest)};self.resolveProcessRoute();self.watchFocus(self.latest)} }
    peer.onHistory={ [weak self] h in presentation.history(h);if self?.selectedHost==invite.hostID{self?.panels.forEach{$0.canvas.needsDisplay=true}} }
    peer.onState={ [weak self] text in self?.remoteStates[invite.hostID]=text }
    peer.onVersion={ [weak self] version,build in self?.remoteVersions[invite.hostID]=(version,build) }
@@ -30,51 +30,9 @@ extension AppDelegate {
   state.notice=(tr("Proces \(f.name) (PID \(key.pid)) skončil v \(at) — zobrazuji celý Mac.","Process \(f.name) (PID \(key.pid)) ended at \(at) — showing the whole Mac."),ContinuousTime.now+10)
   state.process=nil;state.processName=nil;processChanged();updateControls();panels.forEach{$0.canvas.needsDisplay=true}
  }
- /// App menu and Settings → Hosts (since 0.14): asks every paired Mac to run its own update, shows what
- /// each one answered, then updates this Mac last (its restart would end the round).
- @objc func updateAllMacs(){
-  let en=L.language=="en"
-  guard !updatingAll else{return}
-  let ask=NSAlert()
-  ask.messageText=en ? "Update Thermo on all Macs?":"Aktualizovat Thermo na všech Macích?"
-  ask.informativeText=en ? "This Mac and every Mac listed in Settings → Hosts check for a newer version and install it. Thermo restarts for a moment on each Mac that updates.":"Tento Mac a každý Mac v Nastavení → Hostitelé zkontroluje novější verzi a nainstaluje ji. Na každém Macu, který se aktualizuje, se Thermo na chvíli restartuje."
-  ask.addButton(withTitle:en ? "Update All":"Aktualizovat vše");ask.addButton(withTitle:en ? "Cancel":"Zrušit")
-  NSApp.activate(ignoringOtherApps:true);guard ask.runModal() == .alertFirstButtonReturn else{return}
-  updatingAll=true
-  var answers:[String:String]=[:];let group=DispatchGroup()
-  for invite in config.peers{
-   let supported=RemoteUpdate.supported(build:remoteVersions[invite.hostID]?.build)
-   guard supported != false,let peer=remotePeers[invite.hostID] else{answers[invite.hostID]=RemoteUpdate.summary(reply:nil,supported:supported,english:en);continue}
-   group.enter();var r=Subscription();r.type="update";r.cadenceMS=0
-   // The other Mac checks its feed before it answers; done(nil) after 45 s or on a dropped connection.
-   peer.request(r,timeout:45){m in answers[invite.hostID]=RemoteUpdate.summary(reply:m?.update,supported:supported,english:en);group.leave()}
-  }
-  group.notify(queue:.main){[weak self] in
-   guard let self else{return}
-   let finish:(String,Updater.Check?)->Void={[weak self] own,check in
-    guard let self else{return}
-    self.updatingAll=false
-    let lines=[PrivateFiles.computerName+" ("+(en ? "this Mac":"tento Mac")+"): "+own]+self.config.peers.map{$0.name+": "+(answers[$0.hostID] ?? "?")}
-    let a=NSAlert();a.messageText=en ? "Update all Macs":"Aktualizace všech Maců";a.informativeText=lines.joined(separator:"\n");a.addButton(withTitle:en ? "OK":"Hotovo")
-    NSApp.activate(ignoringOtherApps:true);a.runModal()
-    if let check{self.updates.installUnattended(check,why:"update all Macs")}
-   }
-   guard self.updates.configured else{finish(RemoteUpdate.summary(reply:UpdateReply(state:.unconfigured),supported:true,english:en),nil);return}
-   guard !self.updates.busy else{finish(RemoteUpdate.summary(reply:UpdateReply(state:.busy),supported:true,english:en),nil);return}
-   self.updates.check{r in
-    let v=AppVersion.current
-    switch r{
-    case .failure(let e):finish(RemoteUpdate.summary(reply:UpdateReply(state:.failed,message:UpdateMonitor.reason(e)),supported:true,english:en),nil)
-    case .success(let c):
-     switch c.decision{
-     case .available:finish((en ? "updates to \(c.offered) when you close this message":"aktualizuje se na \(c.offered) po zavření této zprávy"),c)
-     case .upToDate:finish(RemoteUpdate.summary(reply:UpdateReply(state:.upToDate,installedVersion:v.version,installedBuild:v.build),supported:true,english:en),nil)
-     default:finish(RemoteUpdate.summary(reply:UpdateReply(state:.refused,message:Updater.explain(c)),supported:true,english:en),nil)
-     }
-    }
-   }
-  }
- }
+ /// Settings → Hosts. Since 0.16 "Update All Macs" is the update center: the same hosts, each with a
+ /// checkbox, opened at the update icon of the main window.
+ @objc func updateAllMacs(){openUpdateCenter()}
  @objc func changeAutoUpdate(_ sender:NSButton){defaults.set(sender.state == .on,forKey:UpdateMonitor.autoKey)}
  @objc func changeRemoteUpdates(_ sender:NSButton){defaults.set(sender.state == .on,forKey:UpdateMonitor.remoteKey)}
  func refreshAge(){guard selectedHost != config.hostID,var value=remoteSnapshots[selectedHost],let received=remoteAt[selectedHost],ContinuousTime.now-received>1 else{return};value.remoteAge=(value.remoteAge ?? 0)+(ContinuousTime.now-received);value.sourceStatus=remoteStates[selectedHost] ?? "Připojování…";latest=value;panels.forEach{$0.canvas.update(value)}}

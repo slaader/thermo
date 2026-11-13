@@ -1137,9 +1137,8 @@ enum UpdateUIState:Equatable{
 }
 
 /// Polls the feed (2 min after launch, then every 4 h) and drives the toolbar icon and the
-/// "Aktualizovat" menu item. Both call `userAction()`: check now, and if a newer build is offered
-/// install it at once through the same coordinator as `thermo update` (no confirmation dialog);
-/// otherwise post a brief non-modal message ("Thermo je aktuální" or the refusal reason).
+/// "Aktualizovat" menu item. Since 0.16 both open the update center (UpdateCenter.swift), which checks
+/// through `check` and installs through `installNow`, the same coordinator as `thermo update`.
 final class UpdateMonitor {
  static let interval:TimeInterval=4*3600
  private(set) var available:Updater.Check?
@@ -1148,8 +1147,6 @@ final class UpdateMonitor {
  var onChange:(()->Void)?
  /// Brief non-modal message (popover at the toolbar icon, or a small HUD when the main window is closed).
  var onMessage:((String)->Void)?
- /// Asks the user whether to install the offered version now (Yes / Cancel); the closure reports the answer.
- var confirm:((Updater.Check,@escaping (Bool)->Void)->Void)?
  /// Set just before the coordinator starts from the GUI, so the relaunched app (a --background
  /// LaunchAgent) reopens the main window instead of seeming to vanish. Honoured for 30 min. The mark
  /// names the run and the expected build and is cleared only once the outcome is known, so it survives
@@ -1312,29 +1309,11 @@ final class UpdateMonitor {
   case .error(let r):return (en ? "Update error: ":"Chyba aktualizace: ")+r
   }
  }
- /// Toolbar icon and menu item.
- func userAction(){
-  guard !busy else{return}
-  guard configured else{
-   let m=en ? "Updates are not configured (defaults write cz.sgdovin.Thermo updateFeedURL <url>)":"Aktualizace nejsou nastavené (defaults write cz.sgdovin.Thermo updateFeedURL <url>)"
-   set(.error(m));onMessage?(m);return
-  }
-  check{[weak self] r in
-   guard let self else{return}
-   switch r{
-   case .failure(let e):self.onMessage?((self.en ? "Update check failed: ":"Kontrola aktualizací selhala: ")+Self.reason(e))
-   case .success(let c):
-    switch c.decision{
-    case .available:
-     // Ask first; with no confirm handler (tests, headless) nothing is installed from a click.
-     guard let confirm=self.confirm else{self.onMessage?(self.tooltip);return}
-     confirm(c){[weak self] yes in if yes{self?.install(c,reopen:true)}}
-    case .upToDate:self.onMessage?((self.en ? "Thermo is up to date":"Thermo je aktuální")+" — \(c.installed.version) (build \(c.installed.build))")
-    // Quarantined builds, stale feeds etc. are refused for a reason; never present them as "up to date".
-    default:self.onMessage?(Updater.explain(c))
-    }
-   }
-  }
+ /// The update center's Update button (the user ticked this Mac): installs at once and reopens the
+ /// main window after the restart.
+ func installNow(_ c:Updater.Check,why:String){
+  Updater.log(Updater.Settings(args:CLIArgs()),"gui: install of \(c.offered) (\(why))")
+  install(c,reopen:true)
  }
  /// Starts the update coordinator right away. On success the coordinator restarts this
  /// LaunchAgent (ending this process); anything else is shown in the icon and a brief message.

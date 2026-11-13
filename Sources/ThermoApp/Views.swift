@@ -136,6 +136,8 @@ final class MonitorCanvas:NSView {
  private var visibleRows=8
  private var selectedColorCache:NSColor?
  var onCoreClose:(()->Void)?
+ /// Right-click or Control-click on a process row (since 0.16): the app builds the menu for that row.
+ var onProcessMenu:((OwnerKey,String,NSRect)->NSMenu?)?
  var lastCPUms=0.0
  init(kind:Kind,state:ViewState,size:NSSize) {
   self.kind=kind;self.state=state;super.init(frame:NSRect(origin:.zero,size:size))
@@ -413,7 +415,16 @@ final class MonitorCanvas:NSView {
   case .core:detail(NSRect(x:0,y:30,width:bounds.width,height:bounds.height-30))
   }
  }
+ override func menu(for event:NSEvent)->NSMenu? {
+  let p=convert(event.locationInWindow,from:nil)
+  // Inside the core bubble only its own rows count, as for a click.
+  let inBubble=kind == .dashboard && coreID != nil && bubbleRect?.contains(p)==true
+  guard let hit=(inBubble ? bubbleRowHits:rowHits).first(where:{$0.0.contains(p)}) else{return nil}
+  lastInteraction=thermo_now_ns()
+  return onProcessMenu?(hit.1,hit.2,hit.0)
+ }
  override func mouseDown(with event:NSEvent) {
+  if event.modifierFlags.contains(.control),let menu=menu(for:event){NSMenu.popUpContextMenu(menu,with:event,for:self);return}
   let p=convert(event.locationInWindow,from:nil);lastInteraction=thermo_now_ns()
   if kind == .dashboard,coreID != nil,let bubble=bubbleRect,bubble.contains(p){
    // The bubble covers the dashboard: only its own controls react.
@@ -858,7 +869,7 @@ extension MonitorCanvas {
    rowHits.append((hit,row.key,row.name))
   }
   if rows.isEmpty{label(snapshot.traceAvailable ? tr("Sbírám první interval…","Collecting the first interval…") : snapshot.traceStatus,x0,top+12,12,t.muted,width:r.width-36)}
-  label(tr("¹ jádra: 1,00 = 100 % jednoho jádra · ≥ = známé minimum · ² čas ve frontách GPU (odhad), 100 % = jedna GPU-sekunda za sekundu · ³ fyzická paměť teď, — = cizí proces · klik na řádek zvýrazní proces","¹ cores: 1.00 = 100 % of one core · ≥ = known minimum · ² GPU queue time (estimate), 100 % = one GPU-second per second · ³ physical memory now, — = another user's process · click a row to highlight the process"),x0,r.maxY-22,10,t.muted,width:r.width-36)
+  label(tr("¹ jádra: 1,00 = 100 % jednoho jádra · ≥ = známé minimum · ² čas ve frontách GPU (odhad), 100 % = jedna GPU-sekunda za sekundu · ³ fyzická paměť teď, — = cizí proces · klik = zvýraznit, pravé tlačítko = akce","¹ cores: 1.00 = 100 % of one core · ≥ = known minimum · ² GPU queue time (estimate), 100 % = one GPU-second per second · ³ physical memory now, — = another user's process · click = highlight, right-click = actions"),x0,r.maxY-22,10,t.muted,width:r.width-36)
  }
  private func footer(_ y:CGFloat){
   let t=theme,h=snapshot.hardware

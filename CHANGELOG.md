@@ -5,6 +5,39 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.16.0] - 2026-11-13 (build 118)
+
+### Added
+- **Update center: one place to update this Mac and the other Macs.** The update icon in the main window
+  (also the app menu's Check for Updates… and Settings → Hosts → Update Macs…) now checks the feed and
+  opens a panel with this Mac and every paired host, each with its Thermo version and whether it is
+  behind the newest build. Macs that need the update are ticked; tick or untick each one, and the button
+  says **Update**, **Update Selected (n)** or **Update All (n)** when every Mac that needs it is ticked.
+  The other Macs are asked first (each installs only signed builds from its own feed, as with Update All
+  Macs in 0.14), this Mac installs last because its restart closes the window. Each line shows its
+  progress and turns into "updated to …" when that Mac comes back with the new build. A Thermo for
+  Windows or Linux host has its own feed, so it is offered but not ticked; a Mac older than 0.14 or one
+  that is offline is listed but cannot be ticked. This replaces the Yes/Cancel question for this Mac
+  alone and the separate Update All Macs menu item with its summary alert.
+- **Right-click menu in the process table.** Right-click (or Control-click) a process: **Show Details…**
+  (path, parent, user, start time and uptime, arguments, threads, total CPU time, memory, app bundle),
+  **Highlight Process**, **Copy** (name, PID, path, command line). For a process of this Mac also
+  **Bring to Front** and **Hide** for apps, **Show in Finder**, **Sample Process (3 s)** (`/usr/bin/sample`,
+  the report is saved in `~/Library/Logs/Thermo` and opened), **Quit…**, **Force Quit…** and
+  **Suspend…** / **Resume**.
+  - An app gets the same Quit and Force Quit as from the Dock; any other process gets SIGTERM, SIGKILL,
+    SIGSTOP or SIGCONT. Quit, Force Quit and Suspend ask first. If a quit process is still running after
+    4 s, the banner says so and points to Force Quit.
+  - Every action first checks that the PID still has the start time the row was recorded with, so a PID
+    reused by another process is never hit.
+  - A process of another user (root, `_windowserver`, …) can be signalled only after the administrator
+    password, as in Activity Monitor; the command checks the start time again after the password is
+    entered. Thermo's root update helper and its sudoers rule are not used for this.
+  - `kernel_task`, `launchd`, `WindowServer`, `loginwindow` and Thermo itself are never offered (quitting
+    them logs you out or hangs the Mac).
+  - A remote Mac's processes get details, highlight and copy only; quitting them from another Mac is not
+    possible.
+
 ## [0.15.3] - 2026-11-13 (build 117)
 
 ### Fixed

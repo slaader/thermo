@@ -127,7 +127,13 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var remoteAt:[String:Double]=[:]
  /// Thermo version and build each paired Mac reported when it connected.
  var remoteVersions:[String:(version:String?,build:Int?)]=[:]
- var updatingAll=false
+ /// `HostInfo.os` from each paired host's last snapshot: tells a Mac from Thermo for Windows or Linux.
+ var remoteOS:[String:String]=[:]
+ /// Update center (since 0.16, UpdateCenter.swift).
+ let center=UpdateCenterState()
+ var centerPopover:NSPopover?
+ var centerView:UpdateCenterView?
+ var centerTimer:Timer?
  var localLatest=Snapshot()
  var selectedHost=""
  var hostPicker:NSPopUpButton?
@@ -191,7 +197,6 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   buildMenu();buildStatus()
   updates.onChange={[weak self] in self?.refreshUpdateItem()}
   updates.onMessage={[weak self] text in TransientMessage.show(text,anchor:self?.updateButton)}
-  updates.confirm={[weak self] check,answer in self?.confirmUpdate(check,answer)}
   updates.start()
   telemetry.setWindow(seconds:state.seconds);telemetry.setRate(hz:sampleHz)
   // The self-tests measure the trace itself, so they keep it running whatever is on screen.
@@ -212,6 +217,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
  var panels:[PanelController] {Array(widgets.values)+(main.map{[$0]} ?? [])+(core.map{[$0]} ?? [])+(gpuDetail.map{[$0]} ?? [])+(powerDetail.map{[$0]} ?? [])}
  func bind(_ panel:PanelController){
   panel.canvas.onCore={ [weak self] id in self?.showCore(id) }
+  panel.canvas.onProcessMenu={ [weak self,weak canvas=panel.canvas] key,name,rect in guard let self,let canvas else{return nil};return self.processMenu(key,name,rect,canvas) }
   panel.onVisibility={ [weak self] in self?.updateVisibility() }
  }
  func showMain(){
@@ -233,7 +239,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
    let settings=NSButton(title:L.language=="en" ? "Settings…":"Nastavení…",target:self,action:#selector(openSettings));settings.bezelStyle = .rounded;settings.image=NSImage(systemSymbolName:"gearshape",accessibilityDescription:nil);settings.imagePosition = .imageLeading;settings.frame=NSRect(x:228,y:16,width:130,height:30);Glass.style(settings);p.canvas.addSubview(settings)
    let picker=NSPopUpButton(frame:NSRect(x:20,y:16,width:200,height:30),pullsDown:false);picker.target=self;picker.action=#selector(changeHost(_:));p.canvas.addSubview(picker);hostPicker=picker;refreshHosts()
    // Update control, top-right corner (same code path as the app menu item).
-   let upd=UpdateButton(frame:NSRect(x:1148,y:16,width:30,height:30));upd.onClick={[weak self] in self?.updates.userAction()}
+   let upd=UpdateButton(frame:NSRect(x:1148,y:16,width:30,height:30));upd.onClick={[weak self] in self?.openUpdateCenter()}
    p.canvas.addSubview(upd);updateButton=upd;refreshUpdateItem()
    p.canvas.update(latest);updateControls()
   }
@@ -315,22 +321,12 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   appMenu.addItem(withTitle:L.text("Obnovit pozice oken"),action:#selector(resetPositions),keyEquivalent:"").target=self
   appMenu.addItem(withTitle:L.language=="en" ? "Settings…":"Nastavení…",action:#selector(openSettings),keyEquivalent:",").target=self
   let update=appMenu.addItem(withTitle:updates.menuTitle,action:#selector(runUpdate),keyEquivalent:"");update.target=self;updateItem=update
-  appMenu.addItem(withTitle:L.language=="en" ? "Update All Macs…":"Aktualizovat všechny Macy…",action:#selector(updateAllMacs),keyEquivalent:"").target=self
   appMenu.addItem(.separator());appMenu.addItem(withTitle:L.text("Ukončit Thermo"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
   appItem.submenu=appMenu;root.addItem(appItem)
   let windows=NSMenuItem(),menu=NSMenu(title:L.text("Okno"));menu.addItem(withTitle:L.text("Zavřít"),action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w");windows.submenu=menu;root.addItem(windows);NSApp.mainMenu=root
  }
  @objc func openMain(){showMain()}
- @objc func runUpdate(){updates.userAction()}
- /// "A new version is available — update now?" Yes / Cancel; a sheet on the main window when it is open.
- func confirmUpdate(_ c:Updater.Check,_ answer:@escaping (Bool)->Void){
-  let en=L.language=="en",a=NSAlert()
-  a.messageText=en ? "A new version \(c.offered) is available":"Je k dispozici nová verze \(c.offered)"
-  a.informativeText=(en ? "You have \(c.installed.version) (build \(c.installed.build)). Update now?\n\nThermo closes for a moment and reopens when the update is done.":"Teď máš \(c.installed.version) (build \(c.installed.build)). Přeješ si teď aktualizovat?\n\nThermo se na chvíli zavře a po dokončení se znovu otevře.")
-  a.addButton(withTitle:en ? "Yes":"Ano");a.addButton(withTitle:en ? "Cancel":"Zrušit")
-  if let w=main?.window,w.isVisible{a.beginSheetModal(for:w){answer($0 == .alertFirstButtonReturn)}}
-  else{NSApp.activate(ignoringOtherApps:true);answer(a.runModal() == .alertFirstButtonReturn)}
- }
+ @objc func runUpdate(){openUpdateCenter()}
  func refreshUpdateItem(){updateItem?.title=updates.menuTitle;updateItem?.isEnabled = !updates.busy;updateButton?.apply(updates.state,tooltip:updates.tooltip)}
  // One status item for all three icons: separate items get macOS's own spacing and read as three apps.
  // Left to right: CPU/GPU ring, CPU history, temperature. x = where each icon starts in the item.
@@ -413,5 +409,6 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
 umask(0o077)
 if let code=ThermoCommands.dispatch(CommandLine.arguments){exit(code)}
 if ThermoCLI.run(){exit(0)}
+if UpdateCenterPreview.run(CommandLine.arguments){exit(0)}
 let app=NSApplication.shared
 let delegate=AppDelegate();app.delegate=delegate;app.run()
