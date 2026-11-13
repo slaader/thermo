@@ -38,6 +38,10 @@ param(
     [int]$Build = 0
 )
 
+# PowerShell names are case-insensitive: `$build` below is the same variable as the -Build parameter,
+# so the override is kept under its own name before `$build` is assigned.
+$buildOverride = $Build
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 
@@ -73,9 +77,9 @@ $ports = Split-Path -Parent $PSScriptRoot
 $repo = Split-Path -Parent $ports
 $version = (Get-Content -Raw (Join-Path $repo 'Config\Version.txt')).Trim()
 $buildText = (Get-Content -Raw (Join-Path $repo 'Config\BuildNumber.txt')).Trim()
-if ($Build -ne 0) {
+if ($buildOverride -ne 0) {
     if (-not $Dev) { throw '-Build overrides Config/BuildNumber.txt: development builds only (add -Dev)' }
-    $buildText = "$Build"
+    $buildText = "$buildOverride"
 }
 
 if ($version -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "Config/Version.txt is not final semver x.y.z: '$version'" }
@@ -97,7 +101,7 @@ if ((Test-Path (Join-Path $repo '.git')) -and (Get-Command git -ErrorAction Sile
     $revision = "$($stamp.revision)"; $dirty = [bool]$stamp.dirty
 }
 if ($revision -notmatch '^[0-9a-f]{40}$') { $revision = $null; $dirty = $true }
-if ($Build -ne 0) { $dirty = $true } # not reproducible from the revision's Config
+if ($buildOverride -ne 0) { $dirty = $true } # not reproducible from the revision's Config
 if ($dirty -and -not $Dev) {
     throw "source tree is dirty or unknown (revision: $revision); commit and copy a clean tree, or use -Dev for a local build"
 }
@@ -113,7 +117,7 @@ $payload = Join-Path $out 'payload'
 $cliTarget = Join-Path $out 'cargo'
 # The version/build the Rust crates embed (thermo-version reads THERMO_CONFIG_DIR): with -Build a
 # private copy of Config with that build number, so the source tree itself stays unmodified.
-if ($Build -ne 0) {
+if ($buildOverride -ne 0) {
     $cfg = Join-Path $out 'config-override'
     New-Item -ItemType Directory -Force -Path $cfg | Out-Null
     [System.IO.File]::WriteAllText((Join-Path $cfg 'Version.txt'), "$version`n")
