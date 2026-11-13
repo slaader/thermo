@@ -557,7 +557,10 @@ fn apply_options(a: &Args, reason: &str) -> Result<ApplyOptions, CliError> {
     let inject = a.opt("--test-inject");
     let crash_before_policy = inject == Some("crash-after:policy");
     let fail_policy_write = inject == Some("fail:policy-write");
-    let mut faults = match inject.filter(|_| !crash_before_policy && !fail_policy_write) {
+    let crash_after_marker = inject == Some("crash-after:marker");
+    let mut faults = match inject
+        .filter(|_| !crash_before_policy && !fail_policy_write && !crash_after_marker)
+    {
         Some(i) => Faults::parse(i).ok_or_else(|| {
             CliError::Usage(format!(
                 "--test-inject: crash-after:<step> or fail:<step>; steps: {}, policy; fail:policy-write",
@@ -578,6 +581,7 @@ fn apply_options(a: &Args, reason: &str) -> Result<ApplyOptions, CliError> {
         unattended: a.flag("--unattended"),
         crash_before_policy,
         fail_policy_write,
+        crash_after_marker,
     })
 }
 

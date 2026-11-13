@@ -70,6 +70,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     `update.conf` is recorded (check/apply refuse with exit 2 and the reason, `thermo doctor`
     fails it) instead of stopping every update command, so `update _recover` restores an
     interrupted update with any feed configuration (finding 11).
+  - An orphan recovery marker (a crash after it was written, before the transaction's first
+    journal — nothing changed) is cleared by the recovery instead of failing every 5 minutes and
+    keeping remote updates `busy`; a journal that exists but cannot be read keeps the marker and
+    blocks updates (`recovery_failed`, 16) (finding 9).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

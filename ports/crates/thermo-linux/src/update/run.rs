@@ -47,6 +47,9 @@ pub struct ApplyOptions {
     /// (`--test-inject fail:policy-write`).
     pub crash_before_policy: bool,
     pub fail_policy_write: bool,
+    /// Test hook (simulation only): stop right after the recovery marker is written, before the
+    /// transaction's first journal (`--test-inject crash-after:marker`).
+    pub crash_after_marker: bool,
 }
 
 /// A verified, evaluated offer.
@@ -526,7 +529,34 @@ fn lock(s: &Settings) -> Result<Lock, ClientError> {
 
 /// Recovers an interrupted transaction (lock held by the caller). None = nothing pending.
 fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunResult> {
-    let j = Journal::load(&s.layout.journal())?;
+    let path = s.layout.journal();
+    let Some(j) = Journal::load(&path) else {
+        match std::fs::symlink_metadata(&path) {
+            // No journal at all: a transaction writes its journal before any effect, so a marker
+            // without one (a crash between the two) changed nothing; clear it (review round 2,
+            // finding 9).
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if s.layout.recovery_marker().exists() {
+                    s.log("recovery: a marker without a journal (nothing was changed); cleared");
+                    clear_recovery(s);
+                }
+                return None;
+            }
+            // Present but unreadable or corrupt: it may describe a half-done change. Keep the
+            // marker and refuse (fail closed); an administrator must look at it.
+            _ => {
+                let msg = format!(
+                    "{} cannot be read; the interrupted update cannot be recovered automatically (inspect or restore it; the recovery stays pending)",
+                    path.display()
+                );
+                say(&msg);
+                s.log(&msg);
+                let mut r = plain("recovery", "recovery_failed", msg, s);
+                r.pending = true;
+                return Some(r);
+            }
+        }
+    };
     if !j.pending() {
         // A finished journal whose policy was never written (crash, full disk) is finalized now.
         match reapply_journal_policy(s) {
@@ -615,7 +645,7 @@ pub fn recover_entry(s: &Settings, say: &dyn Fn(&str)) -> RunResult {
     match r {
         Some(mut r) => {
             // Restored or finished: the recovery did its job (the unit must not count as failed).
-            r.exit_code = if pending { 16 } else { 0 };
+            r.exit_code = if pending || r.pending { 16 } else { 0 };
             r
         }
         None if s.layout.recovery_marker().exists() => RunResult {
@@ -712,6 +742,14 @@ pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
         ));
         let e = effects(s, o.timeout, say);
         prepare_recovery(s, &run_id)?;
+        if o.crash_after_marker {
+            return Ok(plain(
+                &run_id,
+                "failed",
+                "simulated crash after the recovery marker, before the first journal",
+                s,
+            ));
+        }
         let mut t = Transaction::new(&s.layout.journal(), &e, j);
         t.faults = o.faults.clone();
         let j = match t.run() {

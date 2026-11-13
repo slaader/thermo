@@ -639,6 +639,92 @@ fn remote_request() -> Result<(), String> {
     Ok(())
 }
 
+/// Review round 2, finding 9: a crash after the recovery marker but before the first journal
+/// (nothing was changed) leaves an orphan marker; the registered entry point clears it and remote
+/// requests stop answering busy. A corrupt or unreadable journal keeps the marker (fail closed).
+fn orphan_recovery_marker_is_cleared() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("THERMO_SIM_CLI")
+        .ok_or("THERMO_SIM_CLI is not set (run Tools/test-update-sim-linux.sh)")?;
+    let run_entry = |c: &Case| {
+        Command::new(c.layout().recovery_runner())
+            .args(["update", "_recover", "--simulate", "--prefix"])
+            .arg(&c.prefix)
+            .output()
+            .map(|o| o.status.code())
+            .map_err(|e| e.to_string())
+    };
+    let c = Case::new("orphan");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101));
+    let s = c.settings();
+    let o = ApplyOptions {
+        crash_after_marker: true,
+        ..opts()
+    };
+    let r = run::apply(&s, &o, &quiet);
+    check(
+        r.message.contains("simulated crash"),
+        &format!("crash: {r:?}"),
+    )?;
+    check(
+        c.layout().recovery_marker().exists() && !c.layout().journal().exists(),
+        "marker without a journal (fresh install)",
+    )?;
+    for attempt in 1..=2 {
+        let code = run_entry(&c)?;
+        check(
+            code == Some(0),
+            &format!("entry point attempt {attempt}: exit {code:?}"),
+        )?;
+    }
+    check(
+        !c.layout().recovery_marker().exists(),
+        "the orphan marker is cleared",
+    )?;
+    let rr = run::remote(&s, "test");
+    check(
+        rr.state == "started",
+        &format!("remote updates work again: {rr:?}"),
+    )?;
+    check(
+        c.installed() == Some(100),
+        "nothing was installed by the recovery",
+    )?;
+    // Corrupt and unreadable journals with a marker: recovery refuses, the marker stays.
+    for (what, bytes, mode) in [
+        ("corrupt", &b"{ not json"[..], 0o644u32),
+        ("unreadable", &b"{}"[..], 0o000),
+    ] {
+        let c = Case::new(&format!("orphan-{what}"));
+        c.install_initial(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.18.0", 101));
+        run::apply(&c.settings(), &o, &quiet);
+        std::fs::write(c.layout().journal(), bytes).unwrap();
+        std::fs::set_permissions(c.layout().journal(), std::fs::Permissions::from_mode(mode))
+            .unwrap();
+        let code = run_entry(&c)?;
+        check(
+            code != Some(0),
+            &format!("{what} journal: recovery must not report success ({code:?})"),
+        )?;
+        check(
+            c.layout().recovery_marker().exists(),
+            &format!("{what} journal: the marker stays"),
+        )?;
+        let rr = run::remote(&c.settings(), "test");
+        check(
+            rr.state == "busy",
+            &format!("{what} journal: still busy, never started: {rr:?}"),
+        )?;
+        std::fs::set_permissions(c.layout().journal(), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+    }
+    Ok(())
+}
+
 /// Review round 2, finding 11: recovery needs only the journal and the retained packages; an
 /// invalid feed (package default or `feed=` in update.conf) must not block it, while an ordinary
 /// check keeps rejecting that feed.
@@ -1141,6 +1227,10 @@ fn main() {
         (
             "remote request: upToDate, started + trigger file, disabled",
             remote_request,
+        ),
+        (
+            "orphan recovery marker cleared; corrupt journal keeps it",
+            orphan_recovery_marker_is_cleared,
         ),
         (
             "recovery does not need a valid feed (default or update.conf)",

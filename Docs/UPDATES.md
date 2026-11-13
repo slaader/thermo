@@ -1139,6 +1139,12 @@ The marker is removed only when the journal is terminal **and** its policy is sa
   fail and no process starts);
 * at once when `thermo-update.service` (a remote request's run) fails or is killed (`OnFailure=`).
 
+A transaction writes its journal before its first effect, so a marker **without** a journal file (a
+crash between the two) means nothing was changed: recovery clears it. A journal that exists but
+cannot be read or parsed may describe a half-done change: recovery keeps the marker, reports
+`recovery_failed` (16) and blocks further updates until an administrator inspects it (fail closed;
+review round 2, finding 9). Simulation hook: `--test-inject crash-after:marker`.
+
 `update _recover` only recovers: it takes the update lock (held = a live run that finishes its own
 transaction; exit 0), waits while dpkg's frontend lock is held (the journal stays pending, retried),
 restores or finishes the journaled transaction, applies its terminal policy, clears the marker, and
