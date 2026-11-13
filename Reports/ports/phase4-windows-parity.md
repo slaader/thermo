@@ -10,8 +10,8 @@ ping or SSH for the whole session (about 11:50–14:05). Every `cfg(windows)` li
 back end, the elevated helper, the asked-side handler, the Windows-only tests — is desk-checked against
 the `windows` 0.62.2 sources but has never been through `rustc` for `x86_64-pc-windows-msvc`. The MSI
 change, the upgrade with PawnIO 2.2.0 and every live PC test are pending; the runbook is at the end.
-Review rounds 1 and 2 are fixed (sections "Round 1 fixes" and "Round 2 fixes" at the end); their
-native checks are runbook steps 7–15 and 16–22.
+Review rounds 1–3 are fixed (sections "Round 1 fixes" to "Round 3 fixes" at the end); their native
+checks are runbook steps 7–15, 16–22 and 23.
 
 Scope: the Mac's update center (0.16), the process right-click menu (0.16), remote quit (0.17), the
 "computers" wording (0.17.1), and — added during the task — **Thermo no longer ships or runs the PawnIO
@@ -111,7 +111,11 @@ scheduled check and an inbound `update` request share one atomic reservation of 
 (findings 8, 9) the reservation travels with the install until the run's result: a feed check never
 overwrites an install in progress, the center's own check reserves the updater (waits at most 60 s,
 then says so), and an inbound request uses the same monitored install, so an error or "nothing to
-install" releases it and a lost run is reconciled with the service.
+install" releases it and a lost run is reconciled with the service. Since round 3 (finding 11) only
+evidence frees it: a lost answer to the install request is watched as the run it may have started
+(the client reports the run id), and after a look without a result only the service's answer "nothing
+running or pending" ends the reservation — unreadable settings, an unreachable or busy service keep it,
+without a retry limit.
 
 **PawnIO.** Thermo no longer redistributes or runs a third-party driver installer. The user installs
 PawnIO from <https://pawnio.eu> (the PawnIO.Modules wiki asks to send users there,
@@ -277,7 +281,9 @@ Native checks owed for review round 2 (`Reports/ports/review-phase4-windows-roun
     `elevation_exe`/`helper_flow`. Then `cargo test -p thermo-service --test acl_windows` (folders in
     `%TEMP%` only): a held ancestor, install dir and exe cannot be renamed/deleted/written while reading
     still works; a junction is refused; a chain through the user's own folder is refused; the installed
-    chain passes. And `cargo test -p thermo-sys --test control_windows` (exit-259 child released by a
+    chain passes — run it with `THERMO_EXPECT_INSTALLED=1` and `-- --nocapture`, and record the
+    "checked and held: […]" line (since round 3 a refusal on an installed PC fails instead of
+    skipping; "skipped" in the output means the positive case did not run). And `cargo test -p thermo-sys --test control_windows` (exit-259 child released by a
     stdin barrier, no sleep; a refusing name policy leaves the child untouched).
 17. **Finding 7, race after the last check (test VM).** In a throwaway harness (not committed) call
     `trust::launch_chain` + `acl::pin_chain` on the real install, then from a second, unelevated
@@ -303,9 +309,10 @@ Native checks owed for review round 2 (`Reports/ports/review-phase4-windows-roun
     operation longer than 60 s and open the center: "Not checked: …" instead of a check. (c) An inbound
     `update` whose download fails (feed SHA-256 changed after the check) and one whose feed no longer
     offers the build: the PC answers `started`, then shows the error / idles, and a second request or
-    a round is accepted. (d) A wait for a started run that fails while the service still has the
-    transaction (dev build with a short wait timeout): the updater stays owned while the service
-    reports busy, then turns to an error and is released (bounded, 20 × 30 s).
+    a round is accepted. (d) A look for a started run's result that ends without one (dev build with
+    a short `RESULT_LOOK`): the updater stays owned while the service reports busy **and** while it
+    cannot be asked (stop the simulation service, which this test started), without a limit; once the
+    service answers idle with nothing pending, the state turns to an error and the updater is free.
 21. **Diagnostics of the helper.** A failed `AdjustTokenPrivileges` (not `ERROR_NOT_ALL_ASSIGNED`)
     followed by `denied` is exit 7, not 8 (fault-injected dev build); exit codes 2–9 match
     `Docs/CLI.md`.
@@ -313,6 +320,21 @@ Native checks owed for review round 2 (`Reports/ports/review-phase4-windows-roun
     whose token cannot be read (`elevated = None` → refused), each from an unelevated and an elevated
     sharing app; critical status only with injected facts (`refuse_as_critical`), never on a real
     critical process.
+
+Native check owed for review round 3 (`Reports/ports/review-phase4-windows-round3-sol.md`, finding 11):
+
+23. **Lost answer to the install request** (simulation root and simulation service only). In a debugger
+    attached to the simulation service, break in `commit` after `start_runner` returned, before the
+    `Started` reply is written; let the runner start but break it too before its quit-app phase. Let
+    the app's request time out (60 s) or close its pipe. Expected: `thermo update apply` exits with the
+    unchanged code and says "the install request of run <id> was sent, so it may have started"; the app
+    stays "Updating", an inbound `update` answers `busy`, and a remote-only center round cannot
+    reserve. Resume the runner: the app quits for the install as usual, or (runner ended without
+    quitting it) shows the run's result and frees the updater. Repeat with the commit never processed
+    (break before `commit`, let the request time out, then end and restart the simulation service,
+    which this test started): the run is unknown, and once the service answers idle with nothing
+    pending the updater is free (after the client's 90 s "knows no run"). While the service is held
+    in the debugger it cannot be asked, so the updater must stay reserved.
 
 ## Open items
 
@@ -383,3 +405,26 @@ After round 2 on the Mac: `THERMO_REQUIRE_SWIFT=1 cargo test --workspace` **328 
 not compiled or run (PC offline). Every `cfg(windows)` line of this round (`acl.rs` registry and chain
 code, `control::allowed_image`, the two Windows-only test files) is desk-checked against the
 `windows-sys` 0.61.2 / `windows` 0.62.2 sources only; runbook steps 16–22 are owed before release.
+
+## Round 3 fixes
+
+Review: `Reports/ports/review-phase4-windows-round3-sol.md` (Codex GPT-6.1 Sol, cherry-picked as 1af971e):
+findings 1, 7, 8, 10 closed; 9's stale-busy defect closed; 5 still partially closed through one new
+P2 (11); the fake-backend test vehicle accepted. Finding 11 accepted, not disputed.
+
+| # | Finding | Test (macOS unless marked) | Fix | Commit |
+| --- | --- | --- | --- | --- |
+| 11 | P2 ambiguous service outcomes released the updater before inactivity was established (completes round-1 finding 5) | `updates::a_lost_install_answer_keeps_the_updater_until_the_run_resolves` (commit accepted, answer lost, runner held: a remote-only reservation is denied, inbound `busy`, the run is watched under its id `r9`, freed after the result), `updates::only_a_verified_idle_service_frees_a_lost_run` (settings failure, transport error, 25 busy looks — beyond the old limit — then idle), `updates::what_a_status_answer_proves`, client `a_lost_install_answer_names_its_run`. They did not compile first; with the round-2 release rule swapped back in, the first two fail (freed at once). Windows: runbook 20 (d), 23 | client: a failure after the commit was sent (transport, timeout, unexpected reply) is `ClientError::uncertain(run_id)` with the run id the client generated, the service's refusal stays definite, the CLI keeps its exit code; app: `Applied::Uncertain` is watched like `Started`; `watch_run` frees the updater only on the result or `ServiceState::activity() == Idle` (the service **answered** nothing running or pending) — `Unknown` (unreadable settings, unreachable, not asked) and `Active` keep it, no retry limit; one look 10 min (was 30) + 30 s pause | e2efb27 |
+| note | `the_installed_chain_passes` skipped on any error, also a refusal on an installed PC | Windows: runbook 16 | skips only without an install (`THERMO_EXPECT_INSTALLED=1` or `Thermo.exe` under Program Files forces it), prints the held chain | e5e6a9d |
+| note | reconciliation timing (`Real::wait` up to 1,800 s per look, 20 looks ≈ 10 h) | — | one look is now `RESULT_LOOK` = 10 min, then a status question and 30 s; there is deliberately no overall deadline for **release** (the reviewer's rule: only evidence frees it); documented in `Docs/UPDATES.md` | e2efb27 |
+
+The round-2 row for finding 9 ("bounded 20 × 30 s, then error and release") is superseded by this.
+Not changed, as the review found them fine or not a defect: the launch-chain pins, the ACL evaluator's
+deliberate conservatism, the registry checks, the exit-259 barrier, the helper's 7/8/9 codes.
+
+After round 3 on the Mac: `THERMO_REQUIRE_SWIFT=1 cargo test --workspace` **332 passed, 0 failed** (328 +
+the four new tests); `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`,
+`git diff --check` clean; `swift test --filter 'ThermoCoreTests.(RemoteProcessControlTests|UpdatePlanTests|ProcessControlTests)'`
+**22 passed** (no Swift change); UI `tsc --noEmit` clean, `npm test` 5 passed. Windows: still not
+compiled or run (PC offline). This round's `cfg(windows)` changes — `client::Conn::upload`'s commit step
+and the installed-chain test — are desk-checked only; runbook steps 16, 20 (d) and 23 are owed.
