@@ -326,6 +326,14 @@ fn seed(
             ));
         }
         let p = download_and_store(s, store, &m, &env, feed_url, say)?;
+        // The precondition is the retained bytes, not a successful call (review round 1,
+        // finding 1): re-verify what the undo would install.
+        let kept = store.get(installed.build).ok_or_else(|| {
+            ClientError::new(1, format!("build {} is not in the store", installed.build))
+        })?;
+        store
+            .verify_integrity(&kept)
+            .map_err(|e| ClientError::new(12, e))?;
         say(&format!(
             "Stored a verified package of the installed build {} for rollback",
             installed.build

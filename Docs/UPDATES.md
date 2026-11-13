@@ -1092,7 +1092,10 @@ dpkg orders exactly as Thermo does.
   (held → 5), recover an interrupted transaction first, check, make sure the store has a verified
   package of the **installed** build (else download `releases/<installed>/stable.json` and its
   `.deb`; without one the update is refused unless `--allow-no-rollback`), download and store the
-  new package, then run the transaction. `--allow-quarantined` retries a quarantined build.
+  new package, then run the transaction. `--allow-quarantined` retries a quarantined build. A
+  retained package whose bytes no longer match its metadata is replaced by the feed's verified copy
+  (moved aside, the new one renamed in, the old one removed), and the installed build's retained
+  bytes are re-verified before the update counts as rollback-safe (review round 1, finding 1).
 * `sudo thermo update rollback [--to <build>] --yes`: reinstall a kept package (newest below the
   installed build; rolling forward needs `--to`); a finished manual rollback quarantines the build
   rolled back from.

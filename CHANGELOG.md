@@ -42,6 +42,9 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     (permissions, over 64 KiB, not UTF-8, `remote-updates` neither yes nor no) refuses remote
     requests instead of falling back to "allowed"; the root `thermo-update.service` checks
     `remote-updates` itself (`--unattended`); `thermo doctor` reports such a file (finding 4).
+  - Rollback package repair: a damaged retained package of the installed build is replaced by the
+    feed's verified copy instead of being kept because its metadata matched, and the retained bytes
+    are re-verified before an update counts as rollback-safe (finding 1).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

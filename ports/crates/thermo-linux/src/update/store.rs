@@ -111,24 +111,25 @@ impl Store {
     }
 
     /// Moves a download whose size and SHA-256 already match `m` into the store (a temporary
-    /// directory renamed into place). The same build with the same bytes is kept; different bytes
-    /// for a stored build are refused (artefacts are immutable).
+    /// directory renamed into place). The same build is kept only when its **bytes** still verify;
+    /// a damaged copy is replaced by the fresh verified one (review round 1, finding 1).
+    /// Different signed metadata for a stored build is refused (artefacts are immutable).
     pub fn put(&self, m: &LinuxManifest, envelope: &[u8], part: &Path) -> Result<Stored, String> {
         private_dir(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         if let Some(existing) = self.get(m.build) {
-            if existing.meta.sha256 == m.sha256 && existing.meta.size == m.size {
+            if existing.meta.sha256 != m.sha256 || existing.meta.size != m.size {
+                return Err(format!(
+                    "a different package of build {} is already stored (artefacts are immutable)",
+                    m.build
+                ));
+            }
+            if self.verify_integrity(&existing).is_ok() {
                 let _ = std::fs::remove_file(part);
                 return Ok(existing);
             }
-            return Err(format!(
-                "a different package of build {} is already stored (artefacts are immutable)",
-                m.build
-            ));
+            // Damaged: replaced below by the verified download.
         }
         let final_dir = self.build_dir(m.build);
-        if final_dir.exists() {
-            std::fs::remove_dir_all(&final_dir).map_err(|e| e.to_string())?;
-        }
         let tmp = self
             .dir
             .join(format!(".{}.tmp.{}", m.build, std::process::id()));
@@ -147,7 +148,17 @@ impl Store {
                 stored_at: now_iso(),
             };
             write_json(&tmp.join("meta.json"), &meta).map_err(|e| e.to_string())?;
+            // A damaged entry (or a leftover without valid metadata) is moved aside, the new one
+            // renamed into place, then the old one removed: never a moment without either.
+            let aside = self
+                .dir
+                .join(format!(".{}.old.{}", m.build, std::process::id()));
+            if final_dir.exists() {
+                let _ = std::fs::remove_dir_all(&aside);
+                std::fs::rename(&final_dir, &aside).map_err(|e| format!("store package: {e}"))?;
+            }
             std::fs::rename(&tmp, &final_dir).map_err(|e| format!("store package: {e}"))?;
+            let _ = std::fs::remove_dir_all(&aside);
             Ok(())
         })();
         if let Err(e) = result {
@@ -207,9 +218,65 @@ impl Store {
         }
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') && name.contains(".tmp.") {
+            if name.starts_with('.') && (name.contains(".tmp.") || name.contains(".old.")) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(build: i64, bytes: &[u8]) -> LinuxManifest {
+        let sha = thermo_core::update::sha256_hex(bytes);
+        serde_json::from_value(serde_json::json!({
+            "schema": 2, "product": linux_feed::PRODUCT, "platform": linux_feed::PLATFORM,
+            "channel": "stable", "version": "0.17.1", "build": build, "minimumOS": "2.34",
+            "package": "thermo", "architecture": "amd64",
+            "url": format!("releases/{build}/{}", linux_feed::deb_name("0.17.1", build)),
+            "sha256": sha, "size": bytes.len(),
+            "keys": ["K4xcCRQdJx7m3HaO8tKTDYRrFQEGio5Tfi6CdUvjTjo="],
+            "source": {"revision": "a".repeat(40), "dirty": false},
+            "notes": "", "publishedAt": "2026-11-13T12:00:00Z"}))
+        .unwrap()
+    }
+
+    /// Review round 1, finding 1: a stored package whose bytes no longer match its metadata is
+    /// replaced by a fresh verified download instead of being returned as if it were good.
+    #[test]
+    fn put_replaces_a_damaged_entry_with_the_verified_download() {
+        let d = std::env::temp_dir().join(format!("thermo-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let store = Store::new(d.join("store"));
+        let good = b"good package bytes".to_vec();
+        let m = manifest(100, &good);
+        std::fs::write(d.join("a.part"), &good).unwrap();
+        let s = store.put(&m, b"{}", &d.join("a.part")).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(s.package())
+            .unwrap();
+        std::io::Write::write_all(&mut f, b"damage").unwrap();
+        drop(f);
+        assert!(store.verify_integrity(&s).is_err());
+        std::fs::write(d.join("b.part"), &good).unwrap();
+        let s = store.put(&m, b"{}", &d.join("b.part")).unwrap();
+        assert!(
+            store.verify_integrity(&s).is_ok(),
+            "the fresh bytes replaced the damaged ones"
+        );
+        assert_eq!(std::fs::read(s.package()).unwrap(), good);
+        // An intact entry is kept and the duplicate download dropped.
+        std::fs::write(d.join("c.part"), &good).unwrap();
+        store.put(&m, b"{}", &d.join("c.part")).unwrap();
+        assert!(!d.join("c.part").exists());
+        // Other bytes for a stored build are refused.
+        let other = manifest(100, b"other bytes");
+        std::fs::write(d.join("d.part"), b"other bytes").unwrap();
+        assert!(store.put(&other, b"{}", &d.join("d.part")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -615,6 +615,62 @@ fn remote_request() -> Result<(), String> {
     Ok(())
 }
 
+/// Review round 1, finding 1: a damaged retained package of the installed build is replaced by
+/// the feed's verified copy (not kept because its metadata matches), so a failed update can still
+/// roll back to it.
+fn damaged_rollback_cache_is_repaired() -> Result<(), String> {
+    let c = Case::new("cache");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101));
+    let s = c.settings();
+    // Fill the store (seed 100, download 101) without installing: crash after the journal.
+    let o = ApplyOptions {
+        faults: Faults::parse("crash-after:journal").unwrap(),
+        ..opts()
+    };
+    run::apply(&s, &o, &quiet);
+    run::recover(&s, &quiet).map_err(|e| e.message)?;
+    check(
+        c.installed() == Some(100),
+        "still 100 after the aborted run",
+    )?;
+    let kept = c
+        .layout()
+        .store()
+        .join("100")
+        .join(linux_feed::deb_name("0.17.1", 100));
+    check(kept.is_file(), "100 is in the store")?;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&kept)
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"damage").unwrap();
+    drop(f);
+    c.publish(&Pkg {
+        daemon: Daemon::WrongBuild,
+        ..pkg("0.19.0", 102)
+    });
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.result == "rolled_back" && r.exit_code == 13,
+        &format!("the unhealthy 102 is rolled back to a repaired 100: {r:?}"),
+    )?;
+    check(c.installed() == Some(100), "100 installed again")?;
+    let (sha, _) = thermo_core::update::sha256_file(&kept).unwrap();
+    let feed_copy = c
+        .feed
+        .join("releases/100")
+        .join(linux_feed::deb_name("0.17.1", 100));
+    let (want, _) = thermo_core::update::sha256_file(&feed_copy).unwrap();
+    check(
+        sha == want,
+        "the store holds the feed's verified bytes, not the damaged ones",
+    )?;
+    c.stop();
+    Ok(())
+}
+
 /// Review round 1, finding 4: an update.conf the daemon cannot read, or cannot parse, refuses
 /// remote updates (fail closed); the root unattended entry point honours `remote-updates = no`
 /// itself; a manual apply stays available.
@@ -794,6 +850,10 @@ fn main() {
         (
             "remote request: upToDate, started + trigger file, disabled",
             remote_request,
+        ),
+        (
+            "damaged rollback cache is repaired before an update",
+            damaged_rollback_cache_is_repaired,
         ),
         (
             "remote opt-out fails closed (unreadable/invalid conf), unattended honours it",
