@@ -283,7 +283,10 @@ impl HostModel {
             groups,
             ..HostInfo::default()
         };
-        if cores != self.cores {
+        // A different CPU count, or the same count with other CPUs (Linux hot-plug: the dense ids
+        // now name other CPUs), starts every accumulator and the session over.
+        let regrouped = self.host.as_ref().is_some_and(|h| h.groups != host.groups);
+        if cores != self.cores || regrouped {
             self.rolling = RollingStore::new();
             self.counters.reset();
             self.bins.reset(cores);

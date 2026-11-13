@@ -34,6 +34,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   - Processes: after `exec()` (same pid and start time) the name and executable follow the new
     program instead of keeping the launcher's; the user is the current effective uid; details
     enabled later are fetched then (finding 6).
+  - CPU hot-plug: a CPU going offline (or coming online) rebuilds the topology for the CPUs
+    `/proc/stat` lists, starts a new baseline and a new session; the other CPUs keep their readings
+    instead of every CPU reading disappearing until a restart (finding 5). `HostModel` also starts
+    over when the CPU groups change at an equal count.
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

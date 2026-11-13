@@ -69,6 +69,10 @@ Options (`systemctl edit thermo.service`, then an `ExecStart=` override): `--hz 
 default 4), `--idle-hz 1|2|4` (default 1), `--no-share`, `--bind <addr:port>`, `--extended-sources`
 (power/extended source names for Macs ≥ 0.15).
 
+CPU hot-plug (offlining a CPU, `chcpu`, a container's CPU set changing): the daemon follows the CPUs
+`/proc/stat` lists, rebuilds the core groups, and starts a new session (viewers see the new core
+count after one sample).
+
 Processes keep their identity (pid + start time) across `exec()`, as on the Mac; their name and
 executable follow the program they run now, their user is the effective uid (`ps` USER).
 

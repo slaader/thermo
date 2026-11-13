@@ -236,6 +236,7 @@ pub struct LinuxCollector {
     pub drive_every_ms: u64,
     /// Time of the last `sample()` parts, µs (for `thermo doctor` / the overhead report).
     pub last_timing: BTreeMap<String, f64>,
+    topology_changed: bool,
 }
 
 impl LinuxCollector {
@@ -282,11 +283,18 @@ impl LinuxCollector {
             held_disks: None,
             drive_every_ms: 60_000,
             last_timing: BTreeMap::new(),
+            topology_changed: false,
         }
     }
 
     pub fn host_extra(&self) -> &HostExtra {
         &self.extra
+    }
+
+    /// True once after the set of online CPUs changed (hot-plug, offlining): the topology was
+    /// rebuilt; the caller passes it on (`HostModel::set_topology`) before ingesting the sample.
+    pub fn take_topology_change(&mut self) -> bool {
+        std::mem::take(&mut self.topology_changed)
     }
 
     /// Per-core loads over the interval between two `/proc/stat` reads (matched by kernel CPU).
@@ -420,6 +428,17 @@ impl Collector for LinuxCollector {
         let unix_ms = unix_ns() / 1_000_000;
         let stat = std::fs::read_to_string(self.roots.proc_.join("stat")).unwrap_or_default();
         let (now_cpu, _) = parse::proc_stat(&stat);
+        // `/proc/stat` lists online CPUs only: a CPU going offline or coming online changes the
+        // measured set. Rebuild the topology for the new set and start a new baseline instead of
+        // losing every CPU reading (review round 1, finding 5).
+        let ids: Vec<u32> = now_cpu.iter().map(|c| c.cpu).collect();
+        if !ids.is_empty() && ids != self.extra.kernel_ids {
+            let (topo, extra) = topology::read(&self.roots, &ids);
+            self.topo = topo;
+            self.extra = extra;
+            self.prev_cpu = None;
+            self.topology_changed = true;
+        }
         let cpu_times = self.cpu_times(&now_cpu);
         let (interval_ns, cpu) = match self.prev_cpu.take() {
             Some((pt, prev)) => (Some(t_ns.saturating_sub(pt)), self.loads(&prev, &now_cpu)),
@@ -1004,6 +1023,67 @@ pub(crate) mod tests {
             x.cpu_percent.is_some_and(|p| p > 0.0),
             "CPU baseline kept: {x:?}"
         );
+        drop(dir);
+    }
+
+    /// Review round 1, finding 5: `/proc/stat` lists online CPUs only. Offlining one must not
+    /// suppress the others, and the topology must follow the set (0,6,11,21 → 0,11,21 → 0,6,11,21).
+    #[test]
+    fn cpu_offline_and_online_rebuild_the_topology() {
+        let (dir, roots) = fixture("hotplug");
+        let mut c = LinuxCollector::with_roots(roots.clone());
+        // (cpu, cumulative busy ticks, cumulative idle ticks)
+        let stat = |rows: &[(u32, u64, u64)]| {
+            let mut t = String::from("cpu  0 0 0 0 0 0 0 0 0 0\n");
+            for (k, busy, idle) in rows {
+                t += &format!("cpu{k} {busy} 0 0 {idle} 0 0 0 0 0 0\n");
+            }
+            std::fs::write(roots.proc_.join("stat"), t).unwrap();
+        };
+        stat(&[(0, 0, 0), (6, 0, 0), (11, 0, 0), (21, 0, 0)]);
+        c.sample();
+        stat(&[(0, 50, 950), (6, 10, 990), (11, 20, 980), (21, 30, 970)]);
+        assert_eq!(c.sample().cpu.unwrap().cores.len(), 4);
+        assert!(!c.take_topology_change());
+        // cpu6 goes offline.
+        stat(&[(0, 100, 1900), (11, 40, 1960), (21, 60, 1940)]);
+        let s = c.sample();
+        assert!(c.take_topology_change(), "the CPU set changed");
+        assert_eq!(c.topology().logical_cpus, 3);
+        assert_eq!(c.host_extra().kernel_ids, vec![0, 11, 21]);
+        let ids: Vec<Vec<u32>> = c.topology().groups.iter().map(|g| g.ids.clone()).collect();
+        assert_eq!(
+            ids,
+            vec![vec![0], vec![1, 2]],
+            "groups follow the dense ids"
+        );
+        assert!(
+            s.cpu.is_none(),
+            "a new baseline for the new set, never zero-filled"
+        );
+        assert_eq!(s.cpu_times.len(), 3);
+        stat(&[(0, 150, 2850), (11, 60, 2940), (21, 90, 2910)]);
+        let s = c.sample();
+        let cpu = s.cpu.expect("the remaining CPUs are measured again");
+        let busy: Vec<f64> = cpu.cores.iter().map(|x| x.busy.round()).collect();
+        assert_eq!(busy, vec![5.0, 2.0, 3.0]);
+        // cpu6 comes back.
+        stat(&[
+            (0, 200, 3800),
+            (6, 10, 990),
+            (11, 80, 3920),
+            (21, 120, 3880),
+        ]);
+        c.sample();
+        assert!(c.take_topology_change());
+        assert_eq!(c.topology().logical_cpus, 4);
+        stat(&[
+            (0, 250, 4750),
+            (6, 20, 1980),
+            (11, 100, 4900),
+            (21, 150, 4850),
+        ]);
+        assert_eq!(c.sample().cpu.unwrap().cores.len(), 4);
         drop(dir);
     }
 
