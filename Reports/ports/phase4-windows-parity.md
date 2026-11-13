@@ -10,8 +10,8 @@ ping or SSH for the whole session (about 11:50–14:05). Every `cfg(windows)` li
 back end, the elevated helper, the asked-side handler, the Windows-only tests — is desk-checked against
 the `windows` 0.62.2 sources but has never been through `rustc` for `x86_64-pc-windows-msvc`. The MSI
 change, the upgrade with PawnIO 2.2.0 and every live PC test are pending; the runbook is at the end.
-Review rounds 1–4 are fixed (sections "Round 1 fixes" to "Round 4 fixes" at the end); their native
-checks are runbook steps 7–15, 16–22, 23 and 24–26.
+Review rounds 1–5 are fixed (sections "Round 1 fixes" to "Round 5 fixes" at the end); their native
+checks are runbook steps 7–15, 16–22, 23, 24–26 and 27–30.
 
 Scope: the Mac's update center (0.16), the process right-click menu (0.16), remote quit (0.17), the
 "computers" wording (0.17.1), and — added during the task — **Thermo no longer ships or runs the PawnIO
@@ -356,6 +356,35 @@ and processes started for the test only):
     status shows "Running now: yes" until that recovery has finished. A normal `--after-update` start
     after a successful install: the next round starts (nothing left busy).
 
+Native checks owed for review round 5 (`Reports/ports/review-phase4-windows-round5-sol.md`; simulation root
+and processes started for the test only):
+
+27. **One read under the lock (15).** Break the simulation service in `activity::snapshot` right after
+    it took the lock: a simulation runner waiting for the lock keeps retrying (it does not answer
+    `busy`); an `apply` begun meanwhile retries for 1 s and then exits 5 only if the break lasts
+    longer; resume — the status is answered. The reviewer's interleaving: a recorded runner held
+    before its lock, a status request broken after taking the lock, the runner released (it cannot
+    proceed), the status resumed: busy, naming the run. Then let the runner finish with a pending
+    journal (`--test-inject crash-after:<point>`): the next status says pending, never idle.
+28. **No gap at a start (14).** (a) Break the service in `commit` after `Starting::new()` and again after
+    `drop(u)`: status busy ("a runner is being started") at both. (b) Break in `spawn_runner` after the
+    child started and before its record is written, then end the simulation service process: the
+    runner waits up to 30 s, logs "this runner's start was not recorded; it ends without acting", and
+    its result is "failed … nothing was changed" — no app quit, no msiexec; after the service restart
+    "Running now: no". (c) Make the record write fail (read-only attribute on the simulation's
+    `runs` directory): `thermo update apply` gets an error, the runner ends without acting.
+29. **The recovery entry records itself.** With the simulation service stopped and a pending journal,
+    an administrator's `thermo update status` recovers it; while it runs (from a second console)
+    status says "Running now: yes — run recover-…: runner pid …".
+30. **A stalled runner (13).** Suspend the simulation runner after its record (it is the test's own
+    process) and keep it suspended past every client wait: "Running now" keeps naming that run and
+    pid; restarting the app or the simulation service does not clear it; both kinds of round are
+    refused. Then the documented route: on a test VM restart Windows (in the simulation, end the
+    simulation's runner and service processes, which stands for the restart): "Running now: no"; a
+    pending journal is recovered by the service start or an administrator's status; "Pending
+    recovery: no"; a round with this PC starts, and the simulation log shows no further step of the
+    old run.
+
 ## Open items
 
 - **Everything Windows-specific is unverified** (see Status and the runbook).
@@ -564,3 +593,60 @@ After the coordinator's decision (round without this PC), on the Mac: `THERMO_RE
 --workspace` **333 passed, 0 failed** (+1); clippy, `cargo fmt --check`, `git diff --check` clean;
 Swift filter 22 passed; UI `tsc --noEmit` clean, `npm test` 5 passed. Windows still not compiled or run.
 This change has no `cfg(windows)` code.
+
+## Round 5 fixes
+
+Review: `Reports/ports/review-phase4-windows-round5-sol.md` (Codex GPT-6.1 Sol, cherry-picked as 98fe80e): 12
+closed by the redesign; 11.2/11.3 closed by removal; 5, 11 and 13 partially closed; new 14 and 15; all
+P2. All accepted, none disputed. As asked, the fixes stay inside the service-authority model (no app
+state) and make the service's answer **one consistent read**; nothing was added on the app side.
+
+**The answer is one read under one lock (15).** `activity::snapshot` is the service's status answer:
+it takes the update lock for the read. While it holds it, no runner can take the lock, so none can
+start a transaction or change the journal (runners write the journal only under the lock). The
+activity (a start in progress, a recorded runner without a result) and the journal it reports
+therefore belong together. If the lock is held, the answer is busy and names the recorded runner if
+there is one. The lock was already designed for momentary probes (`Lock::held` is acquire-and-release,
+and runners retry for 5 s). `begin`, `rollback` and the administrator's recovery now retry for 1 s too,
+so a status read refuses nothing.
+
+**A runner nobody counts never acts (14).** Ownership is continuous from the lock to a recorded child:
+the start counter is taken before `commit`/`rollback` release their lock, and it ends only after the
+child's record (pid + creation time) is written. Recording failures (identity unreadable, write
+failed) make the start an error instead of a logged success. Handshake: `runner::main` acts only once
+its record names it (`activity::recorded`, waiting up to 30 s), and otherwise ends without acting and
+says so. The recovery entry, which runs the runner in its own process, records itself first, as a
+handed run already did. A service crash between spawn and record, a failed write or a zero creation
+time therefore leave a runner that the status does not count *and* that does not act.
+
+**A stalled runner has a supported way out (13).** Live-runner gating is unchanged (no expiry, no
+"idle" by age). `thermo update status` now names what runs ("run <id>: runner pid <pid> since
+<time>"; `--json` `activity`). Docs/UPDATES.md "When this PC stays busy" step 4: for a runner alive
+without progress, **restart Windows**; never end processes by hand, delete store files, restart only
+Thermo or the service, or repair while busy. A restart is a crash of the run at some step, which the
+transaction recovers from: the lock is free, the record names no living process, and the service
+recovers a pending journal at start (or an administrator's status). Then confirm "Running now: no" and
+"Pending recovery: no".
+
+| # | Finding | Fix | Test (macOS unless marked) | Commit |
+| --- | --- | --- | --- | --- |
+| 15 | the status could combine an old idle journal with new idle activity | `activity::snapshot`: one read under the update lock; `status_info` uses it; `begin`/`rollback`/admin recovery retry the lock 1 s | `activity::the_status_is_one_read_under_the_update_lock` (no runner can take the lock during the read; a published result does not hide a pending journal; held lock and start in progress are busy; the lock is given back) — did not compile first; Windows: runbook 27 | f7865b1 |
+| 14 | runner activity lost across an incomplete start (gap before the counter, crash before the record, failed record or zero birth) | counter before the lock is released; record failure = start error; handshake: a runner acts only once its record names it; the recovery entry records itself | `activity::a_runner_acts_only_once_its_start_is_recorded` (no record, another pid, zero birth, unknown own birth: does not act; a record written while it waits: acts) — did not compile first; Windows: runbook 28, 29 | f7865b1 |
+| 13 | no completion path for a live stalled runner | status names the run and pid; documented restart route and its post-checks; gating unchanged | `a_started_runner_is_activity_until_its_result_or_its_end` asserts the naming; Windows: runbook 30 | f56a1bc |
+| 5, 11 | partially closed through 14/15 | closed by the two fixes above: every accepted run is busy or pending in one consistent answer from its acceptance to its end, and a run outside that answer cannot act | the tests above; the app tests unchanged (the app only asks) | f7865b1 |
+
+**Considered and left unchanged.** The service's `ListApps`/`QuitApps` handlers (requests the runner
+sends while it holds the lock) check `Lock::held`. That check is true during any probe, so a status
+read now makes it true for milliseconds instead of microseconds. It was never a security boundary:
+the pipe admits only the Thermo Users group, and the effect is limited to asking Thermo app instances
+to quit. Tightening it (to "the requester is the recorded runner") would be a separate change.
+
+After round 5 on the Mac: `THERMO_REQUIRE_SWIFT=1 cargo test --workspace` **335 passed, 0 failed** (+2);
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `git diff --check` clean;
+`swift test --filter 'ThermoCoreTests.(RemoteProcessControlTests|UpdatePlanTests|ProcessControlTests)'`
+**22 passed** (no Swift change); UI `tsc --noEmit` clean, `npm test` 5 passed. Windows: still not
+compiled or run (PC offline). This round's `cfg(windows)` changes are checked by hand only: the start
+counter's placement in `commit`/`rollback`, the record and its error in `spawn_runner`, `status_info`
+on the snapshot, the lock retries, the handshake in `runner::main`, the recovery entry's own record
+and the CLI row. Runbook 27–30 covers them. The decisions themselves (`snapshot`, `recorded`,
+`runner_in_flight`) are cross-platform and tested here.
