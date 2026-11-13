@@ -25,7 +25,7 @@ use std::ffi::c_void;
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_CANCELLED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HLOCAL, HWND,
-    LPARAM, WAIT_OBJECT_0, WPARAM,
+    LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
@@ -131,9 +131,34 @@ fn birth_of(h: HANDLE) -> Option<u64> {
     Some(filetime_to_unix_us(ft(c)))
 }
 
-/// Opens `pid` with `access` (plus query rights) and checks on that handle that it is still the
-/// process born at `birth`. A process that exists but may not be opened is [`Failure::Denied`] when the
-/// snapshot still shows the same creation time, [`Failure::Gone`] otherwise.
+/// Whether the process behind `h` has exited although its object is still open (a parent or
+/// debugger keeps a handle; review round 1, finding 4). With `SYNCHRONIZE` the handle's signal
+/// decides; a query-only handle falls back to the exit code, and `STILL_ACTIVE` (259) counts as
+/// running only while the live process list still has this PID and creation time (a process may
+/// exit with 259, and an exited one is no longer listed).
+fn exited(h: HANDLE, synchronize: bool, pid: u32, birth: u64) -> Result<bool, Failure> {
+    if synchronize {
+        return match unsafe { WaitForSingleObject(h, 0) } {
+            WAIT_TIMEOUT => Ok(false),
+            WAIT_OBJECT_0 => Ok(true),
+            _ => Err(Failure::Other("WaitForSingleObject failed".into())),
+        };
+    }
+    let mut code = 0u32;
+    unsafe { GetExitCodeProcess(h, &mut code) }.map_err(|e| Failure::Other(e.message()))?;
+    Ok(crate::ntinfo::exited_by_code(code, listed(pid, birth)))
+}
+
+/// The live process list (`SystemProcessInformation`) has this PID with this creation time.
+fn listed(pid: u32, birth: u64) -> bool {
+    entry(pid).is_some_and(|p| filetime_to_unix_us(p.create_time) == birth)
+}
+
+/// Opens `pid` with `access` (plus query rights and `SYNCHRONIZE`) and checks on that handle that it
+/// is still the process born at `birth` **and still running** (an exited process whose object is
+/// still open is [`Failure::Gone`]). A process that exists but may not be opened is
+/// [`Failure::Denied`] when the live list still shows the same creation time, `Gone` otherwise.
+/// A query (`access` empty) that may not synchronize falls back to a query-only handle.
 pub fn open_same(
     pid: u32,
     birth: u64,
@@ -144,32 +169,59 @@ pub fn open_same(
             "not a process with a known start time".into(),
         ));
     }
-    match unsafe { OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+    let open = |rights: PROCESS_ACCESS_RIGHTS| unsafe {
+        OpenProcess(rights | PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+    };
+    let mut synchronize = true;
+    let opened = match open(access | PROCESS_SYNCHRONIZE) {
+        Err(e) if hresult_is(&e, ERROR_ACCESS_DENIED) && access.0 == 0 => {
+            synchronize = false;
+            open(access)
+        }
+        other => other,
+    };
+    match opened {
         Ok(h) => {
             let h = OwnedHandle(h);
             match birth_of(h.raw()) {
-                Some(b) if b == birth => Ok(h),
-                Some(_) => Err(Failure::Gone),
-                None => Err(Failure::Other("GetProcessTimes failed".into())),
+                Some(b) if b == birth => {}
+                Some(_) => return Err(Failure::Gone),
+                None => return Err(Failure::Other("GetProcessTimes failed".into())),
+            }
+            if exited(h.raw(), synchronize, pid, birth)? {
+                return Err(Failure::Gone);
+            }
+            Ok(h)
+        }
+        Err(e) if hresult_is(&e, ERROR_ACCESS_DENIED) => {
+            if listed(pid, birth) {
+                Err(Failure::Denied)
+            } else {
+                Err(Failure::Gone)
             }
         }
-        Err(e) if hresult_is(&e, ERROR_ACCESS_DENIED) => match entry(pid) {
-            Some(p) if filetime_to_unix_us(p.create_time) == birth => Err(Failure::Denied),
-            _ => Err(Failure::Gone),
-        },
         // No such PID.
         Err(e) if hresult_is(&e, ERROR_INVALID_PARAMETER) => Err(Failure::Gone),
         Err(e) => Err(Failure::Other(e.message())),
     }
 }
 
+/// An action that Windows refused on a handle that was running when opened: if the process exited
+/// meanwhile, that is [`Failure::Gone`], not a reason to offer UAC.
+fn refused_or_gone(h: HANDLE, pid: u32, birth: u64) -> Failure {
+    match exited(h, true, pid, birth) {
+        Ok(true) => Failure::Gone,
+        _ => Failure::Denied,
+    }
+}
+
 /// Whether the process `(pid, birth)` still runs.
 pub fn alive(pid: u32, birth: u64) -> bool {
     match open_same(pid, birth, PROCESS_ACCESS_RIGHTS(0)) {
-        Ok(_) | Err(Failure::Denied) => true,
-        Err(Failure::Other(_)) => {
-            entry(pid).is_some_and(|p| filetime_to_unix_us(p.create_time) == birth)
-        }
+        Ok(_) => true,
+        // Not ours to open, or no answer: the live process list decides (an exited process is not
+        // listed even while its object is still open).
+        Err(Failure::Denied | Failure::Other(_)) => listed(pid, birth),
         Err(_) => false,
     }
 }
@@ -215,7 +267,7 @@ pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
     match op {
         Op::Close => {
             // The handle pins the process (and its PID) while the windows are found and asked.
-            let _pinned = open_same(pid, birth, PROCESS_SYNCHRONIZE)?;
+            let pinned = open_same(pid, birth, PROCESS_SYNCHRONIZE)?;
             let windows = windows_of(pid);
             if windows.is_empty() {
                 return Err(Failure::NoWindow);
@@ -230,7 +282,7 @@ pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
                 }
             }
             match (posted, denied) {
-                (0, true) => Err(Failure::Denied),
+                (0, true) => Err(refused_or_gone(pinned.raw(), pid, birth)),
                 (0, false) => Err(Failure::Other("PostMessage(WM_CLOSE) failed".into())),
                 (n, _) => Ok(n),
             }
@@ -239,7 +291,8 @@ pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
             let h = open_same(pid, birth, PROCESS_TERMINATE)?;
             unsafe { TerminateProcess(h.raw(), 1) }.map_err(|e| {
                 if hresult_is(&e, ERROR_ACCESS_DENIED) {
-                    Failure::Denied
+                    // TerminateProcess also answers "access denied" once the process has exited.
+                    refused_or_gone(h.raw(), pid, birth)
                 } else {
                     Failure::Other(e.message())
                 }
@@ -255,6 +308,9 @@ pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
                     NtResumeProcess(h.raw())
                 }
             };
+            if status == STATUS_ACCESS_DENIED {
+                return Err(refused_or_gone(h.raw(), pid, birth));
+            }
             if status < 0 {
                 return Err(nt_failure(
                     status,

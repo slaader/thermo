@@ -74,6 +74,10 @@ fn helper_mode() {
             std::thread::sleep(Duration::from_secs(120));
             std::process::exit(7);
         }
+        Ok("exit259") => {
+            std::thread::sleep(Duration::from_millis(800));
+            std::process::exit(259);
+        }
         _ => {}
     }
 }
@@ -209,4 +213,31 @@ fn processes_of_the_system_are_denied_not_gone() {
     assert!(control::alive(csrss.pid, b));
     assert_ne!(control::owner_sid(csrss.pid, b), control::own_sid());
     assert!(control::own_sid().is_some_and(|s| s.starts_with("S-1-")));
+}
+
+/// Review round 1, finding 4: a child that exited while this test still holds its handle (the
+/// process object lives on) is gone for every query and action — also when its exit code is 259,
+/// `STILL_ACTIVE` — and a refused action never turns into a UAC offer.
+#[test]
+fn an_exited_process_with_an_open_handle_is_gone() {
+    let mut child = spawn("exit259");
+    let pid = child.id();
+    std::thread::sleep(Duration::from_millis(200));
+    let b = birth(pid);
+    assert!(control::alive(pid, b));
+    // `child` keeps its process handle until it is dropped at the end of this test.
+    let until = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(child.try_wait().unwrap().and_then(|s| s.code()), Some(259));
+    assert!(
+        !control::alive(pid, b),
+        "an exited process object is not running"
+    );
+    for op in [Op::Terminate, Op::Suspend, Op::Resume, Op::Close] {
+        assert_eq!(control::act(pid, b, op), Err(Failure::Gone), "{op:?}");
+    }
+    assert!(control::details(pid, b).is_none());
+    assert!(control::owner(pid, b).is_none());
 }

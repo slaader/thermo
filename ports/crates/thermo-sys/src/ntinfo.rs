@@ -24,6 +24,16 @@ pub fn i64_at(b: &[u8], o: usize) -> Option<i64> {
 /// FILETIME epoch (1601) to Unix epoch, in 100 ns units.
 pub const FILETIME_UNIX_DIFF: u64 = 116_444_736_000_000_000;
 
+/// `STILL_ACTIVE` (259): what `GetExitCodeProcess` reports for a running process.
+pub const STILL_ACTIVE: u32 = 259;
+
+/// Whether a process whose handle may not be waited on has exited, from its exit code and whether
+/// the live process list (`SystemProcessInformation`) still has it: a process may itself exit with
+/// 259, and an exited process is no longer listed even while its object stays open.
+pub fn exited_by_code(exit_code: u32, listed: bool) -> bool {
+    exit_code != STILL_ACTIVE || !listed
+}
+
 /// FILETIME (100 ns since 1601) to Unix microseconds; 0 stays 0 (Idle has no creation time).
 pub fn filetime_to_unix_us(ft: u64) -> u64 {
     if ft <= FILETIME_UNIX_DIFF {
@@ -486,6 +496,15 @@ pub fn build_topology(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review round 1, finding 4: exit code 259 alone is not "running".
+    #[test]
+    fn still_active_needs_the_live_list_too() {
+        assert!(!exited_by_code(STILL_ACTIVE, true));
+        assert!(exited_by_code(STILL_ACTIVE, false), "exited with 259");
+        assert!(exited_by_code(0, true));
+        assert!(exited_by_code(1, false));
+    }
 
     #[test]
     fn filetime_conversion() {

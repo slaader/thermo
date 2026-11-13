@@ -71,6 +71,9 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     (`thermo-update-recover.exe`, `thermo-update-runner-<run>.exe`), like the service (finding 3).
   - Remote quit never reaches an elevated process of the same user, also when Thermo itself runs
     elevated: the target's integrity level is checked on its own token (finding 2).
+  - A process that has exited while something still holds its handle counts as ended: End Task's
+    "still running" note no longer appears for it, and a second Force End says it is gone instead of
+    offering UAC (finding 4).
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
   a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,
