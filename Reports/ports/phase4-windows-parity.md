@@ -1,6 +1,6 @@
 # Phase 4 — Thermo for Windows at the Mac's 0.16.0 / 0.17.0 / 0.17.1
 
-Branch `t3/149a08a1` (worktree `~/.t3/worktrees/thermo/t3-149a08a1-…`), based on `main` cb8c47f
+Branch `t3/windows-feature-parity` (worktree `~/.t3/worktrees/thermo/t3-149a08a1-…`), based on `main` cb8c47f
 (0.17.1, build 120), with `t3/linux-headless-deb` (9521048) merged in (f67a498). Nothing was pushed,
 tagged, published, uploaded or installed.
 
@@ -10,6 +10,8 @@ ping or SSH for the whole session (about 11:50–14:05). Every `cfg(windows)` li
 back end, the elevated helper, the asked-side handler, the Windows-only tests — is desk-checked against
 the `windows` 0.62.2 sources but has never been through `rustc` for `x86_64-pc-windows-msvc`. The MSI
 change, the upgrade with PawnIO 2.2.0 and every live PC test are pending; the runbook is at the end.
+Review rounds 1 and 2 are fixed (sections "Round 1 fixes" and "Round 2 fixes" at the end); their
+native checks are runbook steps 7–15 and 16–22.
 
 Scope: the Mac's update center (0.16), the process right-click menu (0.16), remote quit (0.17), the
 "computers" wording (0.17.1), and — added during the task — **Thermo no longer ships or runs the PawnIO
@@ -71,18 +73,26 @@ be medium or lower), whatever token the sharing app runs with (round 1, finding 
 **Elevation.** Local actions on another user's or an elevated process get `denied` from Windows; the
 page then asks *“X” belongs to another user or runs as administrator — Continue…*, and the app starts
 **the installed `Thermo.exe`** through `ShellExecuteExW("runas")` with exactly
-`--process-action <quit|forceQuit|suspend|resume> --pid <n> --birth <µs>` (7 arguments or exit 2). Since
-round 1 (finding 1, P1) that is only ever `<ProgramFilesDir>\Thermo\Thermo.exe` with both locations from
-admin-only HKLM values, only when it is the copy that runs, and only after `acl::admin_only` passed for
-the exe, its directory and Program Files; the install directory is the working directory and COM is
-initialised. A development or copied build offers no UAC action. The elevated instance runs `preflight`
-before Tauri: it re-checks that the process with that creation time is alive and the refused list by the
-process's current name, then (round 1, finding 6) enables SeDebugPrivilege in its own token, and acts on
-a freshly opened and re-checked handle that is also asked `IsProcessCritical`. Exit codes: 0 done,
-3 gone, 4 refused (incl. critical), 5 no window, 6 denied with the privilege held (protected process or
-its access rules), 7 failed, 8 the approving administrator lacks SeDebugPrivilege. No settings, lock,
-window or log are touched by it; the calling app logs the outcome. The ThermoCollector service is never
-used for this, and no always-on privileged channel exists for it.
+`--process-action <quit|forceQuit|suspend|resume> --pid <n> --birth <µs>` (7 arguments or exit 2). That
+is only ever `<ProgramFilesDir>\Thermo\Thermo.exe`, and only when it is the copy that runs (round 1,
+finding 1); a development or copied build offers no UAC action. Since round 2 (finding 7) both
+locations come from HKLM keys whose owner and DACL are checked on the open key, the value read on that
+same handle, and **every object from the drive root down to the executable** is opened without
+following links and without delete sharing, checked on its own handle (`thermo_core::trust`: the exe,
+the install directory and Program Files writable only by SYSTEM, Administrators and TrustedInstaller;
+every ancestor above them not renameable, deletable or re-permissionable by anyone else) and **kept open
+until the elevated process exists** — the path the UAC prompt starts cannot be swapped after the
+check. The install directory is the working directory and COM is initialised. The elevated instance
+runs before Tauri (`helper_flow`): the process with that creation time must be alive; the live list
+must name it and allow it — unreadable is refused with exit 9 before any privilege (round 2,
+finding 10); then it enables SeDebugPrivilege in its own token (round 1, finding 6) and acts on a
+freshly opened and re-checked handle that is also asked `IsProcessCritical` and whose image name, read
+on that handle, must pass the same policy. Exit codes (`Docs/CLI.md`): 0 done, 2 usage, 3 gone,
+4 refused (incl. critical), 5 no window, 6 denied with the privilege held (protected process or its
+access rules), 7 failed (also a failed privilege call), 8 the approving administrator lacks
+SeDebugPrivilege, 9 the name could not be verified. No settings, lock, window or log are touched by
+it; the calling app logs the outcome. The ThermoCollector service is never used for this, and no
+always-on privileged channel exists for it.
 
 **Gate constants.** Mac: `RemoteProcessControl.minimumBuild = 119` (unchanged),
 `minimumPortBuild = 121` (new), `supported` = Mac ≥ 119, Windows ≥ 121, everything else false. Rust:
@@ -97,7 +107,11 @@ reconnect with a newer build, 10 minutes of "started" lines across a reopen) is 
 installs through the existing Windows updater (`updates::install`, exactly the build and SHA-256 its
 own check found); the service then quits and restarts the app. Since round 1 (finding 5) the round, the
 scheduled check and an inbound `update` request share one atomic reservation of the updater
-(`updates::reserve`), so nothing installs on this PC before the asked hosts answered.
+(`updates::reserve`), so nothing installs on this PC before the asked hosts answered. Since round 2
+(findings 8, 9) the reservation travels with the install until the run's result: a feed check never
+overwrites an install in progress, the center's own check reserves the updater (waits at most 60 s,
+then says so), and an inbound request uses the same monitored install, so an error or "nothing to
+install" releases it and a lost run is reconciled with the service.
 
 **PawnIO.** Thermo no longer redistributes or runs a third-party driver installer. The user installs
 PawnIO from <https://pawnio.eu> (the PawnIO.Modules wiki asks to send users there,
@@ -215,7 +229,7 @@ folded in; same rule — only processes and files created for the test):
 
 7. **Compile.** No compile error was found by inspection on either side; the `cfg(windows)` code
    (control.rs incl. the round-1 additions `owner`/`token_integrity`, `exited`/`refused_or_gone`,
-   `not_critical`/`IsProcessCritical`, `enable_debug_privilege`, `installed_locations`, `Com`;
+   `not_critical`/`IsProcessCritical`, `enable_debug_privilege`, `Com`;
    process.rs `elevation_exe`/`helper_act`; the WiX changes) must build and pass clippy on the PC.
 8. **Finding 1 (UAC launcher).** In a disposable directory run a copied `Thermo.exe` and request an
    administrator action: it must refuse **before** any UAC prompt ("only offered by the installed
@@ -253,6 +267,53 @@ folded in; same rule — only processes and files created for the test):
     paragraphs, no clipping); fresh install and upgrades from both an old build **with** and one
     **without** the old PawnIO feature selected — PawnIO itself stays installed in every case.
 
+Native checks owed for review round 2 (`Reports/ports/review-phase4-windows-round2-sol.md`, its findings
+7–10 and "Likely compile/runtime issues" list; same rule — only test processes, files and keys):
+
+16. **Compile and the Windows-only tests.** The round-2 `cfg(windows)` code must build and pass clippy:
+    `acl.rs` `security`, `hold`/`pin_chain`, `trusted_value`/`trusted_install_locations` (windows-sys
+    feature `Win32_System_Registry`: `RegOpenKeyExW` + `GetSecurityInfo(SE_REGISTRY_KEY)` +
+    `RegGetValueW` on the one key), `control::allowed_image` and `act(…, allow)`, process.rs
+    `elevation_exe`/`helper_flow`. Then `cargo test -p thermo-service --test acl_windows` (folders in
+    `%TEMP%` only): a held ancestor, install dir and exe cannot be renamed/deleted/written while reading
+    still works; a junction is refused; a chain through the user's own folder is refused; the installed
+    chain passes. And `cargo test -p thermo-sys --test control_windows` (exit-259 child released by a
+    stdin barrier, no sleep; a refusing name policy leaves the child untouched).
+17. **Finding 7, race after the last check (test VM).** In a throwaway harness (not committed) call
+    `trust::launch_chain` + `acl::pin_chain` on the real install, then from a second, unelevated
+    process try to rename `%ProgramFiles%\Thermo`, replace `Thermo.exe`, and create a junction in place
+    of any directory in the chain while the pins are held: all fail; after release, as administrator,
+    the same rename works (undo it). With UAC approved by hand, a marker exe dropped anywhere by a
+    standard user never runs elevated.
+18. **Finding 7, refusals before UAC (test VM, restore afterwards).** Each refuses with its reason and
+    shows no UAC prompt: (a) `HKLM\SOFTWARE\Thermo` given an ACE allowing Users `SetValue`; (b) a
+    reparse point (junction to the real folder) for an intermediate directory of a copied install with
+    `InstallDir`/`ProgramFilesDir` pointing at it; (c) `ProgramFilesDir` pointed at
+    `D:\UserOwned\ProtectedPF` whose objects are Administrator-owned but whose `D:\UserOwned` belongs to
+    the user (the reviewer's case); (d) an ACL query failure (a folder whose DACL denies `READ_CONTROL`
+    to Administrators). And the positive normal install: one action on a test child.
+19. **Finding 10, unreadable name.** On a test child, make the list unreadable for the helper (a
+    debugger break in `helper_flow` after `alive`, or a dev build whose `HelperOps::verify` returns
+    `Unreadable`): exit 9, no privilege enabled (Process Monitor shows no `AdjustTokenPrivileges`), the
+    child untouched. Positive control: a test child with an ordinary name ends; negative: a running
+    `thermo-update-runner-<run>.exe` in an update-simulation root is refused (exit 4) before any action.
+20. **Findings 8 and 9, on the real updater (simulation root, file:// feed).** (a) During a local
+    install, open the update center: it does not check, the install state stays "Updating", a round
+    and an inbound `update` answer busy until the service reports the run's result. (b) Hold another
+    operation longer than 60 s and open the center: "Not checked: …" instead of a check. (c) An inbound
+    `update` whose download fails (feed SHA-256 changed after the check) and one whose feed no longer
+    offers the build: the PC answers `started`, then shows the error / idles, and a second request or
+    a round is accepted. (d) A wait for a started run that fails while the service still has the
+    transaction (dev build with a short wait timeout): the updater stays owned while the service
+    reports busy, then turns to an error and is released (bounded, 20 × 30 s).
+21. **Diagnostics of the helper.** A failed `AdjustTokenPrivileges` (not `ERROR_NOT_ALL_ASSIGNED`)
+    followed by `denied` is exit 7, not 8 (fault-injected dev build); exit codes 2–9 match
+    `Docs/CLI.md`.
+22. **Elevation matrix (reviewer).** Medium, high and SYSTEM-integrity test targets, and a target
+    whose token cannot be read (`elevated = None` → refused), each from an unelevated and an elevated
+    sharing app; critical status only with injected facts (`refuse_as_critical`), never on a real
+    critical process.
+
 ## Open items
 
 - **Everything Windows-specific is unverified** (see Status and the runbook).
@@ -288,3 +349,37 @@ After round 1 on the Mac: `THERMO_REQUIRE_SWIFT=1 cargo test --workspace` **318 
 `tsc --noEmit` clean, `npm test` 5 passed. Windows: still not compiled or run (PC offline); every
 round-1 native check is in the runbook above (steps 7–15).
 
+## Round 2 fixes
+
+Review: `Reports/ports/review-phase4-windows-round2-sol.md` (Codex GPT-6.1 Sol: round-1 findings 1 and 5
+only partially closed; new 7 P1 and 8–10 P2; cherry-picked as 7585af0). All accepted; none disputed.
+Same convention as round 1 (test written first, failing or not compiling; minimal fix; docs +
+CHANGELOG `[Unreleased]` in the same commit).
+
+| # | Finding | Test (macOS unless marked) | Fix | Commit |
+| --- | --- | --- | --- | --- |
+| 10 | P2 an unreadable process name permitted the elevated action | `process_control::verification_fails_closed`, `process::the_helper_fails_closed_before_any_privilege` (fault injection: neither privilege nor action reached), `process::denied_is_diagnosed_by_the_privilege_result` — did not compile first (no tri-state, no seam); Windows: `control_windows` refusing policy, runbook 19, 21 | `process_control::verify` → Allowed / Refused / Gone / Unreadable; the helper is `helper_flow` over `HelperOps`: alive → verify (unreadable = exit 9) → SeDebugPrivilege → act; `control::act` applies the name policy to the image name read on the action's own handle (unreadable = refused) for the menu, the helper and remote quit | aaef2e9 |
+| 8 | P2 an unreserved center check could erase the active-install state (completes round-1 finding 5) | `updates::a_feed_check_never_clears_an_active_install` (apply and wait held by gates: Updating survives both checks, round and inbound stay busy until the result), `updates::the_center_check_reserves_and_gives_up_after_its_wait` — fake backend, did not compile first; runbook 20 | feed checks write their state only when no install runs (compare-and-set under the state lock); the center check reserves the updater, waits at most 60 s, then reports; `install` takes the caller's `Reservation` and keeps it in the run's watcher until the result | f4f5f53 |
+| 9 | P2 a failed inbound update latched busy (completes round-1 finding 5) | `updates::a_failed_inbound_update_releases_the_updater` (error, Nothing, Started → rolled back), `updates::a_lost_run_is_reconciled_with_the_service` — fake backend, did not compile first; runbook 20 | the inbound request uses the same monitored install: errors and Nothing end in a terminal state and release; a failed wait asks the service (owned while it is busy, bounded 20 × 30 s, then error and release) | f4f5f53 |
+| 7 | **P1** the trusted launch-path check stopped before the replaceable ancestors (completes round-1 finding 1) | `trust::ancestors_may_not_be_replaceable_and_leaves_not_writable`, `trust::registry_keys_must_be_admin_only`, `trust::the_launch_chain_covers_every_ancestor` (the reviewer's `D:\UserOwned\ProtectedPF` is in the chain and refused) — new module, did not compile first; Windows: `thermo-service/tests/acl_windows.rs` (held chain cannot be renamed/replaced, junction refused, user-owned chain refused, installed chain passes), runbook 16–18 | `thermo_core::trust` (`verdict` over owner + DACL with masks per object, `launch_chain` from the drive root); `acl::pin_chain`/`hold` (no link following, no delete sharing, a data right so share mode binds, kind check, verdict on the handle); `acl::trusted_install_locations` (key owner/DACL, value read on the same key); the UAC launch keeps the pins until the elevated process exists; the unchecked `control::installed_locations` is gone | 1e3545b, cf07702 |
+| note | the exit-259 test raced a fixed 200 ms sleep against an 800 ms child | Windows: `control_windows::an_exited_process_with_an_open_handle_is_gone`, runbook 16 | stdin readiness barrier; the child exits only after the birth was read | 2d35b41 |
+| note | a failed privilege call followed by `denied` was reported as exit 8 | `process::denied_is_diagnosed_by_the_privilege_result` | exit 7 | aaef2e9 |
+| note | helper exit codes missing from `Docs/CLI.md` | — | separate `Thermo.exe --process-action` table (0, 2–9), not mixed with `thermo.exe`'s | aaef2e9 |
+
+**Where the review's suggested test vehicle does not fit (evidence).** The review asks for fault cases in
+`Tools/test-update-sim.py`. That simulator drives the Mac's Swift updater ("Needs Build/Thermo.app built
+by Tools/build-app.sh", lines 6 and 16), and `Tools/test-update-sim-windows.ps1` builds only `thermo.exe`,
+`thermo-service.exe` and the service's `update-sim` driver (lines 5 and 23); neither runs the Tauri app's
+monitor (`ports/app/src-tauri/src/updates.rs`) that findings 8 and 9 are about, and the service engine
+they exercise did not change behaviour in this round (its `admin_only` now calls the shared
+`trust::verdict` with the same mask, `FILE_WRITE` = the former `WRITE_RIGHTS`, and the same rules). The orchestration cases the reviewer described as
+Mac-testable are therefore unit tests behind a `Backend` seam with a fake that gates `apply`/`wait` and
+scripts errors, on every OS; the app-plus-service behaviour on a PC is runbook 20.
+
+After round 2 on the Mac: `THERMO_REQUIRE_SWIFT=1 cargo test --workspace` **328 passed, 0 failed**;
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `git diff --check` clean;
+`swift test --filter 'ThermoCoreTests.(RemoteProcessControlTests|UpdatePlanTests|ProcessControlTests)'`
+**22 passed** (no Swift change this round); UI `tsc --noEmit` clean, `npm test` 5 passed. Windows: still
+not compiled or run (PC offline). Every `cfg(windows)` line of this round (`acl.rs` registry and chain
+code, `control::allowed_image`, the two Windows-only test files) is desk-checked against the
+`windows-sys` 0.61.2 / `windows` 0.62.2 sources only; runbook steps 16–22 are owed before release.
