@@ -1,0 +1,71 @@
+[package]
+name = "thermo-service"
+description = "Thermo privileged collector (Windows service ThermoCollector / --console) with a named-pipe API"
+version.workspace = true
+edition.workspace = true
+# std::fs::File::try_lock (the updater's lock on Unix test builds), as thermo-core.
+rust-version = "1.89"
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thermo-sys = { path = "../thermo-sys" }
+thermo-version = { path = "../thermo-version" }
+# Updater (src/update, phase 3b): envelope verification, hashing, wire types.
+thermo-core = { path = "../thermo-core" }
+thermo-wire = { path = "../thermo-wire" }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_NetManagement",
+  "Win32_NetworkManagement_WindowsFirewall",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Security_WinTrust",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_IO",
+  "Win32_System_Ole",
+  "Win32_System_Pipes",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Shell",
+] }
+# Updater (src/update, phase 3b): WinHTTP, SCM, msiexec/MSI database, app restart in the user's session.
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinHttp",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_ApplicationInstallationAndServicing",
+  "Win32_System_Console",
+  "Win32_System_Environment",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Services",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+# The update simulation driver (examples/update-sim.rs): a real share server for the remote
+# `update` request, throwaway Ed25519 keys.
+thermo-share = { path = "../thermo-share" }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
+ring = "0.17"
+
+[[example]]
+name = "pipe-client"
+path = "examples/pipe-client.rs"
+
+# The Windows update simulation driver (Tools/test-update-sim-windows.ps1, phase 3b).
+[[example]]
+name = "update-sim"
+path = "examples/update-sim.rs"

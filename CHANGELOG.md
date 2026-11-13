@@ -5,6 +5,37 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [Unreleased]
+
+### Windows port (not yet released)
+- **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
+  `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
+  a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,
+  boot-time task); every use of a retained package re-verified; an app that cannot be restarted fails
+  the health check; app sessions journaled before the apps quit; only the confirmed release installed;
+  `rollback` recovers first; policy changes serialized; the VC++ runtime linked statically. Round 2:
+  only journaled app instances are told to quit; an administrator's recovery hands off to SYSTEM so the
+  apps come back; no uninstall without the boot-time backstop. Round 3: app instances are identified by
+  registration, pid, session and creation time (a recycled pid cannot quit an unjournaled session); a
+  hand-off that finds the recovery already finished still answers its caller.
+- **Updater: phase 3 review round 4 fixed** (`Reports/ports/review-phase3-round4-sol.md`): a handed
+  SYSTEM recovery that dies before its result is detected by its process identity and handed again
+  under the same run id, so its waiting caller still gets an answer; new manual native Task Scheduler
+  check `Tools/check-task-scheduler-windows.ps1` (creates SYSTEM test tasks: approved machines only).
+
+## [0.17.1] - 2026-11-13 (build 120)
+
+### Changed
+- **Settings and messages say "computers" where they meant every paired host, not only Macs**, because
+  Thermo for Windows (and later Linux) hosts appear in the same lists: Settings → General → "Let my other
+  computers start an update here" and "Let my other computers quit my processes here", Settings → Hosts →
+  "Computers this Mac watches" and **Update Computers…**, and the matching replies and banners. Only the
+  wording changed; the settings keep their values.
+- **One repository for every platform.** The Windows/Linux port (`ports/`: Rust collectors, service, CLI
+  and the Tauri app, the MSI installer and the Windows updater) is now part of `main` and shares the
+  Mac's version and build numbering: one release, one tag, a separate installer and update feed path per
+  platform (macOS at the feed root, `windows/`, later `linux/`). See README → Platforms and installers.
+
 ## [0.17.0] - 2026-11-13 (build 119)
 
 ### Added

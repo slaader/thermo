@@ -1,0 +1,9 @@
+[package]
+name = "thermo-version"
+description = "Thermo version and build number from Config/Version.txt and Config/BuildNumber.txt (shared with the Mac)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+build = "build.rs"

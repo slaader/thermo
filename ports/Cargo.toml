@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/thermo-wire",
+  "crates/thermo-core",
+  "crates/thermo-share",
+  "crates/thermo-sys",
+  "crates/thermo-service",
+  "crates/thermo-cli",
+  "crates/thermo-version",
+  "app/src-tauri",
+]
+
+[workspace.package]
+version = "0.15.0"
+edition = "2021"
+rust-version = "1.85"
+license = "UNLICENSED"
+publish = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -28,7 +28,7 @@ public struct SignalReply:Codable,Sendable,Equatable {
   case notOwned
   /// One macOS needs (kernel_task, launchd, WindowServer, loginwindow) or Thermo itself.
   case refused
-  /// "Let my other Macs quit processes here" is off on that Mac (the default).
+  /// "Let my other computers quit my processes here" is off there (the default).
   case disabled
   /// Too many requests just now.
   case busy
@@ -93,7 +93,7 @@ public enum RemoteProcessControl {
   case .gone:return en ? "\(who) is no longer running":"\(who) už neběží"
   case .notOwned:return en ? "\(who) belongs to another user there; quit it on that Mac":"\(who) tam patří jinému uživateli; ukonči ho přímo na tom Macu"
   case .refused:return en ? "\(host) does not quit \(process): macOS needs it":"\(host) neukončí \(process): macOS ho potřebuje"
-  case .disabled:return en ? "Quitting from other Macs is off on \(host): turn on Settings → General → “Let my other Macs quit my processes here” there":"Ukončování z jiných Maců je na \(host) vypnuté: zapni tam Nastavení → Obecné → „Moje ostatní Macy tu smí ukončovat moje procesy“"
+  case .disabled:return en ? "Quitting from other computers is off on \(host): turn on Settings → General → “Let my other computers quit my processes here” there":"Ukončování z jiných počítačů je na \(host) vypnuté: zapni tam Nastavení → Obecné → „Moje ostatní počítače tu smí ukončovat moje procesy“"
   case .busy:return en ? "\(host) is busy; try again in a few seconds":"\(host) je zaneprázdněný; zkus to za pár sekund"
   case .failed:return (en ? "\(who): did not work":"\(who): nepodařilo se")+(reply.message.map{" ("+$0+")"} ?? "")
   case nil:return reply.message ?? reply.state

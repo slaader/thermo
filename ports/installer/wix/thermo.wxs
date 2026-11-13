@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Thermo for Windows: what the installer changes on the system besides the app itself
+  (main.wxs). Every change is listed in Docs/WINDOWS-INSTALL.md.
+
+  * ThermoCollector: LocalSystem service, automatic start, recovery set by the install hook.
+  * thermo.exe in %ProgramFiles%\Thermo\bin, that folder appended to the system PATH. It cannot sit
+    next to Thermo.exe: the file system is case-insensitive.
+  * keys\UpdatePublicKeys.txt: the trusted update keys (Config/UpdatePublicKeys.txt), writable by
+    administrators only (inherited from Program Files); the updater (phase 3b) reads them.
+  * Custom actions = the installed thermo-service.exe msi-hook, run by WixQuietExec64 (no window,
+    output in the MSI log). They execute from %ProgramFiles%\Thermo only, never from a user-writable
+    place. install / uninstall / rollback are deferred and not impersonated (SYSTEM); the PURGE=1
+    user-data purge is deferred and impersonated (the uninstalling user).
+
+  * pawnio\: the pinned, signed PawnIO modules (AMDFamily17.bin, IntelMSR.bin; LGPL-2.1, COPYING)
+    that the service loads (thermo-sys module_dirs looks in <service dir>\pawnio first). Always
+    installed; without the PawnIO driver they are unused.
+  * Optional feature PawnIO (default off): the official, unmodified PawnIO_setup.exe; the install
+    hook checks its pinned SHA-256 and Authenticode signature and runs it (-install -silent) unless
+    that PawnIO version or newer is installed. Thermo never uninstalls PawnIO.
+
+  Properties:
+    INSTALLPAWNIO=1  select the PawnIO feature (same as ADDLOCAL=MainProgram,PawnIO); default off.
+    THERMO_UPDATE=1 / THERMO_KEEP_GROUP=1   set by the updater's msiexec: an uninstall keeps the group,
+              its members, the firewall rule, login items and logs (the downgrade fallback reinstalls
+              right after); a failed install during an update does not delete them in rollback.
+    PURGE=1   uninstall also deletes %ProgramData%\Thermo\Logs and the uninstalling user's
+              %APPDATA%\Thermo, %APPDATA%\cz.sgdovin.Thermo, %LOCALAPPDATA%\Thermo,
+              %LOCALAPPDATA%\cz.sgdovin.Thermo. Default: they are kept.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <?define Payload = "$(env.TAURI_THERMO_PAYLOAD)" ?>
+
+    <Fragment>
+        <DirectoryRef Id="INSTALLDIR">
+            <Directory Id="BINDIR" Name="bin"/>
+            <Directory Id="KEYSDIR" Name="keys"/>
+            <Directory Id="PAWNIODIR" Name="pawnio"/>
+        </DirectoryRef>
+
+        <ComponentGroup Id="ThermoSystem">
+            <Component Id="CollectorService" Directory="INSTALLDIR" Guid="9C893518-3521-4D2C-8857-1EA0D04D2B9B">
+                <File Id="ServiceExe" Name="thermo-service.exe" Source="$(var.Payload)\thermo-service.exe" KeyPath="yes" Checksum="yes"/>
+                <ServiceInstall Id="ThermoCollector"
+                                Name="ThermoCollector"
+                                DisplayName="Thermo Collector"
+                                Description="!(loc.ServiceDescription)"
+                                Type="ownProcess"
+                                Start="auto"
+                                ErrorControl="normal"
+                                Account="LocalSystem"
+                                Vital="yes"/>
+                <ServiceControl Id="ThermoCollectorControl"
+                                Name="ThermoCollector"
+                                Start="install"
+                                Stop="both"
+                                Remove="uninstall"
+                                Wait="yes"/>
+            </Component>
+
+            <Component Id="Cli" Directory="BINDIR" Guid="B7946757-8E2C-43D6-85A0-9BC4EC4B6EBF">
+                <File Id="CliExe" Name="thermo.exe" Source="$(var.Payload)\bin\thermo.exe" KeyPath="yes" Checksum="yes"/>
+                <Environment Id="CliOnPath" Name="PATH" Value="[BINDIR]" Part="last" Action="set" System="yes" Permanent="no"/>
+            </Component>
+
+            <Component Id="UpdateKeys" Directory="KEYSDIR" Guid="70949AF5-BBCE-4310-A9EE-55F8D3C22FDD">
+                <File Id="UpdatePublicKeys" Name="UpdatePublicKeys.txt" Source="$(var.Payload)\keys\UpdatePublicKeys.txt" KeyPath="yes"/>
+            </Component>
+
+            <Component Id="PawnIOModules" Directory="PAWNIODIR" Guid="5B5D4E0D-7F8B-4C8E-9E2B-6C1D4A9F3E21">
+                <File Id="PawnIOAmdFamily17" Name="AMDFamily17.bin" Source="$(var.Payload)\pawnio\AMDFamily17.bin" KeyPath="yes"/>
+                <File Id="PawnIOIntelMsr" Name="IntelMSR.bin" Source="$(var.Payload)\pawnio\IntelMSR.bin"/>
+                <File Id="PawnIOCopying" Name="COPYING" Source="$(var.Payload)\pawnio\COPYING"/>
+                <File Id="PawnIOReadme" Name="README.md" Source="$(var.Payload)\pawnio\README.md"/>
+            </Component>
+
+            <Component Id="Notices" Directory="INSTALLDIR" Guid="0086DD62-80F6-4ACE-AE07-D7D2DE60B267">
+                <File Id="LicenseTxt" Name="LICENSE.txt" Source="$(var.Payload)\LICENSE.txt" KeyPath="yes"/>
+                <File Id="ThirdPartyNotices" Name="THIRD-PARTY-NOTICES.txt" Source="$(var.Payload)\THIRD-PARTY-NOTICES.txt"/>
+            </Component>
+        </ComponentGroup>
+
+        <Property Id="PURGE" Secure="yes"/>
+        <Property Id="THERMO_UPDATE" Secure="yes"/>
+        <Property Id="THERMO_KEEP_GROUP" Secure="yes"/>
+        <Property Id="INSTALLPAWNIO" Secure="yes"/>
+        <!-- INSTALLPAWNIO=1 on an upgrade or an installed product: feature-state migration would keep
+             PawnIO absent (the feature Condition only applies to a first install), so a silent run
+             asks for it explicitly. Interactive runs pass their own ADDLOCAL from the feature page. -->
+        <SetProperty Id="ADDLOCAL" Value="PawnIO" Before="CostInitialize" Sequence="execute">INSTALLPAWNIO="1" AND NOT ADDLOCAL AND NOT REMOVE AND (Installed OR WIX_UPGRADE_DETECTED)</SetProperty>
+
+        <!-- install: after InstallServices (recovery needs the service), before StartServices (the
+             service refuses to start without the group). The installing user ([UserSID]) is added on
+             a first install only; an upgrade (possibly msiexec as SYSTEM from the updater) or a
+             maintenance run leaves the membership as it is. -->
+        <SetProperty Action="SetThermoHookInstallFirst" Id="ThermoHookInstall" Sequence="execute" Before="ThermoHookInstall"
+                     Value="&quot;[#ServiceExe]&quot; msi-hook install --add-user [UserSID]">NOT Installed AND NOT WIX_UPGRADE_DETECTED</SetProperty>
+        <SetProperty Action="SetThermoHookInstallUpgrade" Id="ThermoHookInstall" Sequence="execute" Before="ThermoHookInstall"
+                     Value="&quot;[#ServiceExe]&quot; msi-hook install">Installed OR WIX_UPGRADE_DETECTED</SetProperty>
+        <CustomAction Id="ThermoHookInstall" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="check"/>
+
+        <!-- rollback of a failed first install: firewall rule and the group it created. -->
+        <SetProperty Id="ThermoHookRollback" Sequence="execute" Before="ThermoHookRollback"
+                     Value="&quot;[#ServiceExe]&quot; msi-hook rollback"/>
+        <CustomAction Id="ThermoHookRollback" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="rollback" Impersonate="no" Return="ignore"/>
+
+        <!-- uninstall (not the removal of the old product during an upgrade): firewall rule, the group
+             if the installer created it, login items pointing at this Thermo.exe; PURGE=1 also logs. -->
+        <!-- An uninstall that is one step of an update: the updater's runner (phase 3b) runs
+             msiexec /x … THERMO_UPDATE=1 THERMO_KEEP_GROUP=1 for its downgrade fallback (uninstall,
+             then install the older build). Public properties on the msiexec command line reach the
+             execute sequence (Secure, so also from a UI client); the SetProperty below turns them into
+             the hook's keep-shared flag, which keeps the group, the rule, login items and logs. -->
+        <SetProperty Action="SetThermoHookUninstallKeep" Id="ThermoHookUninstall" Sequence="execute" Before="ThermoHookUninstall"
+                     Value="&quot;[#ServiceExe]&quot; msi-hook uninstall --app-exe &quot;[#Path]&quot;">NOT (PURGE="1") AND NOT THERMO_UPDATE AND NOT THERMO_KEEP_GROUP</SetProperty>
+        <SetProperty Action="SetThermoHookUninstallPurge" Id="ThermoHookUninstall" Sequence="execute" Before="ThermoHookUninstall"
+                     Value="&quot;[#ServiceExe]&quot; msi-hook uninstall --purge-logs --app-exe &quot;[#Path]&quot;">PURGE="1" AND NOT THERMO_UPDATE AND NOT THERMO_KEEP_GROUP</SetProperty>
+        <SetProperty Action="SetThermoHookUninstallUpdate" Id="ThermoHookUninstall" Sequence="execute" Before="ThermoHookUninstall"
+                     Value="&quot;[#ServiceExe]&quot; msi-hook uninstall --keep-shared --app-exe &quot;[#Path]&quot;">THERMO_UPDATE OR THERMO_KEEP_GROUP</SetProperty>
+        <CustomAction Id="ThermoHookUninstall" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore"/>
+
+        <!-- PURGE=1: the uninstalling user's data, as that user (never a SYSTEM delete in a
+             user-writable tree). The trailing "." keeps a folder's final backslash from escaping the
+             closing quote. -->
+        <SetProperty Id="ThermoHookPurgeUser" Sequence="execute" Before="ThermoHookPurgeUser"
+                     Value="&quot;[#ServiceExe]&quot; msi-hook purge-user-data --roaming &quot;[AppDataFolder].&quot; --local &quot;[LocalAppDataFolder].&quot;"/>
+        <CustomAction Id="ThermoHookPurgeUser" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="yes" Return="ignore"/>
+
+        <!-- PawnIO feature selected: after the install hook, before StartServices, so the service
+             finds the driver at its first start. Failure is logged, not fatal (the feature only adds
+             CPU temperatures). -->
+        <SetProperty Id="ThermoHookPawnIO" Sequence="execute" Before="ThermoHookPawnIO"
+                     Value="&quot;[#ServiceExe]&quot; msi-hook pawnio --setup &quot;[#PawnIOSetup]&quot;"/>
+        <CustomAction Id="ThermoHookPawnIO" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore"/>
+
+        <InstallExecuteSequence>
+            <Custom Action="ThermoHookRollback" After="InstallServices">NOT (REMOVE="ALL") AND NOT WIX_UPGRADE_DETECTED AND NOT Installed AND NOT THERMO_UPDATE</Custom>
+            <Custom Action="ThermoHookInstall" After="ThermoHookRollback">NOT (REMOVE="ALL")</Custom>
+            <Custom Action="ThermoHookPawnIO" After="ThermoHookInstall">(&amp;PawnIO=3) AND NOT (REMOVE="ALL")</Custom>
+            <Custom Action="ThermoHookUninstall" After="DeleteServices">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+            <Custom Action="ThermoHookPurgeUser" After="ThermoHookUninstall">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND PURGE="1" AND NOT THERMO_UPDATE AND NOT THERMO_KEEP_GROUP</Custom>
+        </InstallExecuteSequence>
+    </Fragment>
+
+    <Fragment>
+        <!-- "Teploty CPU a ventilátory (nainstaluje ovladač PawnIO)": off by default (Level 2 > INSTALLLEVEL
+             1), selectable in the feature page, or INSTALLPAWNIO=1 / ADDLOCAL=…,PawnIO on the command line.
+             The bundled setup is the official unmodified PawnIO_setup.exe 2.2.0 ("This installer can be
+             redistributed unmodified"); removing the feature or Thermo removes only this copy of the
+             setup, never PawnIO itself (other monitoring tools share the driver). -->
+        <Feature Id="PawnIO"
+                 Title="!(loc.PawnIOFeature)"
+                 Description="!(loc.PawnIOFeatureDescription)"
+                 Level="2"
+                 Display="expand"
+                 AllowAdvertise="no"
+                 Absent="allow">
+            <Condition Level="1">INSTALLPAWNIO="1"</Condition>
+            <Component Id="PawnIOSetup" Directory="PAWNIODIR" Guid="1E6A2C47-3B58-4D0F-A6C9-8B2E7F51D093">
+                <File Id="PawnIOSetup" Name="PawnIO_setup.exe" Source="$(var.Payload)\pawnio\PawnIO_setup.exe" KeyPath="yes"/>
+            </Component>
+        </Feature>
+    </Fragment>
+</Wix>

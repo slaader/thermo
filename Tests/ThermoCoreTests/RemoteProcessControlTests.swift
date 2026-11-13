@@ -66,7 +66,7 @@ final class RemoteProcessControlTests:XCTestCase {
   func s(_ st:SignalReply.State?,_ a:ProcessAction = .quit)->String{RemoteProcessControl.summary(reply:st.map{SignalReply(state:$0)},action:a,host:"mini",process:"ChatGPT (PID 2523)",english:true)}
   XCTAssertEqual(s(.sent),"ChatGPT (PID 2523) on mini was asked to quit")
   XCTAssertEqual(s(.sent,.forceQuit),"ChatGPT (PID 2523) on mini was force quit")
-  XCTAssertTrue(s(.disabled).contains("Let my other Macs quit my processes here"))
+  XCTAssertTrue(s(.disabled).contains("Let my other computers quit my processes here"))
   XCTAssertEqual(s(nil),"mini did not answer; ChatGPT (PID 2523) was not quit")
   for state in SignalReply.State.allCases{XCTAssertFalse(s(state).isEmpty)}
  }

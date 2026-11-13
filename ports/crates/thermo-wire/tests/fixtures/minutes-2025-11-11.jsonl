@@ -1,0 +1,2 @@
+{"gpu":1,"gpuTempMax":51,"cpuMax":88,"swapUsed":0,"gpuMax":2,"memPressureMax":0,"disks":[{"fs":"apfs","total":2000000000000,"used":1000000000000,"free":1000000000000,"mount":"\/","physicalDevice":"disk0","systemUsed":12345678901,"temperature":38.25,"dataUsed":987654321099,"name":"APPLE SSD"}],"cpu":10.5,"memTotal":68719476736,"gpuMemAlloc":3,"powerMax":30,"gpuMemAllocMax":4,"cpuTempMax":70,"gpuMemMax":2,"memUsedMax":41000000000,"gpuTemp":50,"power":7.5,"t":1762869960,"cpuTemp":55,"memUsed":40000000000,"seconds":60,"gpuMem":1}
+{"seconds":1,"t":1762869960}

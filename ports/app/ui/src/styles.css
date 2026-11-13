@@ -1,0 +1,146 @@
+/* Windows 11 chrome around the Mac canvases: Mica backdrop (or opaque with glass off), Fluent-ish
+   controls, custom title bar. Colors are tokens; dark is the default like the Mac screenshots. */
+
+:root {
+  --font: "Segoe UI Variable Text", "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  --bg: rgb(26, 26, 26);
+  --card: rgb(37, 37, 37);
+  --ink: rgb(245, 245, 245);
+  --muted: rgb(156, 156, 156);
+  --line: rgba(255, 255, 255, 0.08);
+  --control: rgba(255, 255, 255, 0.06);
+  --control-hover: rgba(255, 255, 255, 0.09);
+  --control-press: rgba(255, 255, 255, 0.04);
+  --control-border: rgba(255, 255, 255, 0.09);
+  --selected: rgba(255, 255, 255, 0.13);
+  --accent: rgb(133, 125, 255);
+  --focus: rgb(133, 125, 255);
+  --close-hover: #c42b1c;
+  --glass-card: rgba(255, 255, 255, 0.055);
+  --glass-stroke: rgba(255, 255, 255, 0.075);
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: rgb(240, 240, 240);
+  --card: #fff;
+  --ink: rgb(26, 26, 26);
+  --muted: rgb(110, 110, 110);
+  --line: rgba(0, 0, 0, 0.08);
+  --control: rgba(255, 255, 255, 0.7);
+  --control-hover: rgba(249, 249, 249, 0.9);
+  --control-press: rgba(245, 245, 245, 0.6);
+  --control-border: rgba(0, 0, 0, 0.1);
+  --selected: rgba(0, 0, 0, 0.07);
+  --accent: rgb(92, 84, 230);
+  --glass-card: rgba(255, 255, 255, 0.62);
+  --glass-stroke: rgba(0, 0, 0, 0.07);
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; font: 12px/1.35 var(--font); color: var(--ink); -webkit-user-select: none; user-select: none; }
+html.opaque body { background: var(--bg); }
+html.glass body { background: transparent; }
+/* Browser preview has no Mica: imitate its tinted wallpaper blur so the glass cards read the same. */
+html.glass.preview body { background: linear-gradient(135deg, #1d2030 0%, #1b1b1e 45%, #232026 100%); }
+html.glass.preview[data-theme="light"] body { background: linear-gradient(135deg, #e9ecf5 0%, #f2f2f3 50%, #f1edf2 100%); }
+
+/* MARK: title bar */
+.titlebar { position: fixed; inset: 0 0 auto 0; height: 48px; display: flex; align-items: center; gap: 8px; padding-left: 20px; z-index: 5; }
+.titlebar .spacer { flex: 1; align-self: stretch; }
+.titlebar .label { color: var(--muted); font-size: 11px; margin-left: 10px; }
+.caption { display: flex; align-self: flex-start; margin-left: 8px; }
+.caption button { width: 46px; height: 32px; border: 0; background: transparent; color: var(--ink); display: grid; place-items: center; border-radius: 0; }
+.caption button:hover { background: var(--control-hover); }
+.caption button.close:hover { background: var(--close-hover); color: #fff; }
+.caption svg { width: 10px; height: 10px; stroke: currentColor; fill: none; stroke-width: 1; shape-rendering: crispEdges; }
+
+button, select { font: inherit; color: var(--ink); }
+.btn { height: 30px; padding: 0 12px; border-radius: 5px; border: 1px solid var(--control-border); background: var(--control); display: inline-flex; align-items: center; gap: 6px; cursor: default; white-space: nowrap; }
+.btn:hover { background: var(--control-hover); }
+.btn:active { background: var(--control-press); }
+.btn:disabled { opacity: 0.45; }
+.btn.small { height: 25px; padding: 0 10px; font-size: 12px; }
+.btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.4; }
+select.picker { height: 30px; width: 200px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--control-border); background: var(--control); }
+select.picker option { background: var(--bg); }
+.segmented { display: inline-flex; height: 28px; padding: 2px; border-radius: 6px; background: var(--control); border: 1px solid var(--control-border); }
+.segmented button { border: 0; background: transparent; padding: 0 10px; border-radius: 4px; font-size: 12px; min-width: 36px; }
+.segmented button:hover { background: var(--control-hover); }
+.segmented button.on { background: var(--selected); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.segmented.disabled { opacity: 0.5; pointer-events: none; }
+label.check { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; }
+label.check input { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+/* MARK: main window */
+#stage { position: fixed; inset: 48px 0 0 0; overflow: hidden; }
+#stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+#overlay { position: absolute; left: 0; top: 0; width: 1200px; transform-origin: 0 0; pointer-events: none; }
+#overlay > * { position: absolute; pointer-events: auto; }
+
+/* MARK: flyout */
+.flyout { position: fixed; inset: 0; display: flex; flex-direction: column; padding: 12px; gap: 10px; }
+html.opaque .flyout { background: var(--bg); }
+.flyout header { display: flex; align-items: center; gap: 8px; height: 32px; }
+.flyout header .host { font-weight: 600; font-size: 13px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flyout canvas { flex: 1; width: 100%; min-height: 0; }
+.icon-btn { width: 32px; height: 30px; border-radius: 5px; border: 1px solid transparent; background: transparent; display: grid; place-items: center; }
+.icon-btn:hover { background: var(--control-hover); }
+.icon-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.4; }
+
+/* MARK: settings */
+.settings { position: fixed; inset: 0; display: grid; grid-template-rows: 48px auto 1fr; }
+html.opaque .settings { background: var(--bg); }
+.settings .titlebar { position: static; padding-left: 16px; }
+.settings .titlebar .title { font-size: 12px; }
+.tabs { display: flex; gap: 4px; padding: 0 16px 8px; border-bottom: 1px solid var(--line); }
+.tabs button { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 120px; padding: 8px 10px 6px; border: 0; border-radius: 6px; background: transparent; font-size: 12px; }
+.tabs button svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.4; }
+.tabs button:hover { background: var(--control-hover); }
+.tabs button.on { background: var(--selected); }
+.pane { overflow: auto; padding: 18px 24px 24px; }
+.pane h2 { font-size: 13px; font-weight: 600; margin: 18px 0 8px; }
+.pane h2:first-child { margin-top: 4px; }
+.pane h1 { font-size: 17px; font-weight: 600; margin: 4px 0 6px; }
+.pane p.note { color: var(--muted); font-size: 11px; margin: 6px 0 0; max-width: 680px; }
+.pane .row { display: flex; align-items: center; gap: 12px; margin: 6px 0; }
+.pane .placeholder { color: var(--muted); font-size: 11px; font-style: italic; }
+.card { border-radius: 8px; border: 1px solid var(--line); background: var(--glass-card); padding: 12px 14px; margin: 10px 0; }
+html.opaque .card { background: var(--card); }
+table.grid { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.grid th { text-align: left; font-weight: 600; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+table.grid td { padding: 8px; border-bottom: 1px solid var(--line); }
+.empty { text-align: center; color: var(--muted); padding: 30px 0; }
+.spacer-flex { flex: 1; }
+/* Thin Fluent-style scroll bars instead of the classic Win32 ones. */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--control-border); border-radius: 5px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: padding-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* Settings → Hosts / Users & devices (phase 2a). */
+.pane input[type="text"], .pane input[type="password"] { height: 28px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--control-border); background: var(--control); color: var(--ink); font: inherit; -webkit-user-select: text; user-select: text; }
+.pane input:disabled { opacity: 0.6; }
+.form .field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; max-width: 420px; }
+.form .field span { font-size: 11px; color: var(--muted); }
+.form .two { display: flex; gap: 14px; }
+.form .two .field { flex: 1; }
+.form h2 { margin-top: 2px; }
+.mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; -webkit-user-select: text; user-select: text; }
+.pin { margin: 10px 0; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--accent); }
+.pin .mono { margin: 6px 0; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: white; }
+.btn.danger { color: rgb(255, 99, 88); }
+.ok { color: rgb(48, 209, 88); }
+.muted { color: var(--muted); }
+.warn { color: rgb(255, 159, 10); }
+td.indent { padding-left: 30px; }
+td.actions { text-align: right; white-space: nowrap; }
+td.actions .btn { margin-left: 4px; }
+.disclosure { border: 0; background: none; width: 18px; padding: 0; color: var(--muted); }
+p.status { min-height: 16px; margin-top: 10px; }
+p.status.error { color: rgb(255, 99, 88); }
+
+/* Settings → Updates: feed URL field (phase 3b). */
+.settings input.wide { width: 360px; max-width: 100%; }

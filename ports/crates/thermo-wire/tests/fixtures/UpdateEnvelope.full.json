@@ -1,0 +1,15 @@
+{
+  "format" : "cz.sgdovin.Thermo.update-envelope",
+  "manifest" : "eyJrZXlzIjpbIkE2RUh2XC9QT0VMNGRjTjBZNTB2QW1XZmsxakNicFExZkhkeUdaQkpWTWJnPSJdLCJwdWJsaXNoZWRBdCI6IjIwMjYtMTEtMTFUMTI6MDA6MDBaIiwiaGVscGVycyI6eyJ0cmFjZVNoYTI1NiI6IjAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJhZ2VudFNoYTI1NiI6ImVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWYifSwicHJvZHVjdCI6ImN6LnNnZG92aW4uVGhlcm1vIiwic291cmNlIjp7ImRpcnR5IjpmYWxzZSwicmV2aXNpb24iOiJlNDRkZGY5MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIn0sInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJzY2hlbWEiOjIsIm1pbmltdW1PUyI6IjE1LjAiLCJ1cmwiOiJyZWxlYXNlc1wvMTEzXC9UaGVybW8tMC4xNC4wLTExMy56aXAiLCJub3RlcyI6IiMjIyBBZGRlZFxuLSBVcGRhdGUgQWxsIE1hY3Mg4oCUIFwicXVvdGVkXCIgXC8gc2xhc2giLCJidWlsZCI6MTEzLCJ2ZXJzaW9uIjoiMC4xNC4wIiwic2l6ZSI6NTI0Mjg4MCwiY2hhbm5lbCI6InN0YWJsZSJ9",
+  "signatures" : [
+    {
+      "key" : "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+      "signature" : "4ahuRkCwmXPvsdODBq/03oBXKzwCRmZ/UrbIz+BE8bMqGSeZ2ATMmb+81dXyeQ8AbqHsjwJAc4GpYzlINKkvDQ=="
+    },
+    {
+      "key" : "uvxxvq06xeS2PpyCFu5xo0quxlci7tvKcotOmzzM45Y=",
+      "signature" : "ctmPdcyvte6Z6ucalChugbUOsyxC6+IcIKE+QQSo3dFSys94wRajgpb+tKSBsdcT0d8nrLuyeYNj0m2q8e3fDA=="
+    }
+  ],
+  "version" : 1
+}

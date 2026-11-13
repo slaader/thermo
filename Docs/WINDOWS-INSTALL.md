@@ -1,0 +1,159 @@
+# Thermo for Windows — install, upgrade, uninstall
+
+One per-machine MSI, `Thermo_<version>_x64.msi`, built by `ports/installer/build-msi.ps1`. It is the
+Windows counterpart of the Mac's first install (`Tools/install-local.sh`): the app, the privileged
+collector, the command line and the update keys. Windows 11 x64; administrator rights are needed (UAC
+prompt). The MSI is not code-signed yet, so SmartScreen warns on first run (see
+[GITHUB-DISTRIBUTION.md](GITHUB-DISTRIBUTION.md)).
+
+## Prerequisites
+
+* **No Visual C++ redistributable.** `Thermo.exe`, `thermo-service.exe` (also its copy that the updater
+  runs from `Updates\bin`) and `thermo.exe` link the C runtime statically (`ports/.cargo/config.toml`:
+  `+crt-static`; `tauri.conf.json` `build.windows.staticVCRuntime: false`, so Tauri does not switch the
+  app to its hybrid static-VCRuntime/dynamic-UCRT mode). They import only Windows system DLLs; the
+  build checks this with `dumpbin /dependents` and fails on any `VCRUNTIME140*`, `MSVCP140*`,
+  `ucrtbase`, `concrt`, `vccorlib` or `api-ms-win-crt-*` import.
+* **Microsoft Edge WebView2 Runtime** is the only external prerequisite, and only for the app's windows
+  (main window, flyout, settings). It is part of Windows 11 (and of current Windows 10 through Edge). The
+  MSI does not install it (`webviewInstallMode: skip`, the WebView2 loader is linked statically). On a
+  machine without it, installation, the service, the CLI, sharing and the tray icons still work; opening a
+  window fails and `thermo.log` records the WebView2 error. Fix: install the Evergreen WebView2 Runtime
+  from Microsoft (<https://developer.microsoft.com/microsoft-edge/webview2/>), no reinstall of Thermo needed.
+* PawnIO only for CPU temperatures (optional feature below).
+
+## Install
+
+Double-click the MSI: *Welcome → Features → Install → Finish*. The feature page has one optional item,
+**Teploty CPU a ventilátory (nainstaluje ovladač PawnIO)**, off by default. *Spustit Thermo* on the last
+page (on by default) starts the app as you. The install location is fixed to `%ProgramFiles%\Thermo`.
+
+Silent: `msiexec /i Thermo_<version>_x64.msi /qn [/l*v install.log]`. A silent install never starts the
+app. Properties:
+
+| Property | Effect |
+| --- | --- |
+| `INSTALLPAWNIO=1` | also select the PawnIO feature (first install, upgrade, or an installed product) |
+| `ADDLOCAL=PawnIO` | the same in plain MSI terms; `REMOVE=PawnIO` deselects it (PawnIO itself stays) |
+| `PURGE=1` | with `/x`: also delete logs and the uninstalling user's data (below) |
+| `THERMO_UPDATE=1`, `THERMO_KEEP_GROUP=1` | set by the updater's msiexec (phase 3b). With `/x` (its downgrade fallback: uninstall, then install the older build) the group and its members, the firewall rule, login items and logs are **kept** and `PURGE` is ignored; a failed install during an update does not delete them in rollback. A plain uninstall removes them as listed below |
+| `WIXUI_EXITDIALOGOPTIONALCHECKBOX=0` | interactive install: *Spustit Thermo* unticked |
+
+## What the installer changes
+
+| Change | Detail | Removed on uninstall |
+| --- | --- | --- |
+| `%ProgramFiles%\Thermo\Thermo.exe` | the app (Tauri) | yes |
+| `%ProgramFiles%\Thermo\thermo-service.exe` | the collector | yes |
+| `%ProgramFiles%\Thermo\bin\thermo.exe` | the CLI, in its own folder: `thermo.exe` and `Thermo.exe` are the same name on NTFS | yes |
+| system `PATH` += `%ProgramFiles%\Thermo\bin\` | new shells and new SSH sessions see `thermo` | yes |
+| `%ProgramFiles%\Thermo\keys\UpdatePublicKeys.txt` | the trusted Ed25519 update keys = `Config/UpdatePublicKeys.txt`. Program Files ACL by inheritance: SYSTEM, Administrators and TrustedInstaller full, Users read (verified with `icacls`) | yes |
+| `%ProgramFiles%\Thermo\pawnio\` | `AMDFamily17.bin`, `IntelMSR.bin` (signed PawnIO modules, SHA-256 pinned in thermo-sys), `COPYING`, `README.md`; with the PawnIO feature also `PawnIO_setup.exe` | yes |
+| `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` | in `%ProgramFiles%\Thermo` | yes |
+| Service **ThermoCollector** ("Thermo Collector") | LocalSystem, automatic start, own process. Recovery: restart after 5 s, 30 s, 2 min; failure count reset after 1 day; also on a non-crash error exit (`sc qfailure`, `sc qfailureflag`) | yes (stopped and deleted) |
+| Local group **Thermo Users** | created if missing; the installing user is added on a first install. Marker `HKLM\SOFTWARE\Thermo\Installer\CreatedGroup=1` when the installer created it | only if the installer created it |
+| Firewall rule **Thermo (TCP 49286)** | inbound, TCP 49286, remote = LocalSubnet, all profiles, group "Thermo". Every rule of that name is replaced (e.g. one made by hand earlier) | yes (every rule of that name) |
+| `HKLM\SOFTWARE\Thermo` | `InstallDir`, `Version`, `Build`, `ProductVersion`, `StartMenuShortcut` | yes |
+| Start menu `Thermo` | all users (`%ProgramData%\Microsoft\Windows\Start Menu\Programs\Thermo.lnk`); keypath marker `HKCU\Software\Thermo\Installer` of the installing account | yes |
+| `%ProgramData%\Thermo\Logs\thermo-service.log` | the service log (rotated to `.log.1` at 4 MiB). The service owns both folders: owner Administrators, protected DACL SYSTEM + Administrators full, Users read | only with `PURGE=1` |
+| PawnIO driver (optional feature) | the official `PawnIO_setup.exe` 2.2.0, run `-install -silent` only after its pinned SHA-256 and a valid Authenticode signature are checked, and only if PawnIO ≥ 2.2.0 is not installed yet | **never** (other monitoring tools share it). Remove it yourself: `"C:\Program Files\PawnIO\uninstall.exe" -uninstall -silent` |
+
+Written by the app, per user (not by the installer):
+
+| Change | Detail | On uninstall |
+| --- | --- | --- |
+| `HKCU\…\CurrentVersion\Run\Thermo` = `"C:\Program Files\Thermo\Thermo.exe" --background` | *Spustit při přihlášení*: turned on at the first launch of the installed app, then the user's choice (Settings → Obecné, or Task Manager → Startup apps) | removed from the hives of users signed in at that moment (and from HKLM if a pre-installer build put it there) |
+| `HKCU\Software\Thermo\LoginItemDecided` | the first-launch default was applied | removed with the Run value, so a reinstall defaults to on again |
+| `%APPDATA%\Thermo\Sharing`, `%LOCALAPPDATA%\Thermo\History`, `%APPDATA%\cz.sgdovin.Thermo` (settings, `thermo.log`), `%LOCALAPPDATA%\cz.sgdovin.Thermo` (WebView2) | identity, accounts, paired hosts, minute files, settings | kept; `PURGE=1` deletes them **for the uninstalling user only** (other users' profiles are never touched) |
+
+## Who may use the collector
+
+The Mac authorises one UID; Windows authorises the local group **Thermo Users**. The pipe
+`\\.\pipe\thermo-collector` has owner Administrators and the protected DACL
+`(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012008b;;;<Thermo Users SID>)` — read/write without
+`FILE_CREATE_PIPE_INSTANCE`. The service resolves the group at start as `<COMPUTER>\Thermo Users`, so a
+domain group of the same name never counts; without the group it refuses to start (and the recovery
+actions retry).
+
+Add another Windows account (elevated prompt):
+
+```bat
+net localgroup "Thermo Users" <user> /add
+```
+
+Windows copies group membership into the logon token at sign-in: the account must **sign out and back
+in** (a new SSH session also works). Until then the app shows *Služba ThermoCollector odmítá tento účet…*
+and falls back to CPU counters, and `thermo doctor` fails with "added … after it signed in". Elevated
+administrators reach the pipe through Administrators regardless.
+
+## Upgrade
+
+Install a newer MSI over the old one (same UpgradeCode, `MajorUpgrade`): the old product is removed
+first, then the new one installed. The service is stopped, replaced and started; the group, its members,
+the firewall rule, user data and settings stay (the uninstall hook skips an upgrade). A running app keeps
+running on its old image and reconnects to the new service within 10 s; it runs the new build after its
+next start (the phase-3b updater restarts it). An older build is refused (*Je nainstalována novější verze
+Thermo…*); rollback is the updater's job. Re-installing the same build replaces it (`AllowSameVersionUpgrades`).
+Feature choices carry over (PawnIO stays selected).
+
+### Versions
+
+`Config/Version.txt` (semver) and `Config/BuildNumber.txt` (build) are the only source, shared with the
+Mac. The app (`ready`: `appVersion`, `appBuild`), the service (`hello`), `thermo version` and the MSI read
+them through the `thermo-version` crate. Windows Installer compares only `major.minor.build` and allows
+major/minor ≤ 255, build ≤ 65535, so **ProductVersion = `major.minor.BUILD`** (e.g. 0.15.1 build 115 →
+`0.15.115`). Because the build increases with every release and major/minor never go down, MSI order =
+Thermo order. The semver patch is carried in `HKLM\SOFTWARE\Thermo\Version`; `thermo status` reports
+version and build from there.
+
+## Uninstall
+
+*Settings → Apps → Thermo → Uninstall*, or `msiexec /x Thermo_<version>_x64.msi /qn` (add `PURGE=1` to
+delete logs and your data). See the table above for what goes and what stays.
+
+## Build
+
+On the Windows build machine (Rust MSVC, Node, VS Build Tools):
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -File ports\installer\build-msi.ps1 [-SkipNpmInstall] [-SkipIce] [-Dev [-Build <n>]]
+```
+
+**Source and receipt.** Release MSIs come from a clean tree: in a git checkout the script takes
+`git rev-parse HEAD` and refuses a dirty `git status --porcelain`; on the PC (no checkout) copy a commit
+with its stamp, e.g.
+
+```sh
+git archive HEAD ports Config Docs Tools | ssh windows "… tar -xf - -C D:\thermo-dev\rel"
+printf '{"revision":"%s","dirty":false}\n' "$(git rev-parse HEAD)" | ssh windows "… > D:\thermo-dev\rel\.thermo-source.json"
+```
+
+Without a clean, known source the script stops unless `-Dev` is given. Next to the MSI it writes
+`<msi>.receipt.json` = `{"schema":1,"revision","dirty","version","build","msiVersion","sha256","builtAt"}`;
+`Tools/publish-windows-release.sh` requires `revision` = HEAD, `dirty` = false, the version/build and the
+MSI's SHA-256. `-Dev -Build <n>` makes a local test MSI with another build number (a private copy of
+`Config` via `THERMO_CONFIG_DIR`; the tree is not modified, the receipt says dirty).
+
+The C runtime is linked statically (see Prerequisites); the script refuses to run with `RUSTFLAGS` set
+(it would replace the flags in `ports/.cargo/config.toml`) and checks the imports of the three shipped
+executables before it writes the MSI.
+
+It builds the service and the CLI in `ports\target\installer\cargo` (not `target\release`, where Tauri's
+`Thermo.exe` would overwrite `thermo.exe`), stages the payload, downloads and verifies `PawnIO_setup.exe`
+(pin in `thermo-service/src/install.rs`), writes `THIRD-PARTY-NOTICES.txt` from `cargo tree`, checks the
+staged CLI reports the Config version/build, runs `tauri build` with the custom WiX template
+(`ports/installer/wix/main.wxs`) and fragment (`thermo.wxs`), runs ICE validation (`smoke.exe`) and
+prints the SHA-256 of `ports\target\installer\Thermo_<version>_x64.msi`. A plain `npx tauri build` stops
+with a message pointing here; `npx tauri build --no-bundle` builds the app alone.
+
+## Troubleshooting
+
+| Symptom | Check / fix |
+| --- | --- |
+| anything | `thermo doctor` (exit 1 on a failing check, each with a fix) and `thermo status` |
+| `Thermo Users group` fails | not a member: `net localgroup "Thermo Users" %USERNAME% /add`, then sign out and in; "after it signed in": just sign out and in |
+| collector not running | `%ProgramData%\Thermo\Logs\thermo-service.log`; `sc query ThermoCollector`; "refusing to start: local group … not found" = reinstall |
+| no CPU temperature | the service log's `CPU temperature …` line at start says why (PawnIO missing, unsupported CPU, …); install the PawnIO feature |
+| `thermo` not found | open a new terminal/SSH session (PATH changes reach new sessions only) |
+| other PCs cannot connect | `thermo doctor` firewall check; sharing must be on in the app |
+| install fails | `msiexec /i … /l*v install.log`; the custom actions log their steps as `WixQuietExec64:` lines |

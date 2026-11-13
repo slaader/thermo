@@ -132,7 +132,7 @@ final class AccountsPane:NSObject,NSOutlineViewDataSource,NSOutlineViewDelegate 
   for item in items where expanded.contains(item.value.username){outline.expandItem(item)}
   let accounts=items.filter{!$0.value.orphan}.count
   countLabel.stringValue=t("Účty (\(accounts))","Accounts (\(accounts))")
-  empty.stringValue=t("Zatím žádný účet.\nVytvoř účet pro Home Hub nebo pro Thermo na jiném Macu.","No accounts yet.\nCreate one for Home Hub or for Thermo on another Mac.")
+  empty.stringValue=t("Zatím žádný účet.\nVytvoř účet pro Home Hub nebo pro Thermo na jiném počítači.","No accounts yet.\nCreate one for Home Hub or for Thermo on another computer.")
   empty.isHidden = !items.isEmpty
   let line=NSMutableAttributedString(string:items.isEmpty ? "○ " : "● ",attributes:[.foregroundColor:items.isEmpty ? NSColor.secondaryLabelColor : NSColor.systemGreen,.font:NSFont.systemFont(ofSize:12)])
   line.append(NSAttributedString(string:items.isEmpty ? t("Sdílení se zapne vytvořením prvního účtu","Sharing turns on with the first account") : t("Sdílení zapnuté · \(live) připojení teď","Sharing on · \(live) connections now"),attributes:[.foregroundColor:items.isEmpty ? NSColor.secondaryLabelColor : NSColor.labelColor,.font:NSFont.systemFont(ofSize:12)]))

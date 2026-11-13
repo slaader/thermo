@@ -7,3 +7,6 @@ Reports/raw/
 
 Build/
 .build-data/
+
+# Port review evidence: screenshots stay local (AGENTS.md: no captures in git)
+Reports/ports/**/*.png

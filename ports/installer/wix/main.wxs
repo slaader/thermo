@@ -1,0 +1,169 @@
+<!--
+  Thermo for Windows: the MSI product shell, a Tauri bundler template (handlebars placeholders are
+  filled in by tauri build; the TAURI_THERMO_ environment variables by ports/installer/build-msi.ps1,
+  because Tauri passes only TAURI-prefixed variables through to candle). The system integration
+  (service, CLI on PATH, keys, firewall, the "Thermo Users" group, custom actions) is the fragment
+  thermo.wxs. Docs/WINDOWS-INSTALL.md lists every change the installer makes.
+
+  Differences from Tauri's stock template, and why:
+  * INSTALLDIR is fixed to %ProgramFiles%\Thermo (SetDirectory overrides even a command-line value);
+    the stock template reads it from HKCU, which the user can write, and the directory holds the
+    LocalSystem service binary: nothing user-writable may be executed as SYSTEM.
+  * No desktop shortcut and no HKCU install-location value; the only HKCU item is the Start menu
+    component's keypath marker, which the ICEs require (see below).
+  * No AUTOLAUNCHAPP in the execute sequence: the updater (phase 3b) runs msiexec as SYSTEM, and the
+    app must never start as SYSTEM. The app is launched only from the interactive ExitDialog
+    checkbox (WIXUI_EXITDIALOGOPTIONALCHECKBOX, default 1), which never runs with /qn or /passive.
+  * No REINSTALLMODE=amus (ICE40); the old product is removed first (afterInstallInitialize).
+  * No WebView2 bootstrapper (webviewInstallMode skip): Windows 11 ships the WebView2 runtime.
+-->
+<?if $(sys.BUILDARCH)!="x64"?>
+    <?error Thermo for Windows is built for x64 only?>
+<?endif?>
+<?ifndef env.TAURI_THERMO_PAYLOAD?>
+    <?error Build the installer with ports/installer/build-msi.ps1 (it stages the service, the CLI and the keys). For the app alone: npx tauri build --no-bundle?>
+<?endif?>
+
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <Product
+            Id="*"
+            Name="{{product_name}}"
+            UpgradeCode="{{upgrade_code}}"
+            Language="!(loc.TauriLanguage)"
+            Manufacturer="{{manufacturer}}"
+            Version="{{version}}">
+
+        <Package Id="*"
+                 Keywords="Installer"
+                 Description="{{product_name}} $(env.TAURI_THERMO_VERSION) (build $(env.TAURI_THERMO_BUILD))"
+                 InstallerVersion="500"
+                 Languages="0"
+                 Compressed="yes"
+                 InstallScope="perMachine"
+                 InstallPrivileges="elevated"
+                 Platform="x64"
+                 SummaryCodepage="!(loc.TauriCodepage)"/>
+
+        <!-- ProductVersion = major.minor.build (Docs/WINDOWS-INSTALL.md, "Versions"): an older build
+             is refused here; the updater's rollback (phase 3b) is a separate mechanism. A rebuilt MSI
+             of the same build replaces the installed one instead of installing side by side. -->
+        <MajorUpgrade Schedule="afterInstallInitialize"
+                      DowngradeErrorMessage="!(loc.DowngradeErrorMessage)"
+                      AllowSameVersionUpgrades="yes"/>
+
+        <Condition Message="!(loc.Requires64Bit)">VersionNT64</Condition>
+
+        <!-- Keep the Start menu shortcut (and the user's taskbar pins to it) across an upgrade. -->
+        <InstallExecuteSequence>
+            <RemoveShortcuts>Installed AND NOT UPGRADINGPRODUCTCODE</RemoveShortcuts>
+        </InstallExecuteSequence>
+
+        <Media Id="1" Cabinet="app.cab" EmbedCab="yes"/>
+
+        <Icon Id="ProductIcon" SourceFile="{{icon_path}}"/>
+        <Property Id="ARPPRODUCTICON" Value="ProductIcon"/>
+        <Property Id="ARPNOREPAIR" Value="yes" Secure="yes"/>
+        <SetProperty Id="ARPNOMODIFY" Value="1" After="InstallValidate" Sequence="execute"/>
+        {{#if homepage}}
+        <Property Id="ARPURLINFOABOUT" Value="{{homepage}}"/>
+        {{/if}}
+        <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize"/>
+        <SetDirectory Id="INSTALLDIR" Value="[ProgramFiles64Folder]{{product_name}}\" Sequence="both"/>
+
+        <!-- Launch the app at the end of an interactive install (checkbox, on by default). It runs
+             in the user's UI process, so it starts as that user. -->
+        <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchApp)"/>
+        <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
+        <CustomAction Id="LaunchApplication" Impersonate="yes" FileKey="Path" ExeCommand="" Return="asyncNoWait"/>
+
+        <UI>
+            <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed</Publish>
+            <!-- Welcome → features (Thermo, and the optional PawnIO driver, off) → Ready to install. No
+                 licence page (private software, LICENSE.txt is installed); no folder choice (fixed). -->
+            <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="CustomizeDlg" Order="2">NOT Installed</Publish>
+            <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">NOT Installed</Publish>
+        </UI>
+        <UIRef Id="WixUI_FeatureTree"/>
+
+        <Directory Id="TARGETDIR" Name="SourceDir">
+            <Directory Id="ProgramFiles64Folder" Name="PFiles">
+                <Directory Id="INSTALLDIR" Name="{{product_name}}"/>
+            </Directory>
+            <Directory Id="ProgramMenuFolder"/>
+        </Directory>
+
+        <DirectoryRef Id="INSTALLDIR">
+            <Component Id="Path" Guid="{{path_component_guid}}">
+                <File Id="Path" Source="{{main_binary_path}}" KeyPath="yes" Checksum="yes"/>
+            </Component>
+            {{#each binaries as |bin| ~}}
+            <Component Id="{{ bin.id }}" Guid="{{bin.guid}}">
+                <File Id="Bin_{{ bin.id }}" Source="{{bin.path}}" KeyPath="yes"/>
+            </Component>
+            {{/each~}}
+            {{resources}}
+            <!-- HKLM\SOFTWARE\Thermo: where and what is installed (the app's login item, thermo status,
+                 the updater). Only administrators can write it. -->
+            <Component Id="ProductRegistry" Guid="AD0EA638-1841-4D75-B1B7-F221D4925C3F">
+                <RegistryKey Root="HKLM" Key="SOFTWARE\Thermo">
+                    <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes"/>
+                    <RegistryValue Name="Version" Type="string" Value="$(env.TAURI_THERMO_VERSION)"/>
+                    <RegistryValue Name="Build" Type="string" Value="$(env.TAURI_THERMO_BUILD)"/>
+                    <RegistryValue Name="ProductVersion" Type="string" Value="[ProductVersion]"/>
+                </RegistryKey>
+            </Component>
+        </DirectoryRef>
+
+
+        <!-- Start menu entry for all users (ProgramMenuFolder of a per-machine install). The ICEs
+             treat ProgramMenuFolder as a per-user folder whatever ALLUSERS is (ICE38/ICE43/ICE57),
+             so its keypath is an HKCU marker of the installing account, as in Tauri's own template;
+             nothing reads it. -->
+        <DirectoryRef Id="ProgramMenuFolder">
+            <Component Id="ApplicationShortcut" Guid="99EC24DA-D43B-4B82-A3AC-3EE618586506">
+                <Shortcut Id="ApplicationStartMenuShortcut"
+                          Name="{{product_name}}"
+                          Description="!(loc.ShortcutDescription)"
+                          Target="[!Path]"
+                          Icon="ProductIcon"
+                          WorkingDirectory="INSTALLDIR">
+                    <ShortcutProperty Key="System.AppUserModel.ID" Value="{{bundle_id}}"/>
+                </Shortcut>
+                <RegistryValue Root="HKCU" Key="Software\Thermo\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+        </DirectoryRef>
+
+        <Feature Id="MainProgram"
+                 Title="{{product_name}}"
+                 Description="!(loc.InstallAppFeature)"
+                 Level="1"
+                 AllowAdvertise="no"
+                 Display="expand"
+                 Absent="disallow">
+            <ComponentRef Id="Path"/>
+            <ComponentRef Id="ProductRegistry"/>
+            <ComponentRef Id="ApplicationShortcut"/>
+            {{#each binaries as |bin| ~}}
+            <ComponentRef Id="{{ bin.id }}"/>
+            {{/each~}}
+            {{#each resource_file_ids as |resource_file_id| ~}}
+            <ComponentRef Id="{{ resource_file_id }}"/>
+            {{/each~}}
+            {{#each component_group_refs as |id| ~}}
+            <ComponentGroupRef Id="{{ id }}"/>
+            {{/each~}}
+            {{#each component_refs as |id| ~}}
+            <ComponentRef Id="{{ id }}"/>
+            {{/each~}}
+            {{#each feature_group_refs as |id| ~}}
+            <FeatureGroupRef Id="{{ id }}"/>
+            {{/each~}}
+            {{#each feature_refs as |id| ~}}
+            <FeatureRef Id="{{ id }}"/>
+            {{/each~}}
+            {{#each merge_refs as |id| ~}}
+            <MergeRef Id="{{ id }}"/>
+            {{/each~}}
+        </Feature>
+    </Product>
+</Wix>

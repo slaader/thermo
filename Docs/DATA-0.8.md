@@ -22,7 +22,7 @@ Since 0.17 an authenticated session may send the request `signal` (`Subscription
 `SignalRequest {pid, birth, action}`, action `quit` or `forceQuit` only) and gets a reply of type
 `signal` (`ServerMessage.signal`: `SignalReply {state, name?, message?}`, state `sent`, `gone`,
 `notOwned`, `refused`, `disabled`, `busy`, `failed`). The asked Mac answers `disabled` unless Settings →
-General → "Let my other Macs quit my processes here" (`remoteProcessControl`, off by default) is on; then
+General → "Let my other computers quit my processes here" (`remoteProcessControl`, off by default) is on; then
 it checks that the PID still has that start time (`sysctl KERN_PROC_PID`), belongs to the logged-in user
 (never root or another user) and is not `kernel_task`, `launchd`, `WindowServer`, `loginwindow` or
 Thermo; at most 5 requests per 10 s per Mac (`busy`). An app gets `NSRunningApplication.terminate` /

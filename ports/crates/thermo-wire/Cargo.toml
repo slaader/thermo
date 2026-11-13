@@ -1,0 +1,13 @@
+[package]
+name = "thermo-wire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Thermo wire types: serde mirror of the Swift ThermoCore Codable types, FrameCodec and validation."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"

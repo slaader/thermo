@@ -14,7 +14,7 @@ public struct UpdateReply:Codable,Sendable,Equatable {
   case busy
   /// The feed offers something this Mac will not install (quarantined build, stale feed, …).
   case refused
-  /// "Let my other Macs start an update here" is off on that Mac.
+  /// "Let my other computers start an update here" is off there.
   case disabled
   /// No feed or no trusted key on that Mac.
   case unconfigured
@@ -66,7 +66,7 @@ public enum RemoteUpdate {
   case .started:return (en ? "updating to ":"aktualizuje se na ")+(reply.offered ?? (en ? "the newest version":"nejnovější verzi"))
   case .upToDate:return (en ? "up to date":"aktuální")+installed
   case .busy:return en ? "a check or an update is already running there":"kontrola nebo aktualizace tam už běží"
-  case .disabled:return en ? "updates started from other Macs are turned off there":"spouštění aktualizací z jiných Maců je tam vypnuté"
+  case .disabled:return en ? "updates started from other computers are turned off there":"spouštění aktualizací z jiných počítačů je tam vypnuté"
   case .unconfigured:return en ? "updates are not set up there":"aktualizace tam nejsou nastavené"
   case .refused:return (en ? "not installed: ":"nenainstalováno: ")+(reply.message ?? (en ? "refused":"odmítnuto"))
   case .failed:return (en ? "check failed: ":"kontrola selhala: ")+(reply.message ?? "?")

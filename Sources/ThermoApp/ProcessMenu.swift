@@ -416,14 +416,14 @@ extension AppDelegate {
    self.processNotice(RemoteProcessControl.summary(reply:reply,action:action,host:host,process:process,english:L.language=="en"))
   }
  }
- /// The asked side: called on main for a "signal" request from another Mac.
+ /// The asked side: called on main for a "signal" request from another computer.
  func remoteSignal(_ r:SignalRequest,_ done:@escaping(SignalReply)->Void){
   let pid=pid_t(truncatingIfNeeded:r.pid),k=ProcessDetails.kinfo(r.pid)
   var name:String?=k.map{info in var info=info;return withUnsafeBytes(of:&info.kp_proc.p_comm){String(decoding:$0.prefix{$0 != 0},as:UTF8.self)}}
   var buf=[CChar](repeating:0,count:256)
   if proc_name(pid,&buf,UInt32(buf.count))>0{name=String(cString:buf)}
   let target=RemoteProcessControl.Target(start:ProcessDetails.start(r.pid),uid:k?.kp_eproc.e_ucred.cr_uid,name:name)
-  func log(_ outcome:String){Updater.log(Updater.Settings(args:CLIArgs()),"gui: another Mac asked to \(r.action) pid \(r.pid) (\(name ?? "?")): \(outcome)")}
+  func log(_ outcome:String){Updater.log(Updater.Settings(args:CLIArgs()),"gui: another computer asked to \(r.action) pid \(r.pid) (\(name ?? "?")): \(outcome)")}
   if let state=RemoteProcessControl.decide(r,allowed:defaults.bool(forKey:RemoteProcessControl.defaultsKey),ownPID:Int(getpid()),ownUID:getuid(),target:target){
    log(state.rawValue);done(SignalReply(state:state));return
   }
@@ -436,7 +436,7 @@ extension AppDelegate {
   }
   log("sent");done(SignalReply(state:.sent,name:name))
   let who="\(name ?? "?") (PID \(r.pid))"
-  processNotice(action == .forceQuit ? tr("Jiný Mac ukončil \(who).","Another Mac force quit \(who)."):tr("Jiný Mac požádal \(who) o ukončení.","Another Mac asked \(who) to quit."))
+  processNotice(action == .forceQuit ? tr("Jiný počítač ukončil \(who).","Another computer force quit \(who)."):tr("Jiný počítač požádal \(who) o ukončení.","Another computer asked \(who) to quit."))
  }
 }
 

@@ -528,7 +528,7 @@ again, so neither can loop. The main window is reopened after the restart only i
   | `upToDate` | nothing newer |
   | `busy` | a check or install is running, or another request came less than 20 s ago |
   | `refused` | the feed offers something this Mac will not install (`message`: quarantined, stale feed, …) |
-  | `disabled` | "Let my other Macs start an update here" is off (`remoteUpdates`, on by default) |
+  | `disabled` | "Let my other computers start an update here" is off (`remoteUpdates`, on by default) |
   | `unconfigured` | no feed or no trusted key |
   | `failed` | the check failed (`message`) |
 
@@ -704,3 +704,322 @@ thermo update check --simulate --prefix $T/p --feed file://<feed dir> --trust-ke
 thermo update apply --yes --simulate --prefix $T/p --feed file://<feed dir> --trust-key $T/test.pub
 thermo update rollback --yes --simulate --prefix $T/p
 ```
+
+## Windows
+
+Thermo for Windows (`ports/`, Docs/PORTS.md) updates from the same kind of signed feed with the same
+rules: one `stable` channel, Ed25519 release keys, builds strictly increasing, stale-feed floor,
+byte caps, quarantine, health check and automatic rollback. What changes is who installs: there is
+no sudo and no root installer; the **`ThermoCollector` service (LocalSystem) is the root installer**.
+Code: `ports/crates/thermo-service/src/update/` (service, runner, transaction, store), the user side
+in `update::client` (shared by `thermo update` and the app), the manifest in
+`ports/crates/thermo-wire/src/updates_windows.rs`.
+
+### Threat model (Windows)
+
+| Actor | Can | Cannot |
+| --- | --- | --- |
+| Network / feed host | withhold updates; serve garbage (rejected; caps cut off oversize responses); replay an older signed release (refused: builds must increase; a feed going below a build it already offered is `stale-feed`) | make the service install anything not signed with a key in `%ProgramFiles%\Thermo\keys\UpdatePublicKeys.txt` |
+| **Same-user attacker** (malware as the logged-in user, member of `Thermo Users`) | everything the user can do: change the feed URL, the user cache `%LOCALAPPDATA%\Thermo\Updates`, the app's settings; send any update request over the pipe; stream any bytes as a package | get **SYSTEM** through the update path. The service never opens a path the user names: the package arrives as bytes over the pipe and is written into the SYSTEM-only store while it is hashed, with the signed size as the cap; it is verified there (signature with the admin-only keys, product, platform, size, SHA-256, build > installed) and installed from there. Nothing user-writable is executed as SYSTEM: the runner is a copy of the service's own admin-only image, `msiexec` is `%SystemRoot%\System32\msiexec.exe`. The worst outcomes: installing a validly signed newer build, a rollback to a verified package the service kept, or denial of service (busy lock, quitting the app) |
+| A user **not** in `Thermo Users` | nothing: the pipe's DACL refuses them (`thermo update` exits 11) | — |
+| An administrator | anything (can replace `%ProgramFiles%\Thermo`, the keys, the service) | out of scope |
+| Holder of the release private key | sign a release; every PC installs it **as SYSTEM** (MSI custom actions) | hence the key stays in the build Mac's Keychain ([Signing key](#signing-key)); the same key signs Mac and Windows releases |
+| A paired host or account consumer | ask this PC to run its own update (`update` request, ≤ 1 per 20 s); learn its version | choose the version, feed or keys; get past `remoteUpdates` = off |
+
+Cross-platform confusion is structural: the Windows manifest has its own `product`
+(`cz.sgdovin.Thermo.windows`) and a required `platform` (`windows-x64`) and no `helpers`, so a Mac
+(which decodes `helpers` as required and checks the product) refuses it, and the Windows client
+refuses a Mac manifest.
+
+### Feed and manifest (Windows)
+
+Default feed: `Config/UpdateFeedURL.txt` + `/windows/` (today
+`https://mini-server.home.sgdovin.xyz/thermo/updates/windows/`); per user it can be overridden in
+Settings → Updates (`updateFeedURL` in `%APPDATA%\cz.sgdovin.Thermo\settings.json`) or with `--feed`.
+
+```
+<feed>/windows/stable.json                                              mutable entry point (signed envelope)
+<feed>/windows/releases/<build>/Thermo-<version>-<build>-windows-x64.msi   immutable
+<feed>/windows/releases/<build>/stable.json                             immutable copy of that release's envelope
+```
+
+```json
+{ "schema": 2, "product": "cz.sgdovin.Thermo.windows", "platform": "windows-x64", "channel": "stable",
+  "version": "0.16.0", "build": 117, "minimumOS": "10.0.19041",
+  "url": "releases/117/Thermo-0.16.0-117-windows-x64.msi", "sha256": "…", "size": 12345678,
+  "keys": ["<Config/UpdatePublicKeys.txt>"], "source": {"revision": "<git SHA>", "dirty": false},
+  "notes": "…", "publishedAt": "…" }
+```
+
+Same envelope (`cz.sgdovin.Thermo.update-envelope` v1, 1–4 signatures, ≤ 128 KiB, manifest ≤ 64 KiB,
+notes ≤ 16 KiB). The client also rejects a URL that is not a feed-relative `.msi` path or an
+https URL, a package over 256 MiB, and a version/build that does not fit an MSI ProductVersion
+(`major.minor.build`, phase 3a: major and minor ≤ 255, build ≤ 65535). URLs are relative to the feed
+root, also inside the immutable copies.
+
+### Flow (Windows)
+
+`thermo update` / the app's update control (user side, `%LOCALAPPDATA%\Thermo\Updates`):
+
+1. `status` over the pipe; an interrupted transaction is **recovered first**; a running one = exit 5.
+2. Fetch `stable.json` (≤ 128 KiB, 30 s) and send it to the service (`check`): the service verifies it
+   with its keys, evaluates it against the installed build and its policy (and raises the stale-feed
+   floor), and answers.
+3. **Rollback package.** If the store has no verified package of the *installed* build (the first
+   update after a manual MSI install), the client fetches `releases/<installed>/stable.json` and its
+   MSI and uploads it as a `seed`; the service verifies it like an offer (same build and version as
+   installed). Without one the update refuses (exit 1) unless `--allow-no-rollback`.
+4. Download the MSI into `staged\<build>\` (streamed, signed size as cap, deadline), check size and
+   SHA-256 (exit 12).
+5. Upload: `begin` (takes the update lock for this connection, re-verifies the envelope, the offer
+   must still be the confirmed build), `chunk`s (≤ 1 MiB each; a byte beyond the signed size cancels
+   the upload), `commit` (size and SHA-256 of what the service wrote; the package moves into
+   `store\<build>\`). The service then writes `runs\<id>.request.json` and starts the **runner**.
+6. Wait for `runs\<id>.json` across the service restart (`--no-wait` returns at once).
+
+Service side, `%ProgramData%\Thermo\Updates` (owner Administrators, protected DACL SYSTEM +
+Administrators, taken over and checked without following reparse points like the service log, the
+handle kept open without share-delete; `%ProgramData%\Thermo` gets the log directory's DACL). A
+foreign-owned or linked `Updates`, or a planted entry inside it (junction, foreign tree, hard-linked
+file), is removed before use; nothing is written into the store — not even its own log — until the
+store, its directories and the log leaf have been secured and checked (diagnostics of that step go to
+the service log):
+
+```
+lock  state.json (journal)  policy.json (quarantine, highest seen build)
+runs\<id>.json  runs\<id>.request.json  store\<build>\{Thermo-…msi, envelope.json, meta.json}  store\active
+incoming\  bin\thermo-update-runner-<id>.exe  logs\update.log  logs\msiexec-<id>-<step>.log
+```
+
+The **runner** is `bin\thermo-update-runner-<id>.exe --update-runner --run <id>`, a copy of the
+service binary made by the service, started detached (it survives the MSI stopping the service, as
+the Mac coordinator survives the bootout of the agent). It takes the lock (bounded retry; a
+competitor gets `busy`, exit 5), recovers an interrupted transaction first, re-checks the request
+under the lock (installed build unchanged, packages re-verified with the keys), and runs the
+transaction.
+
+### Transaction and journal (Windows)
+
+`state.json` is written durably (temporary file, flush, rename) before or after every step; a failed
+forward write aborts into an undo. Recovery judges by what is **installed** (the MSI's record
+`HKLM\SOFTWARE\Thermo` `Version`/`Build`, else the installed binary's `thermo-service.exe
+--print-version`) instead of the last phase, so every step is
+idempotent.
+
+| Phase | Step |
+| --- | --- |
+| `prepared` | journal written: from/to (version, build), both packages in the store, keys each installs |
+| `apps_stopped` | the connected apps are listed and their sessions **journaled durably first**; only then does the runner ask the service to tell **exactly those instances** to quit (`UpdateQuit`). An instance is its pipe registration, pid, session and process creation time, never a pid alone: an app that registers with a recycled pid — in another session — is not told on the strength of the saved entry. An app that connected meanwhile is not told, but found by the next listing and journaled before it is (at most three rounds). Each saves the reopen mark if its main window is open and exits; stragglers are terminated after 15 s (pid, creation time and image path checked). A crash right after a quit is delivered still restarts every session told, once. Only an app whose session is in the durable journal is ever told: in a forward run a failed journal write stops the update; in an undo, apps of sessions that could not be journaled are left running |
+| `installing` → `installed` | `msiexec /i <store copy> /qn /norestart /l*v <log> THERMO_UPDATE=1 MSIRESTARTMANAGERCONTROL=Disable` (exit 0 or 3010; 1618 = retried for 5 min). The MSI stops `ThermoCollector`, replaces the files, starts it. Restart Manager is off: the runner stops and restarts the apps itself; with it on, the real PC's Windows Installer service terminated during the nested removal of the old product (exit 1601) while RM tried to close a waiting console `thermo`. Executables a user process still runs (`bin\thermo.exe` of the waiting CLI, an app the service cannot reach) are first moved aside (`*.exe.update-<run>.old`, a running image may be renamed), put back if msiexec fails, deleted afterwards or at reboot, and repaired at the next runner start |
+| `uninstalling` → `uninstalled` | only for a **downgrade** the package refuses (see below). Right before the uninstall, the protected entry point `%ProgramData%\Thermo\Updates\bin\thermo-update-recover.exe` is staged (a byte-for-byte copy of the runner image, checked) and a boot-time task `\Thermo\UpdateRecovery` (SYSTEM, at start-up, highest privileges) is registered that runs it with `--update-recover`: until the reinstall there is no service to recover at boot. **Without that backstop the product is not removed**: if the image cannot be staged or `schtasks /Create` cannot start, times out or exits non-zero, the fallback stops before `msiexec /x`, the installed build and its service stay, and the run fails (`the boot-time recovery could not be set up …`). The task is removed when no transaction is pending; a failed removal is logged and retried by the next run |
+| `started` | the service is running (started if the MSI left it stopped); the apps are restarted in their sessions (`WTSQueryUserToken` + `CreateProcessAsUserW`: `Thermo.exe --background --after-update <run>`). The instances started are journaled (`launched`: pid + creation time) with this phase, so an undo by a later runner (after a crash, with the service gone) still stops them: pid, creation time and image are checked before it terminates one, and an instance whose image was already moved aside is left running |
+| `committing` → `done` (`installed`) | the new package becomes the store's active one; at most 3 packages are kept (the active one, the ones of this transaction, the newest others) |
+| `undoing` … `undo_started` → `done` | stop the apps, put `from` back (`undo_installing`, and for a downgrade `undo_uninstalling` → `undo_uninstalled`), start the service and the apps, health-check `from` |
+
+**Every use of a package is verified first** — forward, undo and recovery alike: it must be the
+store's package of exactly the expected build and version, its size and SHA-256 must match the
+recorded metadata, and the stored envelope's manifest must agree with that metadata. The file is held
+with write and delete sharing denied from that check until `msiexec` has read it. A package that does
+not verify is never handed to `msiexec` and never leads to the uninstall fallback: an undo or recovery
+then stays pending as `rollback_incomplete` (exit 16) and is retried by `thermo update status`. When
+that `status` had to start the recovery itself (no service answering) and the recovery could not bring
+a working service back, `status` exits with the recovery's own code (16), not with the missing pipe's 17.
+
+**Health of the apps:** an app session that was stopped must get its app back: a replacement that
+cannot even be started (`CreateProcessAsUserW` fails) fails the health check (forward → rollback,
+undo → `rollback_incomplete`). A session whose user has signed out meanwhile (`WTSQueryUserToken`:
+no token) is skipped.
+
+Results and exit codes are the Mac's: `installed`/`restored` 0, `rolled_back` 13, `aborted` 1,
+`rollback_incomplete` 16 (always pending: `thermo update status` and service start retry it).
+Policy (`policy.json`) is changed only under its own cross-process lock (`policy.lock`): a check
+evaluates and raises the stale-feed floor in one locked read-modify-write, so a lower offer saved last
+can never lower it and a finalization cannot drop a quarantine; an unreadable `policy.json` is an
+error (the check fails), never silently replaced by defaults, and a failed write fails the check.
+The rules are the Mac's `UpdatePolicy.apply`, applied by the runner after every transaction and again
+at every start: a build that failed its health check is quarantined; a finished manual rollback
+quarantines the build rolled back from and (unlike the Mac) releases the restored, health-checked
+build, so an explicit roll-forward with `--to` does not leave the installed build quarantined; a
+finished install releases it and raises the floor.
+
+**MSI downgrades.** The phase 3a package (`ports/installer/wix/main.wxs`) has
+`MajorUpgrade DowngradeErrorMessage=…` and no `AllowDowngrades`, so `msiexec /i <older.msi>` over a
+newer product fails (1603) and changes nothing. The runner therefore first tries `/i` (a package
+authored with `AllowDowngrades="yes"` would replace the newer product in one transaction) and, when
+the older build is still not installed, removes the installed product (`msiexec /x {ProductCode}` for
+every product with the package's UpgradeCode, `THERMO_UPDATE=1 THERMO_KEEP_GROUP=1`) and installs
+the older package on a clean slate. Both halves are journaled; recovery reinstalls whatever is
+missing. Because the MSI's uninstall hook removes the `Thermo Users` group it created, the runner
+saves the group's members before the uninstall and re-adds them after the next install.
+`REINSTALLMODE=amus` (same-version repair) is not used: the updater never reinstalls the installed
+build.
+
+**Recovery** runs at the start of every `apply`/`rollback` (both run the same recover-first step
+before choosing what to install or which build to restore), on `thermo update status`, when the app
+starts (if nobody holds the lock), and when the service starts — as the first thing the service does,
+before anything of the new build can fail, so a build that does not come up and is restarted by the
+SCM recovery actions still recovers. If no service runs at all — a broken build was installed and the
+runner died (exit 17), or the downgrade fallback's uninstall removed the product and its service
+(exit 11) — an **administrator's** `thermo update status` (a CLI kept outside the install directory)
+starts the recovery itself from the protected entry point, else the newest runner copy, else
+the installed service binary; all admin-only images. With no CLI left at all, an administrator runs
+`%ProgramData%\Thermo\Updates\bin\thermo-update-recover.exe --update-recover` directly, and the
+boot-time task does the same at the next start-up. **An administrator does not run that recovery
+itself:** only LocalSystem may start the stopped apps in their users' sessions (`WTSQueryUserToken`
+needs SeTcbPrivilege; an administrator gets error 1314). Both the `status` fallback and the direct entry
+point therefore register a one-off task `\Thermo\UpdateRecoveryNow-<id>` (SYSTEM, one per run, so
+a second hand-off never replaces a queued one) running
+`thermo-update-recover.exe --update-recover --update-run <id>`, start it with `schtasks /Run`, and wait
+for that run's own result. The handed run marks itself started (`runs\<id>.accepted`, holding its
+pid and process creation time), waits while another runner holds the update lock, and always goes through the locked runner, so it publishes a result even when the boot
+task or the restored service finished the transaction meanwhile (`nothing_to_do`, 0). It removes its
+task after publishing; the caller removes it when `/Run` fails. A crash between the two can leave a
+stale one-shot task behind: it never triggers again, and a later run of it only answers `nothing_to_do`.
+While a handed run is in flight — its marked process is alive (pid + creation time), or it was handed
+less than 90 s ago — `thermo update status` does not start another one, however long it waits behind
+another runner. A handed run that **died** before its result (the marked process is gone, or it never
+started within 90 s) is handed to SYSTEM again under the same id by its waiting caller (the entry point
+and `status` alike; a fresh request without test hooks, at most 3 times), so the caller still gets that
+run's result without another command or a reboot; a retry that finds the result already published only
+removes its task. After the result the run's task and its marker are removed. Only if the task cannot be set
+up does the administrator recover alone: the product and service are restored, but a stopped app cannot
+be restarted, so the recovery stays pending (`rollback_incomplete`, 16; 1314 is never treated as
+"signed out") until the restored service's own recovery (`thermo update status`, service start) or the
+boot task completes it.
+
+### Manual Task Scheduler check (Windows)
+
+The simulation models Task Scheduler (JSON task records; "SYSTEM" is an environment marker), so it does
+not establish native behaviour. `Tools/check-task-scheduler-windows.ps1` checks that with harmless probe
+tasks in their own folder `\ThermoTaskCheck\` (never `\Thermo\`, the store, the service or an installed
+Thermo), deleting them at the end. It **creates and runs real SYSTEM tasks**: run it only on a
+disposable or explicitly approved machine, elevated, with `-IUnderstandThisCreatesSystemTasks`; it
+refuses where `ThermoCollector` is installed unless `-AllowInstalledThermo` is given too. It covers:
+
+1. the stored action's parsing (an image path with spaces, the updater's `--update-recover --update-run
+   <id>` shape), working-directory independence, LocalSystem (S-1-5-18) with SeTcbPrivilege, and the
+   folder's and task's security descriptors; **manually**, as an ordinary user, `schtasks /Change` of
+   the task and creating a task in `\Thermo\` must be denied;
+2. `/Create` and `/Run` acknowledgement versus the actual start, `/Run` of a task whose image is
+   missing (acknowledged, but nothing starts — the reason the caller judges by the handed run's own
+   marker), the stored one-shot settings (start boundary in the past, battery/idle conditions, time
+   limit, multiple-instances policy), and that an abandoned one-shot does not start again by itself;
+3. two per-run tasks started concurrently, and a second `/Run` of a running task (IgnoreNew: one start);
+4. `/Delete`, `/Query` and `/Delete` of a missing task (the exit codes `task_delete` relies on), and a
+   probe that "accepts" and dies: the scheduler does not restart it (finding 15's precondition).
+
+Not covered by the script: a machine restart (whether an abandoned past one-shot runs after it), the
+ordinary-user denial (manual, printed by the script) and the updater end to end. Results go to
+`<work>\results.csv`; exit 0 = every automatic check passed.
+
+### Health check (Windows)
+
+Within `--timeout` (default 60 s): the service is running (SCM), the pipe answers and `status`
+reports exactly the expected version and build, the installed `keys\UpdatePublicKeys.txt` equals the
+manifest's `keys` (a release can never leave a PC unable to update), and 5 s later the same service
+pid still runs and still answers; restarted apps are still alive. Any failure → undo.
+
+### App (Windows)
+
+Tray menu **Zkontrolovat aktualizace… / Aktualizovat na …** and Settings → Updates → the same
+button: check now; a newer build is installed only after **Ano** in a confirmation box, and only
+the build (and SHA-256) that box showed: if the feed offers another one by then, nothing is installed
+and the user is told to check again (the scheduled and remote installs likewise install exactly the
+build their own check found); otherwise a
+brief message (up to date / the refusal reason). Settings → Updates also has "Instalovat nové verze
+automaticky" (`autoUpdate`, off; the scheduled check 2 minutes after start and every 4 hours then
+installs without asking, `gui: unattended install of … (automatic)`), "Moje ostatní počítače tu smí
+spustit aktualizaci" (`remoteUpdates`, on) and the feed URL. "Update All Macs" from a Mac or another
+PC is answered with the Mac's `UpdateReply` states (`started`, `upToDate`, `busy`, `refused`,
+`disabled`, `unconfigured`, `failed`); the share server answers at most one request per 20 s. The
+restarted app (`--after-update <run>`) reopens its main window when the reopen mark says it was open
+(`thermo update --open` sets the mark too) and reports the outcome.
+
+### Publishing (Windows, build Mac)
+
+```sh
+# the MSI is built on the PC from the release commit (ports/installer/build-msi.ps1), with its receipt
+Tools/publish-windows-release.sh --msi Thermo-0.16.0-117.msi            # Keychain key → Build/Feed/windows
+Tools/publish-windows-release.sh --msi … --dry-run --key-file test.key  # throwaway key, receipt optional
+```
+
+It refuses a dirty tree, a prerelease, a version/build not strictly greater than every other `v*`
+tag (the release's own tag may already exist at HEAD: one release = all platforms), the Windows
+`stable.json` and every `windows/releases/<build>`; a missing CHANGELOG entry; a file that is not an
+MSI or exceeds 256 MiB; without `--dry-run` a missing or mismatched receipt
+`<msi>.receipt.json` = `{"revision", "dirty": false, "version", "build", "sha256"}`; a signing key not
+in `Config/UpdatePublicKeys.txt` or not trusted by the previous Windows release. The manifest's
+`keys` are `Config/UpdatePublicKeys.txt`. Before writing anything it validates the staged release
+with the Rust client's own code (`thermo update _validate-feed`, built from this tree), with the new
+keys and the previous release's keys. It never uploads; it prints the rsync lines for
+`mini_server:local-ai/runtime/thermo-updates/windows/`. `--config-keys` (dry run only) is for an end-to-end
+test against a real installed build that temporarily trusts a throwaway key: the manifest then lists
+`Config/UpdatePublicKeys.txt` (what the MSI installs, so the health check's key comparison passes)
+while the envelope is signed with the throwaway key.
+
+`thermo status` shows the update state in one line (feed, keys, last check, pending recovery,
+quarantine; `--json`: `update`), `thermo doctor` checks it: an incomplete rollback fails, a service
+that does not answer or a missing feed or key warns.
+
+Note (2026-11): the test PC resolves names through public DNS and cannot resolve
+`mini-server.home.sgdovin.xyz`, so the default feed there exits 14 until its DNS or `updateFeedURL`
+changes.
+
+### Testing without touching the installation (Windows)
+
+`thermo update … --simulate --prefix <dir>` works only on a dedicated directory: it must carry
+`.thermo-simulation-root`, must not be or lie inside `%ProgramFiles%`, `%ProgramFiles(x86)%`,
+`%ProgramData%`, `%SystemRoot%`, `%APPDATA%`, `%LOCALAPPDATA%` (compared after resolving links), nor be
+a drive root or the profile, and its layout directories must not be links. The simulated layout:
+`<dir>\ProgramFiles\Thermo` (product: `version.json`, keys, a copy of `thermo-service.exe` and
+`bin\thermo.exe`), `<dir>\ProgramData\Thermo\Updates` (the store, with the real ACL code), `<dir>\User`
+(the user cache and `settings.json`), `<dir>\scm\service.json` (the simulated service), and the pipe
+`\\.\pipe\thermo-collector-sim-<hash of dir>` — a simulation service refuses the real pipe name. A
+simulated package (`update::sim`) is signed, stored and verified like an MSI; only the final
+"msiexec" differs (it writes the product files and restarts the simulated service). Hidden hooks
+(simulation service only): `--test-inject crash-after:<step>|fail:<step>|fail:journal-write[@<phase>]`,
+`--test-fail-health`, `--test-health-delay <s>`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Tools\test-update-sim-windows.ps1   # every case; -Filter <substring>
+```
+
+`ports/crates/thermo-service/examples/update-sim.rs` runs, each in its own marked root, with its own
+simulated service, a `file://` feed and throwaway keys: check; the happy path (seed, upload, runner,
+app quit / restart / window reopened); signature, tampering, product, platform, Mac manifest,
+envelope and signature-count caps, prerelease, dirty build (exit 12); stale feed; size and hash
+mismatch, also streamed by a hostile pipe client; byte cap (client cut-off and a hostile overflow);
+MSI failure (1603); health failure (service does not start, wrong build reported, wrong keys) →
+rollback (13) + quarantine; a package that refuses the downgrade (uninstall + reinstall); a crash
+after every journal step (forward and undo) recovered by `thermo update status` or by the service
+itself; recovery at service start; the runner killed during the health check; the rollback command
+(both MSI paths, roll-forward rules, a crash inside the downgrade fallback); busy (exit 5); no
+rollback package; unattended installs; the remote `update` request through a real share server
+(started, then throttled); prefix safety; and the phase 3 review cases (a junction at `Updates` and a foreign-owned `Updates`
+with a hard-linked log, a crash after the downgrade uninstall recovered by `status` and by the protected
+entry point, recovery/undo with a modified or unregistered retained package, an app that cannot be
+launched and a signed-out session, a crash right after the apps were told to quit, a confirmed offer
+replaced while the dialog is open, `rollback` right after a crash; round 2: the downgrade-uninstall
+recovery with a recorded app session, by `status` and by the entry point, done as the simulated SYSTEM;
+an administrator's recovery whose SYSTEM hand-off fails (16, pending, then completed by the service);
+round 3: a hand-off queued while the boot task finishes the transaction, by the entry point and by
+`status` (each gets its own result promptly, the app back once, its task removed; test hook
+`scm\task-hold`); round 4: the handed process dying right after accepting and during the recovery
+(hook `scm\handed-crash`), by the entry point and by `status` (handed again, own result, task and
+marker gone), and a live handed run held behind another runner's lock for 100 s (not replaced);
+Task Scheduler failing to start, timing out or refusing, and an entry point that cannot be staged — no
+uninstall, product and service kept — and a registered task checked for SYSTEM, start-up, exact image
+and arguments, and removal). The simulation models identity: only the simulated service and the
+simulated Task Scheduler (`<sim>\scm\tasks\*.json`, never a real task; fault hook `scm\task-fault`)
+start "SYSTEM" processes (`THERMO_SIM_SYSTEM`), and a simulated app launch by anyone else fails with
+1314 as the real `WTSQueryUserToken` does. A simulated uninstall removes the
+service and CLI binaries and the service registration (`scm\not-installed`, exit 11) as the real MSI
+does; a simulated install puts them back from `<dir>\payload`, and both move aside a still-running
+`bin\thermo.exe` exactly like the real path (an app the crashed runner restarted and nobody could stop). The unit tests of `update::txn` crash after every step in
+both modes, with and without an unhealthy build and a refused downgrade, also inside recovery, and
+inject failures at every step including journal writes; they also cover an app that connects in a
+second session between the listing and the quit (every app told is journaled first, each session
+restarted once) and an undo whose journal cannot be written (an app of an unjournaled session is never
+told), each also with the listed app replaced by one in another session with its recycled pid (never
+told on the saved entry). `update::apps` has the same replacement test against the service's real
+registry (Windows).
