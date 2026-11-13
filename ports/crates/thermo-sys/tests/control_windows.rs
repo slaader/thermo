@@ -4,7 +4,8 @@
 //! with `THERMO_TEST_HELPER=sleep` it has no window and sleeps.
 #![cfg(windows)]
 
-use std::process::{Child, Command};
+use std::io::Write;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use thermo_sys::ntinfo::filetime_to_unix_us;
 use thermo_sys::windows::control::{self, Failure, Op};
@@ -80,7 +81,9 @@ fn helper_mode() {
             std::process::exit(7);
         }
         Ok("exit259") => {
-            std::thread::sleep(Duration::from_millis(800));
+            // Readiness barrier: exit only when the test says "go" (after it has read the birth).
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
             std::process::exit(259);
         }
         _ => {}
@@ -91,6 +94,7 @@ fn spawn(kind: &str) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "helper_entry", "--nocapture", "--test-threads=1"])
         .env(HELPER, kind)
+        .stdin(Stdio::piped())
         .spawn()
         .unwrap()
 }
@@ -242,9 +246,17 @@ fn processes_of_the_system_are_denied_not_gone() {
 fn an_exited_process_with_an_open_handle_is_gone() {
     let mut child = spawn("exit259");
     let pid = child.id();
-    std::thread::sleep(Duration::from_millis(200));
+    // The child waits on stdin, so it is running for as long as this takes (no timing race).
+    let until = Instant::now() + Duration::from_secs(15);
+    while control::entry(pid).is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let b = birth(pid);
     assert!(control::alive(pid, b));
+    // Release it; its handle stays in `child`.
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    stdin.write_all(b"go\n").unwrap();
+    drop(stdin);
     // `child` keeps its process handle until it is dropped at the end of this test.
     let until = Instant::now() + Duration::from_secs(10);
     while child.try_wait().unwrap().is_none() && Instant::now() < until {
