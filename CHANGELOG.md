@@ -38,6 +38,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     `/proc/stat` lists, starts a new baseline and a new session; the other CPUs keep their readings
     instead of every CPU reading disappearing until a restart (finding 5). `HostModel` also starts
     over when the CPU groups change at an equal count.
+  - Remote-update opt-out fails closed: an `update.conf` that exists but cannot be read or parsed
+    (permissions, over 64 KiB, not UTF-8, `remote-updates` neither yes nor no) refuses remote
+    requests instead of falling back to "allowed"; the root `thermo-update.service` checks
+    `remote-updates` itself (`--unattended`); `thermo doctor` reports such a file (finding 4).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

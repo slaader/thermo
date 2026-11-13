@@ -104,7 +104,9 @@ needs paired hosts of its own; `hosts login --test` works at any time.
 `thermo update check` (any user) only asks (exit 10 = available). Another computer's "Update all"
 reaches this host through the daemon and the `thermo-update.path` → `thermo-update.service` oneshot,
 which installs only a validly signed newer build from the system feed; `remote-updates = no` in
-`/etc/thermo/update.conf` turns that off. Details: [UPDATES.md](UPDATES.md#linux).
+`/etc/thermo/update.conf` turns that off. Keep that file readable (0644, as installed): one the
+daemon cannot read or parse refuses remote updates altogether, and `thermo doctor` says why. Details:
+[UPDATES.md](UPDATES.md#linux).
 
 Manual upgrade with a newer `.deb`: `sudo apt install ./thermo_<newer>.deb` (keeps accounts, identity,
 history and your `update.conf`).

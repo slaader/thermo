@@ -40,6 +40,8 @@ pub struct ApplyOptions {
     pub faults: Faults,
     /// Why this run happens ("cli", "remote request").
     pub reason: String,
+    /// `thermo-update.service` on behalf of another computer (`--unattended`).
+    pub unattended: bool,
 }
 
 /// A verified, evaluated offer.
@@ -460,6 +462,24 @@ pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
                 return Ok(r);
             }
         }
+        // The root side of a remote request enforces the opt-out itself (review round 1,
+        // finding 4): it reads update.conf as root, after recovering any interrupted run.
+        if o.unattended && !s.remote_updates {
+            let why = s.config_problem.clone().unwrap_or_else(|| {
+                format!(
+                    "remote-updates = no in {}",
+                    s.layout.config_file().display()
+                )
+            });
+            return Ok(plain(
+                &run_id,
+                "nothing_to_do",
+                format!(
+                    "remote updates are refused on this computer ({why}); nothing was installed"
+                ),
+                s,
+            ));
+        }
         let c = check(s, o.allow_quarantined, true)?;
         match c.decision {
             UpdateDecision::Available => {}
@@ -721,6 +741,7 @@ pub fn status_value(s: &Settings) -> Value {
         "keysFile": s.layout.keys_file(),
         "keysProblem": s.keys_problem,
         "remoteUpdates": s.remote_updates,
+        "configProblem": s.config_problem,
         "busy": update_busy(s),
         "pending": journal.as_ref().is_some_and(|j| j.pending()),
         "journal": journal.and_then(|j| serde_json::to_value(j).ok()),
@@ -748,14 +769,14 @@ pub fn remote(s: &Settings, peer: &str) -> UpdateReply {
         )
     };
     if !s.remote_updates {
-        return reply(
-            UpdateState::Disabled,
-            None,
-            Some(format!(
+        let why = match &s.config_problem {
+            Some(p) => format!("{p}; remote updates are refused until it is readable and valid"),
+            None => format!(
                 "remote updates are off on this computer (remote-updates = no in {})",
                 s.layout.config_file().display()
-            )),
-        );
+            ),
+        };
+        return reply(UpdateState::Disabled, None, Some(why));
     }
     if !s.configured() {
         return reply(

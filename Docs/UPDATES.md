@@ -1099,6 +1099,12 @@ dpkg orders exactly as Thermo does.
 * `thermo update status`: feed, keys, glibc, last check and run, pending journal, kept packages
   (root only), quarantine; as root it first recovers an interrupted transaction (exit 16 while a
   rollback stays incomplete).
+* **Opt-out** (`remote-updates` in `/etc/thermo/update.conf`): `yes` (default when the key or the
+  file is absent) or `no`. A file that exists but cannot be read or parsed — permissions the daemon
+  lacks, larger than 64 KiB, not UTF-8, a value that is neither yes nor no — refuses remote updates
+  (fail closed; `disabled` with the reason). The root `thermo update apply --unattended` started by
+  `thermo-update.service` reads the file itself and installs nothing when remote updates are off;
+  a manual `sudo thermo update` is not affected (review round 1, finding 4).
 * **Remote** (another computer's "Update all"): the daemon checks the feed itself (unprivileged)
   and answers `upToDate`, `refused` (quarantined, stale, downgrade, glibc), `disabled`
   (`remote-updates = no`), `unconfigured`, `busy` (the update lock is held) or — for an installable

@@ -23,6 +23,10 @@ pub struct Settings {
     pub feed_source: String,
     pub keys: Vec<String>,
     pub keys_problem: Option<String>,
+    /// `update.conf` exists but cannot be read or parsed (permissions, size, UTF-8, a value that is
+    /// neither yes nor no). Remote updates are then refused: an opt-out that cannot be read must
+    /// never count as consent (review round 1, finding 4).
+    pub config_problem: Option<String>,
     pub remote_updates: bool,
 }
 
@@ -90,11 +94,16 @@ fn keys_file_ok(path: &Path, simulate: bool) -> Result<(), String> {
 
 impl Settings {
     pub fn load(layout: Layout, feed_override: Option<&str>) -> Result<Settings, String> {
-        let conf_values = read_bounded(&layout.config_file(), 64 * 1024)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .map(|t| conf(&t))
-            .unwrap_or_default();
+        let path = layout.config_file();
+        let (conf_values, mut config_problem) = match read_bounded(&path, 64 * 1024) {
+            Ok(b) => match String::from_utf8(b) {
+                Ok(t) => (conf(&t), None),
+                Err(_) => (vec![], Some(format!("{} is not UTF-8", path.display()))),
+            },
+            // Absent: the defaults (the package always installs it; an admin may remove it).
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (vec![], None),
+            Err(e) => (vec![], Some(format!("{}: {e}", path.display()))),
+        };
         let get = |k: &str| {
             conf_values
                 .iter()
@@ -151,18 +160,26 @@ impl Settings {
             }
             Err(e) => (vec![], Some(e)),
         };
-        let remote_updates = !matches!(
-            get("remote-updates")
-                .as_deref()
-                .map(str::to_ascii_lowercase)
-                .as_deref(),
-            Some("no" | "false" | "0" | "off")
-        );
+        let remote_value = get("remote-updates").map(|v| v.to_ascii_lowercase());
+        let remote_updates = match remote_value.as_deref() {
+            None | Some("yes" | "true" | "1" | "on") => true,
+            Some("no" | "false" | "0" | "off") => false,
+            Some(other) => {
+                config_problem.get_or_insert_with(|| {
+                    format!(
+                        "remote-updates = {other} in {} is neither yes nor no",
+                        path.display()
+                    )
+                });
+                false
+            }
+        } && config_problem.is_none();
         Ok(Settings {
             feed: raw.map(|f| normalize_feed(&f)),
             feed_source: source,
             keys,
             keys_problem,
+            config_problem,
             remote_updates,
             layout,
         })
@@ -236,7 +253,21 @@ mod tests {
         let s = Settings::load(l.clone(), None).unwrap();
         assert_eq!(s.feed.as_deref(), Some("file:///srv/f/linux/"));
         assert!(!s.remote_updates);
-        assert!(Settings::load(l, Some("ftp://x")).is_err());
+        assert!(Settings::load(l.clone(), Some("ftp://x")).is_err());
+        // Review round 1, finding 4: absent = defaults; present but unparsable = refused.
+        std::fs::remove_file(l.config_file()).unwrap();
+        let s = Settings::load(l.clone(), None).unwrap();
+        assert!(s.remote_updates && s.config_problem.is_none());
+        for bad in [&b"remote-updates = sometimes\n"[..], b"feed = x\n\xff\n"] {
+            std::fs::write(l.config_file(), bad).unwrap();
+            let s = Settings::load(l.clone(), None).unwrap();
+            assert!(!s.remote_updates && s.config_problem.is_some(), "{bad:?}");
+        }
+        std::fs::write(l.config_file(), vec![b'#'; 65 * 1024]).unwrap();
+        assert!(
+            !Settings::load(l.clone(), None).unwrap().remote_updates,
+            "oversized"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

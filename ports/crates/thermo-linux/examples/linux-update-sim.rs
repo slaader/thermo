@@ -615,6 +615,59 @@ fn remote_request() -> Result<(), String> {
     Ok(())
 }
 
+/// Review round 1, finding 4: an update.conf the daemon cannot read, or cannot parse, refuses
+/// remote updates (fail closed); the root unattended entry point honours `remote-updates = no`
+/// itself; a manual apply stays available.
+fn remote_opt_out_fails_closed() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let c = Case::new("optout");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101));
+    let conf = c.layout().config_file();
+    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+    let req = c.layout().update_request();
+    let bad: Vec<(&str, Vec<u8>, u32)> = vec![
+        ("unreadable", b"remote-updates = no\n".to_vec(), 0o000),
+        ("oversized", vec![b'#'; 70 * 1024], 0o644),
+        (
+            "invalid UTF-8",
+            b"remote-updates = no\n\xff\xfe\n".to_vec(),
+            0o644,
+        ),
+        ("invalid value", b"remote-updates = maybe\n".to_vec(), 0o644),
+    ];
+    for (what, bytes, mode) in bad {
+        let _ = std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o644));
+        std::fs::write(&conf, &bytes).unwrap();
+        std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(mode)).unwrap();
+        let _ = std::fs::remove_file(&req);
+        let r = run::remote(&c.settings(), "test");
+        check(
+            r.state != "started" && !req.exists(),
+            &format!("{what} update.conf must refuse remote updates: {r:?}"),
+        )?;
+    }
+    std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&conf, "remote-updates = no\n").unwrap();
+    let o = ApplyOptions {
+        unattended: true,
+        ..opts()
+    };
+    let r = run::apply(&c.settings(), &o, &quiet);
+    check(
+        c.installed() == Some(100) && r.exit_code == 0,
+        &format!("the unattended entry point honours remote-updates = no: {r:?}"),
+    )?;
+    let r = run::apply(&c.settings(), &opts(), &quiet);
+    check(
+        r.result == "installed" && c.installed() == Some(101),
+        &format!("a manual apply still installs: {r:?}"),
+    )?;
+    c.stop();
+    Ok(())
+}
+
 /// A crash after each step, then the recovery (`thermo update status` as root): the installed
 /// build is one that passed its health check, the journal is finished, and the daemon runs it.
 fn crash_recovery() -> Result<(), String> {
@@ -741,6 +794,10 @@ fn main() {
         (
             "remote request: upToDate, started + trigger file, disabled",
             remote_request,
+        ),
+        (
+            "remote opt-out fails closed (unreadable/invalid conf), unattended honours it",
+            remote_opt_out_fails_closed,
         ),
         ("crash after every step, then recovery", crash_recovery),
         ("simulation root rules", simulation_root_rules),

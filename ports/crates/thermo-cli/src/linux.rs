@@ -400,6 +400,18 @@ pub fn doctor(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
                 ),
                 "Set feed = <url> in /etc/thermo/update.conf; keys come with the package",
             );
+            c.add(
+                "update.conf",
+                Some(s.config_problem.is_none()),
+                s.config_problem.clone().unwrap_or_else(|| {
+                    format!(
+                        "{} readable; remote updates {}",
+                        s.layout.config_file().display(),
+                        if s.remote_updates { "allowed" } else { "off" }
+                    )
+                }),
+                "Make /etc/thermo/update.conf readable (0644) and fix the line it names; until then remote updates are refused",
+            );
             let v = up::status_value(&s);
             c.add(
                 "no interrupted update",
@@ -550,6 +562,7 @@ fn apply_options(a: &Args, reason: &str) -> Result<ApplyOptions, CliError> {
         timeout,
         faults,
         reason: reason.into(),
+        unattended: a.flag("--unattended"),
     })
 }
 
