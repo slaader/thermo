@@ -953,11 +953,21 @@ own feed check reserves the updater too (waiting up to 60 s for another operatio
 instead of checking anyway), and no feed check can overwrite an active install's state (compared and
 written under one lock). An install takes its caller's reservation and keeps it until the run's result
 is known: a run the service accepted keeps this PC busy until then, while "nothing to install" or a
-failed apply ends at once with a final state and frees the updater. If the wait for a started run
-itself fails, the service decides: while it still has a transaction the run is looked up again (every
-30 s, at most 20 times), otherwise the state turns into an error and the updater is free. An inbound
-`update` request goes through the same monitored install, so a download or verification failure no
-longer leaves this PC answering `busy` until Thermo is restarted.
+failed apply ends at once with a final state and frees the updater. An inbound `update` request goes
+through the same monitored install, so a download or verification failure no longer leaves this PC
+answering `busy` until Thermo is restarted.
+
+Since review round 3 (finding 11) an error frees the updater only when it proves that nothing is being
+installed. The service starts the runner before it answers the install request, so a lost answer
+(the connection breaks or times out after the request was sent) is not a failure: the client reports
+it with the run id it generated, and the app watches that run like a started one. When a look for a
+run's result ends without one (each look waits up to 10 minutes; the client polls every 0.5 s and
+starts a recovery when the runner died), the app asks the service: only an **answer** that it has no
+transaction running or pending frees the updater (the state then says the result is unknown). Unreadable
+settings, an unreachable service and a busy one keep it reserved and the run is looked up again after
+30 s, without a limit — this PC stays `busy` and a center round does not start until the run is
+resolved. `thermo update apply` keeps its exit code for such an error and adds that the run may have
+started.
 
 Settings → Updates also has "Instalovat nové verze
 automaticky" (`autoUpdate`, off; the scheduled check 2 minutes after start and every 4 hours then

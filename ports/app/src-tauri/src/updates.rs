@@ -126,6 +126,8 @@ pub struct ServiceState {
     pub settings: bool,
     /// "Let my other computers start an update here".
     pub remote_allowed: bool,
+    /// The service answered the status request (`busy` is its answer, not a default).
+    pub answered: bool,
     /// The service could not be asked.
     pub error: Option<String>,
     /// A feed and trusted keys are configured.
@@ -133,6 +135,36 @@ pub struct ServiceState {
     /// The service has a transaction running or pending.
     pub busy: bool,
     pub installed: Option<InstalledVersion>,
+}
+
+/// What a status answer proves about this PC's update activity (review round 3, finding 11).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Activity {
+    /// The service answered: no transaction running or pending.
+    Idle,
+    /// The service answered: a transaction is running or pending.
+    Active,
+    /// No answer (unreadable settings, the service unreachable or not asked): never idle.
+    Unknown(String),
+}
+
+impl ServiceState {
+    pub fn activity(&self) -> Activity {
+        if !self.settings {
+            return Activity::Unknown("the updater settings cannot be read".into());
+        }
+        if let Some(e) = &self.error {
+            return Activity::Unknown(e.clone());
+        }
+        if !self.answered {
+            return Activity::Unknown("the service was not asked".into());
+        }
+        if self.busy {
+            Activity::Active
+        } else {
+            Activity::Idle
+        }
+    }
 }
 
 /// One feed check: `status` is `available`, `up-to-date` or a refusal (`explain`).
@@ -149,6 +181,9 @@ pub enum Applied {
     Started(String),
     /// Nothing was installed (e.g. the feed no longer offers the confirmed build).
     Nothing(String),
+    /// The install request for `run_id` was sent but its answer was lost: the run may have started
+    /// (review round 3, finding 11).
+    Uncertain { run_id: String, error: String },
 }
 
 pub trait Backend: Send + Sync {
@@ -183,6 +218,7 @@ impl Backend for Real {
         };
         match client::status(&s) {
             Ok(x) => {
+                st.answered = true;
                 st.configured = s.feed.is_some() && x.trusted_keys > 0;
                 st.busy = x.busy || x.pending;
                 st.installed = x.installed;
@@ -213,12 +249,18 @@ impl Backend for Real {
         match client::apply(&s, &o, &mut |l| crate::log(&format!("update: {l}"))) {
             Ok(ApplyOutcome::Started { run_id, .. }) => Ok(Applied::Started(run_id)),
             Ok(ApplyOutcome::Nothing(c)) => Ok(Applied::Nothing(c.explain)),
-            Err(e) => Err(e.message),
+            Err(e) => match e.uncertain_run {
+                Some(run_id) => Ok(Applied::Uncertain {
+                    run_id,
+                    error: e.message,
+                }),
+                None => Err(e.message),
+            },
         }
     }
     fn wait(&self, run_id: &str) -> Result<(String, String), String> {
         let s = settings()?;
-        client::wait(&s, run_id, Duration::from_secs(1800))
+        client::wait(&s, run_id, RESULT_LOOK)
             .map(|r| (r.result, r.message))
             .map_err(|e| e.message)
     }
@@ -348,14 +390,17 @@ fn check() -> Result<(FeedCheck, Option<String>), String> {
     }
 }
 
-/// How often a started run whose result was lost is looked up again (review round 2, finding 9).
-const RECONCILE_ATTEMPTS: usize = 20;
+/// One look for a run's result (the client polls every 0.5 s and starts a recovery when the runner
+/// died), and the pause before the next look (review round 3, finding 11).
+const RESULT_LOOK: Duration = Duration::from_secs(600);
 const RECONCILE_PAUSE: Duration = Duration::from_secs(30);
 
 /// Starts the install of exactly `m` (its build and SHA-256; review phase 3, finding 6) through the
 /// service, which quits this app before msiexec runs. Takes the caller's `reservation` and keeps
 /// it until the run's result is known (review round 2, findings 8 and 9): a started run owns the
-/// updater whatever a feed check writes; Nothing or an error releases it at once.
+/// updater whatever a feed check writes; Nothing or a definite error releases it at once. A lost
+/// answer to the install request is not an error: that run may exist, so it is watched under the
+/// same reservation like a started one (review round 3, finding 11).
 pub fn install(m: &WindowsManifest, reopen: bool, reservation: Reservation) -> Result<(), String> {
     let b = backend();
     set(UiState::Updating(m.offered()));
@@ -363,6 +408,13 @@ pub fn install(m: &WindowsManifest, reopen: bool, reservation: Reservation) -> R
         Ok(Applied::Started(run_id)) => {
             crate::log(&format!("update run {run_id} started"));
             // Normally the runner quits this app. If it is still here, the run's result decides.
+            std::thread::spawn(move || watch_run(b, run_id, reservation));
+            Ok(())
+        }
+        Ok(Applied::Uncertain { run_id, error }) => {
+            crate::log(&format!(
+                "update run {run_id}: the answer to the install request was lost ({error}); watching the run"
+            ));
             std::thread::spawn(move || watch_run(b, run_id, reservation));
             Ok(())
         }
@@ -379,12 +431,14 @@ pub fn install(m: &WindowsManifest, reopen: bool, reservation: Reservation) -> R
     }
 }
 
-/// Holds `reservation` until the run's result; a lost wait asks the service, and while it still has
-/// a transaction the run is looked up again (bounded), otherwise the state turns terminal.
+/// Holds `reservation` until the run is resolved: its result, or — when a look ends without one —
+/// a service that **answered** that it has no transaction running or pending. Unreadable settings,
+/// an unreachable service and a busy one keep the updater reserved, however long that takes; the
+/// run is looked up again (review round 3, finding 11; the round-2 limit of 20 looks is gone).
 fn watch_run(b: Arc<dyn Backend>, run_id: String, reservation: Reservation) {
     let _held = reservation;
-    for attempt in 1..=RECONCILE_ATTEMPTS {
-        match b.wait(&run_id) {
+    loop {
+        let e = match b.wait(&run_id) {
             Ok((result, message)) => {
                 set(if result == "installed" {
                     UiState::Idle
@@ -393,20 +447,23 @@ fn watch_run(b: Arc<dyn Backend>, run_id: String, reservation: Reservation) {
                 });
                 return;
             }
-            Err(e) => {
-                if b.service().busy && attempt < RECONCILE_ATTEMPTS {
-                    crate::log(&format!(
-                        "update run {run_id}: no result yet ({e}); the service still has a transaction"
-                    ));
-                    b.pause(RECONCILE_PAUSE);
-                    continue;
-                }
+            Err(e) => e,
+        };
+        match b.service().activity() {
+            Activity::Idle => {
                 set(UiState::Error(format!(
                     "the result of update run {run_id} is unknown ({e})"
                 )));
                 return;
             }
+            Activity::Active => crate::log(&format!(
+                "update run {run_id}: no result yet ({e}); the service still has a transaction"
+            )),
+            Activity::Unknown(why) => crate::log(&format!(
+                "update run {run_id}: no result yet ({e}); the service cannot be asked ({why}), so the updater stays reserved"
+            )),
         }
+        b.pause(RECONCILE_PAUSE);
     }
 }
 
@@ -693,6 +750,7 @@ mod tests {
         waits: Mutex<VecDeque<Result<(String, String), String>>>,
         wait_gate: Mutex<Option<Receiver<()>>>,
         wait_calls: AtomicUsize,
+        wait_ids: Mutex<Vec<String>>,
         pauses: AtomicUsize,
     }
 
@@ -734,8 +792,9 @@ mod tests {
                 .pop_front()
                 .unwrap_or_else(|| Ok(Applied::Started("run1".into())))
         }
-        fn wait(&self, _: &str) -> Result<(String, String), String> {
+        fn wait(&self, run_id: &str) -> Result<(String, String), String> {
             self.wait_calls.fetch_add(1, Ordering::SeqCst);
+            self.wait_ids.lock().unwrap().push(run_id.into());
             gate(&self.wait_gate);
             self.waits
                 .lock()
@@ -753,6 +812,7 @@ mod tests {
         ServiceState {
             settings: true,
             remote_allowed: true,
+            answered: true,
             error: None,
             configured: true,
             busy: false,
@@ -938,7 +998,7 @@ mod tests {
 
     /// Review round 2, finding 9: when the wait for a started run fails, the service decides —
     /// while it still has a transaction the updater stays owned and the run is looked up again;
-    /// once it has none the state turns terminal and the updater is released (bounded).
+    /// once it answers that it has none the state turns terminal and the updater is released.
     #[test]
     fn a_lost_run_is_reconciled_with_the_service() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -969,5 +1029,107 @@ mod tests {
             state()
         );
         teardown();
+    }
+
+    /// Review round 3, finding 11 (completes round-1 finding 5): the install request was sent but
+    /// its answer was lost — the runner may exist. The run keeps the updater (a remote-only center
+    /// round cannot reserve it) and is watched under the id the client generated, until it resolves.
+    #[test]
+    fn a_lost_install_answer_keeps_the_updater_until_the_run_resolves() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (wait_go, wait_rx) = gated();
+        let fake = Fake::default();
+        fake.applies
+            .lock()
+            .unwrap()
+            .push_back(Ok(Applied::Uncertain {
+                run_id: "r9".into(),
+                error: "collector service connection: the pipe broke".into(),
+            }));
+        // The runner is held before it quits the app.
+        *fake.wait_gate.lock().unwrap() = Some(wait_rx);
+        let fake = setup(fake);
+        let r = reserve("update center").unwrap();
+        assert!(install(&manifest(121), true, r).is_ok());
+        eventually("watching the run", || {
+            fake.wait_calls.load(Ordering::SeqCst) == 1
+        });
+        assert_eq!(*fake.wait_ids.lock().unwrap(), vec!["r9".to_string()]);
+        assert!(
+            reserve("remote-only center").is_none(),
+            "a remote-only round started while the run may be active"
+        );
+        assert_eq!(remote().known(), Some(UpdateState::Busy));
+        assert!(matches!(state(), UiState::Updating(_)), "{:?}", state());
+        wait_go.send(()).unwrap();
+        eventually("released after the result", || reserve("retry").is_some());
+        assert_eq!(state(), UiState::Idle);
+        teardown();
+    }
+
+    /// Review round 3, finding 11: after a failed wait only a service that answered "no transaction
+    /// running or pending" frees the updater — unreadable settings, an unreachable service and a
+    /// busy service (also beyond any number of looks) keep it; the later idle answer frees it.
+    #[test]
+    fn only_a_verified_idle_service_frees_a_lost_run() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let fake = Fake::default();
+        let busy_looks = 25;
+        {
+            let mut q = fake.services.lock().unwrap();
+            q.push_back(ServiceState::default()); // the settings cannot be read
+            q.push_back(ServiceState {
+                settings: true,
+                error: Some("collector service connection: no pipe".into()),
+                ..Default::default()
+            });
+            for _ in 0..busy_looks {
+                let mut st = ok_service();
+                st.busy = true;
+                q.push_back(st);
+            }
+            q.push_back(ok_service()); // answered: nothing running or pending
+        }
+        {
+            let mut w = fake.waits.lock().unwrap();
+            for _ in 0..busy_looks + 3 {
+                w.push_back(Err("no result yet".into()));
+            }
+        }
+        let fake = setup(fake);
+        let r = reserve("scheduled check").unwrap();
+        assert!(install(&manifest(121), false, r).is_ok());
+        eventually("released", || reserve("retry").is_some());
+        assert_eq!(
+            fake.wait_calls.load(Ordering::SeqCst),
+            busy_looks + 3,
+            "released before the service answered idle"
+        );
+        assert!(
+            matches!(state(), UiState::Error(ref e) if e.contains("unknown")),
+            "{:?}",
+            state()
+        );
+        teardown();
+    }
+
+    /// Review round 3, finding 11: the service's answers, read as evidence.
+    #[test]
+    fn what_a_status_answer_proves() {
+        assert_eq!(ok_service().activity(), Activity::Idle);
+        let mut busy = ok_service();
+        busy.busy = true;
+        assert_eq!(busy.activity(), Activity::Active);
+        assert!(matches!(
+            ServiceState::default().activity(),
+            Activity::Unknown(_)
+        ));
+        let mut down = ok_service();
+        down.answered = false;
+        down.error = Some("no pipe".into());
+        assert!(matches!(down.activity(), Activity::Unknown(_)));
+        let mut unasked = ok_service();
+        unasked.answered = false;
+        assert!(matches!(unasked.activity(), Activity::Unknown(_)));
     }
 }

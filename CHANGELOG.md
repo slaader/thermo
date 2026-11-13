@@ -92,6 +92,12 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     after its refusal checks, never in the app or the service, and says when the administrator lacks
     it; every action except Resume refuses a process Windows marks critical (checked on its handle,
     failing closed), and `LogonUI.exe` joins the refused list (finding 6 and the reviewer's notes).
+- **Review round 3 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round3-sol.md`):
+  this PC's updater is freed only when it is certain that nothing is being installed. A lost answer to
+  the install request is watched as the run it may have started, and after a lost result only the
+  service's own answer "nothing running or pending" frees it — not unreadable settings, an unreachable
+  service or a retry limit — so a center round cannot start while a local install may still quit
+  Thermo (finding 11; completes round-1 finding 5).
 - **Review round 2 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round2-sol.md`):
   - The UAC launch path is trusted end to end: the registry keys it comes from are checked, every
     directory from the drive root down is checked (an ancestor someone else could rename refuses), and

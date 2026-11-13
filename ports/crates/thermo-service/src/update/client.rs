@@ -17,6 +17,10 @@ use thermo_core::update::{open_windows, verify_package, windows_feed, WindowsMan
 pub struct ClientError {
     pub code: i32,
     pub message: String,
+    /// The install request (commit) for this run was sent but its answer was lost: the service
+    /// may have started the run, so this is no proof that nothing is being installed (review
+    /// round 3, finding 11). None = the error is definite.
+    pub uncertain_run: Option<String>,
 }
 
 impl ClientError {
@@ -24,7 +28,18 @@ impl ClientError {
         ClientError {
             code,
             message: message.into(),
+            uncertain_run: None,
         }
+    }
+
+    /// Marks this error as the lost answer to the install request of `run_id`.
+    pub fn uncertain(mut self, run_id: &str) -> Self {
+        self.message = format!(
+            "{} — the install request of run {run_id} was sent, so it may have started; see 'thermo update status'",
+            self.message
+        );
+        self.uncertain_run = Some(run_id.to_string());
+        self
     }
 }
 
@@ -564,7 +579,18 @@ mod win {
                 })?;
                 self.poll_error()?;
             }
-            self.request(UpdateRequest::Commit { options })
+            // The service starts the runner before it answers the commit: from here on a lost
+            // answer is not a refusal (review round 3, finding 11). Its own refusal is definite.
+            let install = (purpose == Purpose::Install).then(|| options.run_id.clone());
+            let lost = |e: ClientError| match &install {
+                Some(run_id) => e.uncertain(run_id),
+                None => e,
+            };
+            self.send(UpdateRequest::Commit { options }).map_err(lost)?;
+            match self.reply(Duration::from_secs(60)).map_err(lost)? {
+                UpdateResponse::Error { code, message } => Err(ClientError::new(code, message)),
+                other => Ok(other),
+            }
         }
     }
 
@@ -881,7 +907,9 @@ mod win {
                     offered: m.offered(),
                 })
             }
-            other => Err(ClientError::new(1, format!("unexpected reply {other:?}"))),
+            other => {
+                Err(ClientError::new(1, format!("unexpected reply {other:?}")).uncertain(&run_id))
+            }
         }
     }
 
@@ -1111,5 +1139,23 @@ mod win {
             1,
             format!("no result from the update run {run_id} yet ({last_err}); see 'thermo update status'"),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientError;
+
+    /// Review round 3, finding 11: a lost answer to the install request carries the run id (and
+    /// says so); every other error is definite.
+    #[test]
+    fn a_lost_install_answer_names_its_run() {
+        let definite = ClientError::new(12, "SHA-256 differs");
+        assert_eq!(definite.uncertain_run, None);
+        let lost =
+            ClientError::new(17, "collector service connection: broken pipe").uncertain("r9");
+        assert_eq!(lost.uncertain_run.as_deref(), Some("r9"));
+        assert_eq!(lost.code, 17, "the CLI exit code is unchanged");
+        assert!(lost.message.contains("run r9") && lost.message.contains("may have started"));
     }
 }
