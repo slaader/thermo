@@ -119,9 +119,17 @@ history and your `update.conf`).
 
 ```sh
 sudo apt remove thermo     # stops and disables the units; keeps /var/lib/thermo, the user, update.conf;
-                           # cancels a pending update recovery (it would otherwise reinstall the package)
+                           # an unfinished update is cancelled, never completed by reinstalling
 sudo apt purge thermo      # also removes /var/lib/thermo, /var/lib/thermo-update, /etc/thermo, the user and group
 ```
+
+A removal is always deliberate (the updater itself never removes the package): if an update was
+unfinished, its recovery sees dpkg's "removed" state and cancels instead of reinstalling.
+
+**Pre-release builds:** Thermo for Linux has not been released yet. Development packages built
+before the first public release (up to round 3 of the phase-4 review) used other recovery-unit
+layouts; purge them (`sudo apt purge thermo`) before installing the first public package. There is
+no migration from them.
 
 After a purge the host has a new identity (TLS fingerprint and host id) when installed again; Macs
 must sign in again.

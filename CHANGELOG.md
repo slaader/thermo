@@ -86,6 +86,15 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     never removes the package (no uninstall/downgrade fallback). Thermo packages ship no `preinst`
     (`build-deb.sh` refuses one; tested), and a downgrade target that ships one is refused inside
     the journaled transaction before dpkg runs.
+  - The dpkg state decides recovery: a package that is not installed, has only its configuration
+    left, or whose removal was requested was removed deliberately — recovery cancels the unfinished
+    update (journal set aside, marker and units removed) and never reinstalls; unfinished dpkg
+    states and a wrong installed version are restored. The install step refuses to reinstall a
+    removed package. Removed: the `THERMO_UPDATE_TRANSACTION` flag and the `prerm` cancellation
+    under `flock`; `prerm remove` only disarms a pending recovery as a best-effort courtesy
+    (findings 13, 14, 15, rest of 8).
+  - Pre-release development packages must be purged before installing the first public package
+    (no migration from their recovery layouts; finding 12).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

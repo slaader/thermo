@@ -253,9 +253,14 @@ impl Case {
         start_daemon(&l);
     }
 
+    /// The installed build per the simulated dpkg record (`ii` only; `rc` or a partial state is
+    /// not installed).
     fn installed(&self) -> Option<i64> {
         let v: serde_json::Value =
             serde_json::from_slice(&std::fs::read(self.layout().sim_installed()).ok()?).ok()?;
+        if v["status"].as_str().is_some_and(|s| s.trim() != "ii") {
+            return None;
+        }
         v["build"].as_i64()
     }
 
@@ -937,6 +942,171 @@ fn boot(c: &Case, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A deliberate removal as dpkg leaves it: `rc` (removed, config files kept) or purged (no
+/// record). The package's files are gone; the updater's runner, marker and units remain.
+fn remove_deliberately(c: &Case, purged: bool) {
+    let l = c.layout();
+    c.stop();
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(l.sim_installed()).unwrap()).unwrap();
+    if purged {
+        let _ = std::fs::remove_file(l.sim_installed());
+    } else {
+        std::fs::write(
+            l.sim_installed(),
+            serde_json::to_vec(
+                &serde_json::json!({"version": v["version"], "build": v["build"], "status": "rc"}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    for f in [l.cli(), l.daemon()] {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// After the recovery: still removed, the interrupted update cancelled (journal set aside),
+/// nothing armed.
+fn stays_removed(c: &Case, label: &str) -> Result<(), String> {
+    check(c.installed().is_none(), &format!("{label}: stays removed"))?;
+    let l = c.layout();
+    check(
+        l.update_dir().join("journal.cancelled.json").exists() && !c.pending(),
+        &format!("{label}: the interrupted update is cancelled (journal set aside)"),
+    )?;
+    check(
+        !l.recovery_marker().exists() && !l.p("/etc/systemd/system/thermo-recover.timer").exists(),
+        &format!("{label}: no recovery armed"),
+    )?;
+    Ok(())
+}
+
+/// Review round 3, findings 13 and 15 (and the rest of 8): a deliberate removal while an update
+/// is pending must stay removed — decided by recovery from the dpkg state, not by any maintainer
+/// script, environment flag or lock. A later root apply must not reinstall either.
+fn deliberate_removal_with_a_pending_update_stays_removed() -> Result<(), String> {
+    for purged in [false, true] {
+        let label = if purged { "purged" } else { "removed (rc)" };
+        let c = Case::new(if purged {
+            "removed-purged"
+        } else {
+            "removed-rc"
+        });
+        c.install_initial(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.18.0", 101));
+        let s = c.settings();
+        let o = ApplyOptions {
+            faults: Faults::parse("crash-after:install").unwrap(),
+            ..opts()
+        };
+        let r = run::apply(&s, &o, &quiet);
+        check(
+            r.message.contains("simulated crash"),
+            &format!("{label}: crash: {r:?}"),
+        )?;
+        remove_deliberately(&c, purged);
+        boot(&c, label)?;
+        stays_removed(&c, label)?;
+        let r = run::apply(&s, &opts(), &quiet);
+        check(
+            c.installed().is_none(),
+            &format!("{label}: a later apply does not reinstall: {r:?}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Review round 3, finding 14: after a rollback to an older package (whose maintainer scripts
+/// know nothing of the new recovery), a deliberate removal still stays removed.
+fn rollback_to_older_then_removal_stays_removed() -> Result<(), String> {
+    let c = Case::new("older-removed");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101));
+    let s = c.settings();
+    let r = run::apply(&s, &opts(), &quiet);
+    check(r.result == "installed", &format!("101: {r:?}"))?;
+    let o = ApplyOptions {
+        faults: Faults::parse("crash-after:install").unwrap(),
+        ..opts()
+    };
+    let r = run::rollback(&s, None, &o, &quiet);
+    check(
+        r.message.contains("simulated crash") && c.installed() == Some(100),
+        &format!("rollback interrupted with 100 installed: {r:?}"),
+    )?;
+    remove_deliberately(&c, false);
+    boot(&c, "older then removed")?;
+    stays_removed(&c, "older then removed")
+}
+
+/// Review round 3, finding 15: a removal is never blocked or undone by the update lock. With the
+/// lock held (a live run), the recovery leaves the state alone; once free it cancels.
+fn removal_under_lock_contention_stays_removed() -> Result<(), String> {
+    let c = Case::new("removed-locked");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101));
+    let s = c.settings();
+    let o = ApplyOptions {
+        faults: Faults::parse("crash-after:install").unwrap(),
+        ..opts()
+    };
+    run::apply(&s, &o, &quiet);
+    let held = thermo_service::update::fsutil::Lock::try_acquire(&c.layout().lock())
+        .unwrap()
+        .unwrap();
+    remove_deliberately(&c, false);
+    let out = Command::new(c.layout().recovery_runner())
+        .args(["update", "_recover", "--simulate", "--prefix"])
+        .arg(&c.prefix)
+        .output()
+        .map_err(|e| e.to_string())?;
+    check(
+        out.status.success() && c.installed().is_none() && c.pending(),
+        "with the lock held: nothing done, nothing reinstalled",
+    )?;
+    drop(held);
+    boot(&c, "after the lock")?;
+    stays_removed(&c, "after the lock")
+}
+
+/// Review round 3: partial dpkg states and a wrong installed version are the updater's own
+/// unfinished work: recovery restores them.
+fn partial_dpkg_states_are_restored() -> Result<(), String> {
+    for status in ["iU", "iF", "iH"] {
+        let c = Case::new(&format!("partial-{status}"));
+        c.install_initial(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.18.0", 101));
+        let o = ApplyOptions {
+            faults: Faults::parse("crash-after:install").unwrap(),
+            ..opts()
+        };
+        run::apply(&c.settings(), &o, &quiet);
+        std::fs::write(
+            c.layout().sim_installed(),
+            serde_json::to_vec(
+                &serde_json::json!({"version": "0.18.0", "build": 101, "status": status}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        boot(&c, status)?;
+        check(
+            c.installed() == Some(100),
+            &format!("{status}: restored to 100"),
+        )?;
+        check(
+            c.running_build() == Some(100),
+            &format!("{status}: running 100"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Review round 3 (simplification): rollback and downgrade are a plain `dpkg -i` of the retained
 /// package and the package is never removed. A target that ships a `preinst` (which could refuse a
 /// downgrade; Thermo's packages ship none) is refused inside the journaled transaction before dpkg
@@ -1304,6 +1474,22 @@ fn main() {
         (
             "recovery does not need a valid feed (default or update.conf)",
             recovery_does_not_need_a_valid_feed,
+        ),
+        (
+            "deliberate removal with a pending update stays removed (rc and purged)",
+            deliberate_removal_with_a_pending_update_stays_removed,
+        ),
+        (
+            "rollback to an older package, then removal: stays removed",
+            rollback_to_older_then_removal_stays_removed,
+        ),
+        (
+            "removal under update-lock contention stays removed",
+            removal_under_lock_contention_stays_removed,
+        ),
+        (
+            "partial dpkg states (iU, iF, iH) are restored",
+            partial_dpkg_states_are_restored,
         ),
         (
             "rollback target with a preinst is refused, journaled, dpkg untouched",

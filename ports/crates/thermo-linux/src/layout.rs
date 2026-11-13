@@ -24,9 +24,7 @@ pub const UPDATE_PATH_UNIT: &str = "thermo-update.path";
 /// round 2, finding 8).
 pub const RECOVER_UNIT: &str = "thermo-recover.service";
 pub const RECOVER_TIMER: &str = "thermo-recover.timer";
-/// Set for the maintainer scripts when the updater itself runs dpkg: a `prerm remove` then belongs
-/// to a transaction (the downgrade fallback) and must not cancel its recovery.
-pub const TRANSACTION_ENV: &str = "THERMO_UPDATE_TRANSACTION";
+
 /// The dedicated system user of the daemon (created by `systemd-sysusers`, `thermo.conf`).
 pub const USER: &str = "thermo";
 /// Marker file a simulation root must carry (the Mac rule).

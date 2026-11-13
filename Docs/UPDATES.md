@@ -1136,9 +1136,8 @@ The marker is removed only when the journal is terminal **and** its policy is sa
 **Registration owned by the updater, not by the package** (review round 2, finding 8). Before the
 marker, the updater writes `/etc/systemd/system/thermo-recover.service` and
 `thermo-recover.timer`, links the timer into `timers.target.wants`, reloads systemd and starts the
-timer; it removes them again together with the marker. They are not dpkg files, so nothing a
-transaction does to the package — the downgrade fallback's `dpkg --remove`, or installing an
-older package that predates them — can delete them. `thermo-recover.service` (root oneshot,
+timer; it removes them again together with the marker. They are not dpkg files, so no package
+version a transaction installs (including an older one that predates them) can delete them. `thermo-recover.service` (root oneshot,
 `ConditionPathExists=` the marker, `ConditionFileIsExecutable=` the runner) runs
 `thermo-recover update _recover`:
 
@@ -1149,13 +1148,28 @@ older package that predates them — can delete them. `thermo-recover.service` (
 The runner ignores SIGTERM while it works, so a shutdown waits for a running recovery (the
 health check is bounded by 60 s); a recovery interrupted anyway is simply continued at the next boot.
 
-**Deliberate removal cancels, a transaction's removal does not.** The updater runs dpkg with
-`THERMO_UPDATE_TRANSACTION=1`, which the maintainer scripts see: such a `prerm remove` leaves the
-recovery alone. A deliberate `apt remove`/`purge` (`prerm remove` without it) takes the update lock
-(`flock`, waiting up to 20 minutes for a running update or recovery), removes the marker, sets a
-pending journal aside as `journal.cancelled.json` and removes the recovery units, so nothing
-reinstalls the package afterwards; purge removes all of `/var/lib/thermo-update`. Packages up to
-round 1 shipped `thermo-update-recover.{service,timer}`; the postinst removes their enablement.
+**The dpkg state decides** (review round 3). The updater never removes the package — a rollback,
+an undo and a recovery are each a plain `dpkg -i` of a retained package — so a package that dpkg
+reports as not installed, with only its configuration files left (`rc`), or with a removal requested
+(desired `deinstall`/`purge`) was removed **deliberately**. Recovery then cancels the unfinished
+update: the journal is set aside as `journal.cancelled.json`, the marker and the recovery units are
+removed, the result is `cancelled`, and nothing is reinstalled — also when the removal ran an older
+package's scripts or happened with any environment. Half-installed, unpacked, half-configured and
+trigger-pending states, and an installed version other than the journal's, are the updater's own
+unfinished work: recovery restores. A dpkg that cannot be asked leaves the recovery pending. The
+install step itself refuses to reinstall a removed package, so even a live run whose package is
+removed between two steps never undoes the removal (it ends `rollback_incomplete` and the next
+recovery cancels).
+
+`prerm remove` needs no flag and no lock for this. As a documented best-effort courtesy it disarms
+a pending recovery at once (sets an unfinished journal aside, removes the marker and units, stops
+the timer); if it does not get to (an older package's script, a failure), the recovery cancels at
+its next check, within 5 minutes or at boot. Purge removes all of `/var/lib/thermo-update` and the
+units.
+
+Removed in round 3 (they existed only to tell the updater's own removal from an administrator's):
+the uninstall + reinstall downgrade fallback on Linux, the `THERMO_UPDATE_TRANSACTION` flag on the
+updater's dpkg runs, and the `prerm` cancellation under `flock`.
 
 A transaction writes its journal before its first effect, so a marker **without** a journal file (a
 crash between the two) means nothing was changed: recovery clears it. A journal that exists but
@@ -1266,7 +1280,10 @@ first journal) cleared by the entry point, corrupt and unreadable journals keepi
 an invalid default or `update.conf` feed; the boot cases read the updater's own units generated in
 the simulation root's `/etc/systemd/system`. Round 3: a rollback target that ships a `preinst` is
 refused, journaled, with dpkg untouched (it replaces round 2's "survives the uninstall fallback"
-case: the updater no longer removes the package).
+case: the updater no longer removes the package); a deliberate removal (`rc` and purged) while an
+update is pending, after a rollback to an older package, and under update-lock contention, each
+staying removed through the registered "boot" entry point and a later apply; and the unfinished
+dpkg states `iU`, `iF`, `iH` restored.
 
 Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
 `exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now

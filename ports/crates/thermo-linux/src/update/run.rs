@@ -683,6 +683,24 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
         j.mode, j.from.build, j.to.build
     ));
     let e = effects(s, timeout.max(j.timeout), say);
+    // The dpkg state decides (review round 3). The updater never removes the package, so a
+    // package that is not installed, has only its configuration left, or whose removal was
+    // requested was removed deliberately: cancel, never reinstall. Unfinished dpkg states and a
+    // wrong installed version are this updater's own unfinished work: restore.
+    match e.package_state() {
+        super::effects::PackageState::Removed(why) => {
+            return Some(cancel_after_removal(s, &j, &why, say));
+        }
+        super::effects::PackageState::Unknown(why) => {
+            let msg = format!("dpkg cannot be asked ({why}); the interrupted update stays pending");
+            say(&msg);
+            s.log(&msg);
+            let mut r = plain("recovery", "recovery_failed", msg, s);
+            r.pending = true;
+            return Some(r);
+        }
+        _ => {}
+    }
     let mut t = Transaction::new(&s.layout.journal(), &e, j);
     let j = match t.recover() {
         Ok(j) => j,
@@ -709,6 +727,34 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
     }
     let _ = write_json(&s.layout.last_run(), &r);
     Some(r)
+}
+
+/// A deliberate removal while an update was unfinished: the update is cancelled, not completed —
+/// the journal is set aside as `journal.cancelled.json` (kept for the record), the marker and the
+/// recovery units are removed, and the package stays removed.
+fn cancel_after_removal(s: &Settings, j: &Journal, why: &str, say: &dyn Fn(&str)) -> RunResult {
+    let msg = format!(
+        "the package was removed ({why}) while the {:?} {} → {} was unfinished: that update is cancelled and nothing is reinstalled",
+        j.mode, j.from.build, j.to.build
+    );
+    say(&msg);
+    s.log(&msg);
+    let journal = s.layout.journal();
+    let aside = s.layout.update_dir().join("journal.cancelled.json");
+    if let Err(e) = std::fs::rename(&journal, &aside) {
+        let m = format!("cannot set the journal aside ({e}); the recovery stays pending");
+        s.log(&m);
+        let mut r = plain("recovery", "recovery_failed", m, s);
+        r.pending = true;
+        return r;
+    }
+    if let Ok(d) = std::fs::File::open(s.layout.update_dir()) {
+        let _ = d.sync_all();
+    }
+    clear_recovery(s);
+    let r = plain(&j.id, "cancelled", msg, s);
+    let _ = write_json(&s.layout.last_run(), &r);
+    r
 }
 
 /// `thermo update status`: recovers first when root.

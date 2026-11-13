@@ -9,5 +9,5 @@ if [ "$(id -u)" = 0 ]; then echo "test-update-sim-linux: run as a normal user, n
 # The real CLI is installed into each simulation root: the updater keeps a copy of it as its
 # recovery runner (review round 1, finding 2).
 cargo build -q --release -p thermo-cli --bin thermo
-export THERMO_SIM_CLI="$PWD/target/release/thermo"
+export THERMO_SIM_CLI="${CARGO_TARGET_DIR:-$PWD/target}/release/thermo"
 exec cargo run -q --release -p thermo-linux --example linux-update-sim -- "$@"

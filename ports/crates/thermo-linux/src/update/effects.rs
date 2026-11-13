@@ -38,14 +38,6 @@ pub fn command(program: &str) -> Command {
     c
 }
 
-/// dpkg run by the update transaction: the maintainer scripts see it (`prerm remove` must not
-/// cancel the transaction's own recovery; review round 2, finding 8).
-fn dpkg_for_transaction() -> Command {
-    let mut c = command(DPKG);
-    c.env(crate::layout::TRANSACTION_ENV, "1");
-    c
-}
-
 /// Runs and returns (success, stdout, stderr), with a deadline.
 pub fn run(mut c: Command, deadline: Duration) -> Result<(bool, String, String), String> {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -128,27 +120,73 @@ pub fn check_deb(pkg: &Path, want: &InstalledVersion) -> Result<(), String> {
     Ok(())
 }
 
-/// The installed Thermo package per dpkg (`install ok installed` only).
-pub fn dpkg_installed() -> Option<InstalledVersion> {
+/// What dpkg says about the Thermo package — the rule of recovery (review round 3): the updater
+/// itself never removes the package, so a removal can only be someone else's deliberate one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackageState {
+    /// `install ok installed` (desired install or hold).
+    Installed(InstalledVersion),
+    /// Half-installed, unpacked, half-configured or awaiting triggers: an interrupted `dpkg -i`,
+    /// the updater's own unfinished work. Recovery restores.
+    Unfinished(String),
+    /// Not installed, only config files left, or a removal requested (desired deinstall/purge):
+    /// a deliberate removal. Recovery cancels and never reinstalls.
+    Removed(String),
+    /// dpkg could not be asked: recovery waits (stays pending).
+    Unknown(String),
+}
+
+/// `${db:Status-Abbrev}` (desired, current[, error]) and `${Version}` → [`PackageState`].
+pub fn classify(abbrev: &str, version: &str) -> PackageState {
+    let a: Vec<char> = abbrev.trim().chars().collect();
+    let (desired, current) = (
+        a.first().copied().unwrap_or('u'),
+        a.get(1).copied().unwrap_or('n'),
+    );
+    if matches!(desired, 'r' | 'p') {
+        return PackageState::Removed(format!("dpkg state {}: removal requested", abbrev.trim()));
+    }
+    match current {
+        'n' => PackageState::Removed("not installed".into()),
+        'c' => PackageState::Removed("removed, only its configuration files remain (rc)".into()),
+        'i' => match linux_feed::parse_deb_version(version) {
+            Some((v, b)) => PackageState::Installed(InstalledVersion {
+                version: v,
+                build: b,
+            }),
+            None => PackageState::Unknown(format!("unparsable installed version {version}")),
+        },
+        _ => PackageState::Unfinished(format!("dpkg state {} ({version})", abbrev.trim())),
+    }
+}
+
+/// The Thermo package's state per `dpkg-query`.
+pub fn dpkg_state() -> PackageState {
     let mut c = command(DPKG_QUERY);
     c.args([
         "-W",
         "-f=${db:Status-Abbrev}\t${Version}",
         linux_feed::PACKAGE,
     ]);
-    let (ok, out, _) = run(c, Duration::from_secs(30)).ok()?;
-    if !ok {
-        return None;
+    match run(c, Duration::from_secs(30)) {
+        Ok((true, out, _)) => match out.split_once('\t') {
+            Some((abbrev, version)) => classify(abbrev, version),
+            None => PackageState::Unknown(format!("dpkg-query: {out}")),
+        },
+        Ok((false, _, err)) if err.contains("no packages found") => {
+            PackageState::Removed("not installed (purged)".into())
+        }
+        Ok((false, _, err)) => PackageState::Unknown(format!("dpkg-query: {}", err.trim())),
+        Err(e) => PackageState::Unknown(e),
     }
-    let (status, version) = out.split_once('\t')?;
-    if status.trim() != "ii" {
-        return None;
+}
+
+/// The installed Thermo package per dpkg (`install ok installed` only).
+pub fn dpkg_installed() -> Option<InstalledVersion> {
+    match dpkg_state() {
+        PackageState::Installed(v) => Some(v),
+        _ => None,
     }
-    let (v, b) = linux_feed::parse_deb_version(version)?;
-    Some(InstalledVersion {
-        version: v,
-        build: b,
-    })
 }
 
 /// dpkg's frontend lock is held (apt or dpkg is running): `fcntl(F_GETLK)` on
@@ -251,7 +289,35 @@ impl LinuxEffects<'_> {
     }
 
     fn sim_installed(&self) -> Option<InstalledVersion> {
-        read_json(&self.s.layout.sim_installed(), 64 * 1024)
+        match self.package_state() {
+            PackageState::Installed(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// dpkg's state of the package (simulation: the simulated record, `status` like
+    /// `${db:Status-Abbrev}`, default `ii`; no record = not installed).
+    pub fn package_state(&self) -> PackageState {
+        if !self.simulate() {
+            return dpkg_state();
+        }
+        #[derive(serde::Deserialize)]
+        struct Record {
+            version: String,
+            build: i64,
+            #[serde(default)]
+            status: Option<String>,
+        }
+        match read_json::<Record>(&self.s.layout.sim_installed(), 64 * 1024) {
+            Some(r) => classify(
+                r.status.as_deref().unwrap_or("ii"),
+                &linux_feed::deb_version(&r.version, r.build),
+            ),
+            None if self.s.layout.sim_installed().exists() => {
+                PackageState::Unknown("unreadable simulated dpkg record".into())
+            }
+            None => PackageState::Removed("not installed".into()),
+        }
     }
 
     /// The daemon's main pid (systemd's MainPID; simulation: the recorded child).
@@ -430,6 +496,12 @@ impl Effects for LinuxEffects<'_> {
     }
 
     fn install(&self, package: &Path, _j: &Journal, step: &str) -> Result<(), String> {
+        // Never undo a deliberate removal, also not one made while this run was between steps.
+        if let PackageState::Removed(why) = self.package_state() {
+            return Err(format!(
+                "{step}: the package was removed ({why}); a deliberate removal is never undone"
+            ));
+        }
         if self.simulate() {
             let root = &self.s.layout.root;
             let mut c = command(DPKG_DEB);
@@ -451,7 +523,7 @@ impl Effects for LinuxEffects<'_> {
             )
             .map_err(|e| e.to_string());
         }
-        let mut c = dpkg_for_transaction();
+        let mut c = command(DPKG);
         c.args(["-i", "--force-confold"]).arg(package);
         let (ok, out, err) = run(c, Duration::from_secs(900))?;
         self.log_output(
@@ -542,4 +614,33 @@ impl Effects for LinuxEffects<'_> {
 /// The package file a stored build would be installed from (for journals).
 pub fn package_of(store: &Store, build: i64) -> Option<PathBuf> {
     store.get(build).map(|s| s.package())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review round 3: the dpkg state decides recovery. Removed = cancel; unfinished = restore.
+    #[test]
+    fn dpkg_states_classify_for_recovery() {
+        let v = "0.18.0-121";
+        assert!(matches!(classify("ii ", v), PackageState::Installed(x) if x.build == 121));
+        assert!(matches!(classify("hi ", v), PackageState::Installed(_)));
+        for removed in ["rc ", "pc ", "un ", "pn ", "ri ", "pi ", "rH ", "rF "] {
+            assert!(
+                matches!(classify(removed, v), PackageState::Removed(_)),
+                "{removed}"
+            );
+        }
+        for unfinished in ["iH ", "iU ", "iF ", "iW ", "it ", "iHR"] {
+            assert!(
+                matches!(classify(unfinished, v), PackageState::Unfinished(_)),
+                "{unfinished}"
+            );
+        }
+        assert!(matches!(
+            classify("ii ", "garbage"),
+            PackageState::Unknown(_)
+        ));
+    }
 }
