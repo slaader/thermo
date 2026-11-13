@@ -6,7 +6,8 @@
 //!
 //! Uses only `<private-dir>` (its own identity, config and accounts; with `<username>` it creates
 //! that account from the password on stdin). Prints `pin <hex>` and `host <uuid>`, publishes a
-//! 4-core synthetic snapshot every 250 ms and serves samples/minutes/disks, then exits.
+//! 4-core synthetic snapshot every 250 ms and serves samples/minutes/disks, answers every `signal` with
+//! `noWindow` (synthetic, nothing is acted on), then exits.
 
 use std::io::BufRead;
 use std::sync::Arc;
@@ -50,6 +51,18 @@ impl ShareSource for Synthetic {
             rows: vec![],
             more: false,
         })
+    }
+    /// "signal": always the Windows-only `noWindow` reply, to check how a client shows a state it
+    /// may not know (nothing is acted on: the data here is synthetic).
+    fn signal(&self, r: &SignalRequest) -> Option<SignalReply> {
+        Some(SignalReply::new(
+            SignalState::NoWindow,
+            Some("synthetic.exe".into()),
+            Some(thermo_core::process_control::no_window_message(
+                "synthetic.exe",
+                r.pid,
+            )),
+        ))
     }
     fn disks(&self) -> Option<DisksReply> {
         Some(DisksReply {
