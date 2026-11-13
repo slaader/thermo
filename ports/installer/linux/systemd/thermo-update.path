@@ -1,0 +1,13 @@
+# The only thing the unprivileged daemon can make root do: run thermo-update.service, which installs
+# a validly signed newer build from the system feed, or nothing.
+[Unit]
+Description=Thermo update requests from other computers
+
+[Path]
+PathChanged=/var/lib/thermo/update-request
+Unit=thermo-update.service
+TriggerLimitIntervalSec=60
+TriggerLimitBurst=3
+
+[Install]
+WantedBy=paths.target

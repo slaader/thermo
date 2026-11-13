@@ -1,6 +1,6 @@
 [package]
 name = "thermo-cli"
-description = "The thermo command line for Windows (and later Linux): same commands, JSON and exit codes as Docs/CLI.md"
+description = "The thermo command line for Windows and Linux: same commands, JSON and exit codes as Docs/CLI.md"
 version.workspace = true
 edition.workspace = true
 # std::fs::File::try_lock (instance.lock), as thermo-core's accounts.lock.
@@ -30,6 +30,8 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "m
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# Thermo for Linux: daemon status, dpkg updater, privilege drop (built on the Mac too, for tests).
+thermo-linux = { path = "../thermo-linux" }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"

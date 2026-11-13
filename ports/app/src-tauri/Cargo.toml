@@ -36,5 +36,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+# thermo_core::host::fixtures (synthetic samples) for the sharing tests.
+thermo-core = { path = "../../crates/thermo-core", features = ["test-hooks"] }
 # Only for the icon fixture test that writes PNGs for review (resolver 2: not in the release build).
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }

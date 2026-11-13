@@ -1,0 +1,4 @@
+# The updater checks, read-only, whether dpkg's frontend lock (/var/lib/dpkg/lock-frontend) is held
+# before it recovers an interrupted update, so it never starts `dpkg -i` while apt or dpkg runs. It
+# never reads or writes the dpkg database itself (dpkg-query and dpkg do).
+thermo: uses-dpkg-database-directly [usr/bin/thermo]

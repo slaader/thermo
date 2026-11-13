@@ -3965,6 +3965,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thermo-core",
+ "thermo-linux",
  "thermo-service",
  "thermo-share",
  "thermo-sys",
@@ -3986,6 +3987,23 @@ dependencies = [
  "thermo-sys",
  "thermo-wire",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "thermo-linux"
+version = "0.15.0"
+dependencies = [
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "thermo-core",
+ "thermo-service",
+ "thermo-share",
+ "thermo-sys",
+ "thermo-version",
+ "thermo-wire",
+ "tokio",
 ]
 
 [[package]]
@@ -4025,6 +4043,7 @@ dependencies = [
 name = "thermo-sys"
 version = "0.15.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "windows",

@@ -1,4 +1,4 @@
-//! `thermo` — the Thermo command line for Windows (and later Linux). Same command tree, flags,
+//! `thermo` — the Thermo command line for Windows and Linux. Same command tree, flags,
 //! output and exit codes as the Mac (`Docs/CLI.md`, `Sources/ThermoApp/Commands.swift`), adapted
 //! where Windows differs: the collector is the `ThermoCollector` service instead of a LaunchAgent
 //! plus root helpers, and the app is a separate binary (`Thermo.exe`), so this binary never
@@ -12,6 +12,8 @@
 
 pub mod args;
 pub mod legacy;
+#[cfg(unix)]
+pub mod linux;
 pub mod local;
 pub mod mapping;
 pub mod out;
@@ -66,6 +68,17 @@ pub fn data_paths() -> Result<Paths, String> {
         }
         return Ok(Paths::under(p));
     }
+    // Linux: the system daemon's data (`/var/lib/thermo/Sharing`, `History`, owned by the `thermo`
+    // user; commands that touch it run as that user, see `linux::prepare`).
+    #[cfg(target_os = "linux")]
+    {
+        let l = thermo_linux::layout::Layout::system();
+        return Ok(Paths {
+            sharing: l.sharing(),
+            history: l.history(),
+        });
+    }
+    #[allow(unreachable_code)]
     if cfg!(target_os = "macos") {
         return Err(format!(
             "on macOS use the Mac app's thermo; the Rust port needs {ROOT_ENV}=<dir> (a copy, never the Mac's own files)"
@@ -202,8 +215,12 @@ impl Command {
 
 /// Hidden simulation-only hooks of the Windows updater (Docs/UPDATES.md, "Windows: testing"); the
 /// Mac's root/sudo hooks have no counterpart (there is no sudo step).
-pub const UPDATE_TEST_FLAGS: &[&str] =
-    &["--test-fail-health", "--test-inject", "--test-health-delay"];
+pub const UPDATE_TEST_FLAGS: &[&str] = &[
+    "--test-fail-health",
+    "--test-inject",
+    "--test-health-delay",
+    "--unattended",
+];
 const UPDATE_RUN_EXTRA: &[&str] = &[
     "--test-fail-health",
     "--test-health-hang",
@@ -250,7 +267,7 @@ const INSTALL_LOCAL_EXTRA: &[&str] = &[
 
 /// The command table: every command of Docs/CLI.md, implemented, adapted or explicitly unsupported.
 pub static COMMANDS: &[Command] = &[
-    Command::new(&["status"], "thermo status [--json]", "Installed version, collector service, pipe, sharing, firewall and update state", Kind::Run(status::status)),
+    Command::new(&["status"], "thermo status [--json]", "Installed version, collector service, sharing and update state (Windows: pipe, firewall; Linux: systemd, daemon status)", Kind::Run(status::status)),
     Command::new(&["doctor"], "thermo doctor [--json]", "Check the installation and print fixes; exit 1 if any check fails", Kind::Run(status::doctor)),
     Command::new(&["version"], "thermo version [--json]", "Version (semver) and build of this binary; also --version", Kind::Run(local::version)),
     Command::new(&["sensors"], "thermo sensors [--json]", "One local sensor read: GPU, memory, page file, temperatures", Kind::Run(local::sensors)).legacy_codes(Codes::LegacyWithJson)
@@ -261,7 +278,7 @@ pub static COMMANDS: &[Command] = &[
         .details("1 s readings live only in the running collector's memory, so they are read over the network from a paired host."),
     Command::new(&["hosts", "list"], "thermo hosts list [--json]", "Paired hosts this PC shows", Kind::Run(share::hosts_list)),
     Command::new(&["hosts", "add"], "thermo hosts add <hostname> --username <user>", "Set up a Mac over SSH (password on stdin) and pair it",
-        Kind::Unsupported("hosts add (SSH onboarding) is not available on Windows yet; sign in with an account instead: thermo hosts login <host> --username <user>")),
+        Kind::Unsupported("hosts add (SSH onboarding) is not available on Windows or Linux yet; sign in with an account instead: thermo hosts login <host> --username <user>")),
     Command::new(&["hosts", "login"], "thermo hosts login <host> --username <user> [--accept-pin <fingerprint>] [--label <label>] [--test]", "Sign in to a host with a connection account (password on stdin)", Kind::Run(share::hosts_login))
         .details("Without --accept-pin prints the TLS fingerprint and exits 3. --test signs in without saving (alias of --login-test). Alias of --login-host. --port <n> connects to another port than 49286.")
         .extra(&["--test", "--port"]).legacy_codes(Codes::Legacy),
@@ -278,22 +295,31 @@ pub static COMMANDS: &[Command] = &[
     Command::new(&["sharing", "import-invite"], "thermo sharing import-invite <file>", "Add a paired host from an invite file; alias of --import-invite", Kind::Run(share::sharing_import_invite)).legacy_codes(Codes::Legacy),
     Command::new(&["sharing", "revoke-legacy"], "thermo sharing revoke-legacy", "Drop pre-account pairing tokens; alias of --revoke-legacy-pairings", Kind::Run(share::sharing_revoke_legacy)).legacy_codes(Codes::Legacy),
     Command::new(&["widgets", "reload"], "thermo widgets reload", "Ask WidgetKit to reload Thermo widgets; alias of --reload-widgets",
-        Kind::Unsupported("widgets reload is not available on Windows (WidgetKit is macOS only)")),
+        Kind::Unsupported("widgets reload is macOS only (WidgetKit)")),
     Command::new(&["debug", "askpass-self-test"], "thermo debug askpass-self-test", "Askpass broker self-test; alias of --askpass-self-test",
-        Kind::Unsupported("debug askpass-self-test is not available on Windows (the SSH askpass broker is macOS only)")),
-    Command::new(&["update"], "thermo update [--open] [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--allow-no-rollback] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]", "Install the newer build if there is one: download and verify, the ThermoCollector service installs the MSI, health check, automatic rollback", Kind::Run(update::apply)).extra(UPDATE_TEST_FLAGS)
+        Kind::Unsupported("debug askpass-self-test is macOS only (the SSH askpass broker)")),
+    Command::new(&["update"], "thermo update [--open] [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--allow-no-rollback] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]", "Install the newer build if there is one: download and verify, install (Windows: the ThermoCollector service runs the MSI; Linux: dpkg as root), health check, automatic rollback", Kind::Run(update::apply)).extra(UPDATE_TEST_FLAGS)
         .details("Never asks for confirmation (as on the Mac). The service verifies the signed envelope with its admin-only keys, copies the package into its SYSTEM-only store, runs msiexec, restarts the app if it was running and checks the new build; a failed check reinstalls the previous verified package (exit 13). --open makes the restarted app open its main window. --allow-no-rollback installs even if no verified package of the installed build is kept. --no-detach is accepted for scripts and changes nothing (the installer always runs in the service)."),
     Command::new(&["update", "check"], "thermo update check [--feed <url>] [--allow-quarantined] [--simulate --prefix <dir>] [--json]", "Ask the update feed for a newer build (exit 10 = available)", Kind::Run(update::check)),
     Command::new(&["update", "apply"], "thermo update apply [--open] [--yes] [--feed <url>] [--timeout <s>] [--allow-quarantined] [--allow-no-rollback] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]", "Download, verify and install the newer build (same as thermo update)", Kind::Run(update::apply)).extra(UPDATE_TEST_FLAGS),
-    Command::new(&["update", "rollback"], "thermo update rollback [--yes] [--to <build>] [--timeout <s>] [--allow-no-rollback] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]", "Reinstall a previous verified package kept by the service; rolling forward needs --to", Kind::Run(update::rollback)).extra(UPDATE_TEST_FLAGS),
+    Command::new(&["update", "rollback"], "thermo update rollback [--yes] [--to <build>] [--timeout <s>] [--allow-no-rollback] [--no-wait] [--no-detach] [--simulate --prefix <dir>] [--json]", "Reinstall a previous verified package kept by the updater; rolling forward needs --to", Kind::Run(update::rollback)).extra(UPDATE_TEST_FLAGS),
     Command::new(&["update", "status"], "thermo update status [--simulate --prefix <dir>] [--json]", "Feed, keys, installed build, last check and transaction, kept packages, quarantine; recovers an interrupted update", Kind::Run(update::status)),
-    Command::new(&["update", "_validate-feed"], "thermo update _validate-feed --envelope <file> --keys <file> [--archive <file>] [--expect-build <build>] [--json]", "Internal: client-side validation of a Windows release (publish-windows-release.sh)", Kind::Run(update::validate_feed)).hidden(),
+    Command::new(&["update", "_validate-feed"], "thermo update _validate-feed --envelope <file> --keys <file> [--archive <file>] [--expect-build <build>] [--json]", "Internal: client-side validation of a Windows or Linux release (publish-windows-release.sh, publish-linux-release.sh)", Kind::Run(update::validate_feed)).hidden(),
     Command::new(&["update", "_sim-app"], "thermo update _sim-app --simulate --prefix <dir> [--after-update <run>]", "Internal: a stand-in for the app in the update simulation", Kind::Run(update::sim_app)).hidden(),
     Command::new(&["update", "_install-local"], "thermo update _install-local --app <Thermo.app> [--sudoers-user <user>] [--no-root-step] [--no-start] [--simulate --prefix <dir>] [--json]", "Internal (Mac): the local install transaction",
-        Kind::Unsupported("update _install-local is the Mac's local install; on Windows install the MSI")).extra(INSTALL_LOCAL_EXTRA).hidden(),
+        Kind::Unsupported("update _install-local is the Mac's local install; on Windows install the MSI, on Linux the .deb")).extra(INSTALL_LOCAL_EXTRA).hidden(),
     Command::new(&["update", "_run"], "thermo update _run", "Internal (Mac): the update coordinator",
-        Kind::Unsupported("update _run is the Mac's coordinator; on Windows the ThermoCollector service runs the update")).extra(UPDATE_RUN_EXTRA).hidden(),
+        Kind::Unsupported("update _run is the Mac's coordinator; on Windows the ThermoCollector service runs the update, on Linux 'sudo thermo update' or thermo-update.service")).extra(UPDATE_RUN_EXTRA).hidden(),
 ];
+
+/// "Windows" or "Linux" (the platform this binary was built for; the Mac uses the Swift CLI).
+pub fn platform_name() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "Linux"
+    } else {
+        "Windows"
+    }
+}
 
 pub fn overview() -> String {
     let mut rows: Vec<(String, &str)> = COMMANDS
@@ -307,7 +333,7 @@ pub fn overview() -> String {
         .map(|(a, b)| format!("{a:<w$}  {b}"))
         .collect();
     [
-        format!("Thermo {VERSION} (build {BUILD}) — CPU, GPU and temperature monitor (Windows)"),
+        format!("Thermo {VERSION} (build {BUILD}) — CPU, GPU and temperature monitor ({})", platform_name()),
         String::new(),
         "Usage: thermo <command> [<subcommand>] [options]".into(),
         String::new(),
@@ -320,7 +346,11 @@ pub fn overview() -> String {
         "            10 update available, 11 root step required, 12 verification failed, 13 rolled back,".into(),
         "            14 feed unavailable, 15 updates not configured, 16 rollback/recovery incomplete,".into(),
         "            17 collectors degraded.".into(),
-        "The app itself is Thermo.exe; this binary is only the command line.".into(),
+        if cfg!(target_os = "linux") {
+            "Thermo for Linux is headless: the daemon is thermo.service (thermod); this binary is the command line.".into()
+        } else {
+            "The app itself is Thermo.exe; this binary is only the command line.".into()
+        },
         "Run 'thermo help <command>' for details. Documentation: Docs/CLI.md.".into(),
     ]
     .join("\n")
@@ -346,7 +376,9 @@ pub fn help(ctx: &mut Ctx, path: &[String]) -> i32 {
             s += &format!("\n\n{}", c.details);
         }
         match c.kind {
-            Kind::Unsupported(why) => s += &format!("\n\nNot available on Windows: {why}"),
+            Kind::Unsupported(why) => {
+                s += &format!("\n\nNot available on {}: {why}", platform_name())
+            }
             Kind::Run(_) => {}
         }
         ctx.line(s);
@@ -449,6 +481,13 @@ pub fn run(argv: &[String], ctx: &mut Ctx) -> i32 {
 pub fn dispatch(cmd: &Command, ctx: &mut Ctx, a: &Args) -> i32 {
     match cmd.kind {
         Kind::Run(f) => {
+            #[cfg(unix)]
+            if ctx.system.linux_host() {
+                if let Err(e) = linux::prepare(cmd.path) {
+                    ctx.error(e.message());
+                    return e.code();
+                }
+            }
             let code = guarded(ctx, |c| f(c, a));
             let legacy = match cmd.codes {
                 Codes::Native => false,

@@ -1,6 +1,6 @@
-//! Capped downloads for the user side (the Mac's `Updater.transfer`): `file://` everywhere and
-//! `https://` through WinHTTP on Windows (system proxy and trust store; TLS is nice to have, the
-//! signature is what is relied on). A response above the cap — announced or actual — is cut off,
+//! Capped downloads for the user side (the Mac's `Updater.transfer`): `file://` everywhere,
+//! `https://` through WinHTTP on Windows and through the system's `/usr/bin/curl` on Linux (system
+//! trust store; TLS is nice to have, the signature is what is relied on). A response above the cap — announced or actual — is cut off,
 //! there is an overall deadline, and a partial file is deleted.
 
 use std::io::Write;
@@ -157,9 +157,7 @@ fn transfer(url: &str, max: u64, deadline: Duration, sink: &mut Sink) -> Result<
         }
         #[cfg(not(windows))]
         {
-            return Err(FetchError::Unavailable(format!(
-                "https feeds are fetched by the Windows client only ({url})"
-            )));
+            return unix::https(url, max, deadline, sink);
         }
     }
     Err(FetchError::Usage(format!(
@@ -213,6 +211,113 @@ fn file_transfer(
         sink(&buf[..k]).map_err(|e| FetchError::Io(e.to_string()))?;
     }
     Ok(n)
+}
+
+/// `https://` on Linux (and the Mac, for tests): the system's `/usr/bin/curl`, run with a cleared
+/// environment and `-q` first (no `.curlrc` of whoever invoked a root update), https only (also
+/// for redirects), the byte cap enforced here on the stream and by `--max-filesize`, an overall
+/// deadline, at most 5 redirects.
+#[cfg(not(windows))]
+mod unix {
+    use super::*;
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    pub const CURL: &str = "/usr/bin/curl";
+
+    pub fn https(
+        url: &str,
+        max: u64,
+        deadline: Duration,
+        sink: &mut Sink,
+    ) -> Result<u64, FetchError> {
+        if url.chars().any(|c| c.is_whitespace() || c.is_control()) || url.len() > 4096 {
+            return Err(FetchError::Usage(format!("not a usable URL: {url}")));
+        }
+        if !Path::new(CURL).is_file() {
+            return Err(FetchError::Unavailable(format!(
+                "{CURL} is not installed (needed for https feeds)"
+            )));
+        }
+        let secs = deadline.as_secs().max(1);
+        let mut child = Command::new(CURL)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .args([
+                "-q",
+                "--silent",
+                "--show-error",
+                "--fail",
+                "--location",
+                "--max-redirs",
+                "5",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--connect-timeout",
+                "20",
+            ])
+            .arg("--max-time")
+            .arg(secs.to_string())
+            .arg("--max-filesize")
+            .arg(max.to_string())
+            .arg("--")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| FetchError::Unavailable(format!("{CURL}: {e}")))?;
+        let mut out = child.stdout.take().expect("piped");
+        let mut buf = vec![0u8; 1 << 16];
+        let mut n = 0u64;
+        let result = loop {
+            match out.read(&mut buf) {
+                Ok(0) => break Ok(()),
+                Ok(k) => {
+                    n += k as u64;
+                    if n > max {
+                        break Err(FetchError::TooLarge(format!(
+                            "{} exceeds {max} bytes",
+                            name(url)
+                        )));
+                    }
+                    if let Err(e) = sink(&buf[..k]) {
+                        break Err(FetchError::Io(e.to_string()));
+                    }
+                }
+                Err(e) => break Err(FetchError::Unavailable(e.to_string())),
+            }
+        };
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_string(&mut err);
+        }
+        let status = child
+            .wait()
+            .map_err(|e| FetchError::Unavailable(e.to_string()))?;
+        result?;
+        match status.code() {
+            Some(0) => Ok(n),
+            // CURLE_FILESIZE_EXCEEDED
+            Some(63) => Err(FetchError::TooLarge(format!(
+                "{} exceeds {max} bytes",
+                name(url)
+            ))),
+            Some(28) => Err(FetchError::Unavailable(format!(
+                "{}: deadline of {secs} s exceeded",
+                name(url)
+            ))),
+            _ => Err(FetchError::Unavailable(format!(
+                "{url}: {}",
+                err.trim().lines().last().unwrap_or("curl failed")
+            ))),
+        }
+    }
 }
 
 #[cfg(windows)]

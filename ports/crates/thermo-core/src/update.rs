@@ -168,6 +168,32 @@ pub fn verify_package(path: &Path, m: &WindowsManifest) -> Result<(), ArchiveErr
     Ok(())
 }
 
+// ---------------------------------------------------------------- Linux (Docs/UPDATES.md, "Linux")
+
+pub use thermo_wire::updates_linux::{feed as linux_feed, LinuxManifest};
+
+/// Verify the envelope with `trusted_keys`, then decode and validate a **Linux** manifest (a Mac
+/// or Windows manifest is refused: product, platform, artefact type).
+pub fn open_linux(envelope: &[u8], trusted_keys: &[String]) -> Result<LinuxManifest, UpdateError> {
+    LinuxManifest::decode(&verify(envelope, trusted_keys)?.0)
+}
+
+/// Size first, then SHA-256 of a downloaded or stored `.deb` against its signed manifest.
+pub fn verify_deb(path: &Path, m: &LinuxManifest) -> Result<(), ArchiveError> {
+    let size = std::fs::metadata(path).map_err(ArchiveError::Io)?.len();
+    if size as i64 != m.size {
+        return Err(ArchiveError::Update(UpdateError::SizeMismatch));
+    }
+    let (hash, count) = sha256_file(path).map_err(ArchiveError::Io)?;
+    if count as i64 != m.size {
+        return Err(ArchiveError::Update(UpdateError::SizeMismatch));
+    }
+    if hash != m.sha256 {
+        return Err(ArchiveError::Update(UpdateError::HashMismatch));
+    }
+    Ok(())
+}
+
 impl std::fmt::Display for ArchiveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

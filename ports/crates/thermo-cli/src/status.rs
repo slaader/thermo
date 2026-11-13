@@ -106,6 +106,10 @@ fn group_check(g: &GroupState, elevated: Option<bool>) -> (Option<bool>, String,
 }
 
 pub fn status(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    #[cfg(unix)]
+    if ctx.system.linux_host() {
+        return crate::linux::status(ctx, a);
+    }
     let sys = ctx.system;
     let installed = sys.installed_app();
     let service = sys.service();
@@ -242,6 +246,10 @@ impl Checks {
 }
 
 pub fn doctor(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    #[cfg(unix)]
+    if ctx.system.linux_host() {
+        return crate::linux::doctor(ctx, a);
+    }
     let sys = ctx.system;
     let mut c = Checks::default();
     let installed = sys.installed_app();

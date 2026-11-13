@@ -168,6 +168,7 @@ pub fn volumes() -> Result<Vec<Disk>, String> {
             free,
             used: total.saturating_sub(free),
             physical_disk: physical,
+            physical_name: None,
             device: None,
             bus: None,
             temperature: None,

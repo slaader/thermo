@@ -1,0 +1,16 @@
+# The root updater, started by thermo-update.path when the daemon (user thermo) asks for an update
+# on behalf of another computer. It uses only the system feed (/etc/thermo/update.conf,
+# /usr/share/thermo/update-feed.txt) and the package's keys; it never reads the request file.
+# It installs only a validly signed, newer, non-quarantined build (Docs/UPDATES.md, "Linux").
+[Unit]
+Description=Thermo update (requested by another computer)
+Documentation=file:///usr/share/doc/thermo/README.Debian
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/thermo update apply --unattended
+# The transaction outlives the daemon's restart; give dpkg and the health check time.
+TimeoutStartSec=20min
+KillMode=process
