@@ -161,10 +161,30 @@ pub fn classify(abbrev: &str, version: &str) -> PackageState {
     }
 }
 
+/// `dpkg-query` for the Thermo package: (status abbreviation, version), `None` = no record.
+fn dpkg_query() -> Result<Option<(String, String)>, String> {
+    let mut c = command(DPKG_QUERY);
+    c.args([
+        "-W",
+        "-f=${db:Status-Abbrev}\t${Version}",
+        linux_feed::PACKAGE,
+    ]);
+    match run(c, Duration::from_secs(30)) {
+        Ok((true, out, _)) => match out.split_once('\t') {
+            Some((abbrev, version)) => Ok(Some((abbrev.trim().into(), version.trim().into()))),
+            None => Err(format!("dpkg-query: {out}")),
+        },
+        Ok((false, _, err)) if err.contains("no packages found") => Ok(None),
+        Ok((false, _, err)) => Err(format!("dpkg-query: {}", err.trim())),
+        Err(e) => Err(e),
+    }
+}
+
 /// The Thermo package's state per `dpkg-query`.
 pub fn dpkg_state() -> PackageState {
-    match dpkg_snapshot() {
-        Ok(s) => state_of(&s),
+    match dpkg_query() {
+        Ok(Some((abbrev, version))) => classify(&abbrev, &version),
+        Ok(None) => PackageState::Removed("not installed (purged)".into()),
         Err(e) => PackageState::Unknown(e),
     }
 }
@@ -173,9 +193,10 @@ pub fn dpkg_state() -> PackageState {
 /// package — and deleted on removal (verified on Debian 13; `--configure` leaves it alone).
 pub const DPKG_LIST: &str = "/var/lib/dpkg/info/thermo.list";
 
-/// What dpkg has installed, with the identity of that installation: the inode, modification time
-/// and size of its file list ([`DPKG_LIST`]; simulation: the simulated dpkg record), which change
-/// with every install by anyone and vanish with a removal. Empty status = no record at all.
+/// What dpkg has installed, with the identity of that installation: the inode, modification and
+/// change times and size of its file list ([`DPKG_LIST`]; simulation: the simulated dpkg record),
+/// which dpkg writes with the current time on every unpack by anyone and deletes on removal.
+/// Empty status = no record at all.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     pub status: String,
@@ -217,37 +238,29 @@ fn file_identity(p: &Path) -> String {
     use std::os::unix::fs::MetadataExt;
     match std::fs::symlink_metadata(p) {
         Ok(m) => format!(
-            "{}:{}.{:09}:{}",
+            "{}:{}.{:09}:{}.{:09}:{}",
             m.ino(),
             m.mtime(),
             m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
             m.len()
         ),
         Err(_) => "-".into(),
     }
 }
 
-/// `dpkg-query` for the Thermo package, with the identity of its file list.
+/// `dpkg-query` for the Thermo package, with the identity of its file list (only the updater
+/// reads it: metadata, never content).
 pub fn dpkg_snapshot() -> Result<Snapshot, String> {
-    let mut c = command(DPKG_QUERY);
-    c.args([
-        "-W",
-        "-f=${db:Status-Abbrev}\t${Version}",
-        linux_feed::PACKAGE,
-    ]);
-    match run(c, Duration::from_secs(30)) {
-        Ok((true, out, _)) => match out.split_once('\t') {
-            Some((abbrev, version)) => Ok(Snapshot {
-                status: abbrev.trim().into(),
-                version: version.trim().into(),
-                identity: file_identity(Path::new(DPKG_LIST)),
-            }),
-            None => Err(format!("dpkg-query: {out}")),
+    Ok(match dpkg_query()? {
+        Some((status, version)) => Snapshot {
+            status,
+            version,
+            identity: file_identity(Path::new(DPKG_LIST)),
         },
-        Ok((false, _, err)) if err.contains("no packages found") => Ok(Snapshot::absent()),
-        Ok((false, _, err)) => Err(format!("dpkg-query: {}", err.trim())),
-        Err(e) => Err(e),
-    }
+        None => Snapshot::absent(),
+    })
 }
 
 /// The installed Thermo package per dpkg (`install ok installed` only).
@@ -441,7 +454,10 @@ impl LinuxEffects<'_> {
     /// dpkg's state of the package (simulation: the simulated record, `status` like
     /// `${db:Status-Abbrev}`, default `ii`; no record = not installed).
     pub fn package_state(&self) -> PackageState {
-        match self.snapshot() {
+        if !self.simulate() {
+            return dpkg_state();
+        }
+        match self.sim_snapshot() {
             Ok(s) => state_of(&s),
             Err(e) => PackageState::Unknown(e),
         }
@@ -449,9 +465,15 @@ impl LinuxEffects<'_> {
 
     /// What dpkg has installed now, with the identity of that installation ([`Snapshot`]).
     pub fn snapshot(&self) -> Result<Snapshot, String> {
-        if !self.simulate() {
-            return dpkg_snapshot();
+        if self.simulate() {
+            self.sim_snapshot()
+        } else {
+            dpkg_snapshot()
         }
+    }
+
+    /// Simulation: the simulated dpkg record and the identity of its file.
+    fn sim_snapshot(&self) -> Result<Snapshot, String> {
         #[derive(serde::Deserialize)]
         struct Record {
             version: String,

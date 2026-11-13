@@ -1,4 +1,6 @@
-# The updater checks, read-only, whether dpkg's frontend lock (/var/lib/dpkg/lock-frontend) is held
-# before it recovers an interrupted update, so it never starts `dpkg -i` while apt or dpkg runs. It
-# never reads or writes the dpkg database itself (dpkg-query and dpkg do).
+# The updater (in the CLI, run as root) takes dpkg's frontend lock (/var/lib/dpkg/lock-frontend), the
+# lock apt takes, around its own `dpkg -i` (run with DPKG_FRONTEND_LOCKED=1, dpkg(1)) and checks it
+# before a recovery. To tell its own install from anyone else's it reads the metadata (inode, times,
+# size) of dpkg's file list /var/lib/dpkg/info/thermo.list, never its content. Package state comes
+# from dpkg-query; it never reads or writes the dpkg database itself.
 thermo: uses-dpkg-database-directly [usr/bin/thermo]

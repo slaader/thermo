@@ -1179,7 +1179,7 @@ record lock, like apt's, held only in the updater's own process.
 **Only this run's own package** (review round 4, finding 17). Under that lock, right before its
 `dpkg -i` and again as soon as dpkg has exited, the updater records in
 `/var/lib/thermo-update/ownership.json` what the package is: dpkg's status and version and the
-identity (inode, modification time, size) of dpkg's file list `/var/lib/dpkg/info/thermo.list`.
+identity (inode, modification and change times, size) of dpkg's file list `/var/lib/dpkg/info/thermo.list`.
 dpkg writes that file anew on every unpack, even of the identical package, and deletes it on
 removal (`--configure` leaves it alone; verified on Debian 13). So any removal and any install by
 someone else change it, also a reinstall of the very same build. A run acts on the package only
