@@ -1157,7 +1157,7 @@ recorded version (maintainer scripts never run), "systemd" is the package's own
 Tools/test-update-sim-linux.sh            # on Debian/Ubuntu as a normal user; [<case substring>]
 ```
 
-`ports/crates/thermo-linux/examples/update-sim.rs` builds synthetic packages with `dpkg-deb`
+`ports/crates/thermo-linux/examples/linux-update-sim.rs` builds synthetic packages with `dpkg-deb`
 (their `thermod` is a shell script: healthy, reporting a wrong build, crashing), signs a `file://`
 feed with throwaway keys and runs, each in its own root: check codes; the happy path with seeding
 the rollback package, a manual rollback (quarantine) and an explicit roll-forward; health failures

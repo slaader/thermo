@@ -1,5 +1,5 @@
 //! The Linux update simulation (Docs/UPDATES.md, "Linux: testing"): `Tools/test-update-sim-linux.sh`
-//! or `cargo run --example update-sim -p thermo-linux [-- <name filter>]`. Linux only (dpkg-deb).
+//! or `cargo run --example linux-update-sim -p thermo-linux [-- <name filter>]`. Linux only (dpkg-deb).
 //!
 //! Every case gets its own simulation root (`<tmp>/case/` with the `.thermo-simulation-root`
 //! marker), a `file://` feed signed with throwaway Ed25519 keys, and synthetic packages built with
