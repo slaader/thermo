@@ -304,34 +304,39 @@ pub async fn update_center_run(app: AppHandle) -> Value {
         if remote.is_empty() && local.is_none() {
             return None;
         }
-        // The whole round holds the updater (review round 1, finding 5): no scheduled install and
-        // no inbound "update" request may start this PC's install before the asked hosts answered.
-        let Some(reservation) = crate::updates::reserve("update center") else {
-            c.notice = Some(
-                if en {
-                    "An update is already running on this PC; try again once it has finished."
-                } else {
-                    "Na tomto PC už aktualizace běží; zkus to znovu, až doběhne."
-                }
-                .into(),
-            );
-            return None;
-        };
-        c.notice = None;
         c.running = true;
-        for l in &chosen {
-            c.progress.remove(&l.id);
-        }
         let install = local.as_ref().and_then(|_| {
             matches!(c.local, Some(LocalCheck::Available { .. }))
                 .then(|| c.manifest.clone())
                 .flatten()
         });
-        Some((remote, local, install, reservation))
+        Some((chosen, remote, local, install))
     });
-    let Some((remote, local, install, reservation)) = round else {
+    let Some((chosen, remote, local, install)) = round else {
         return state_value(&app);
     };
+    // The whole round holds this app's guard (review round 1, finding 5: no scheduled install and
+    // no inbound "update" request of this app before the asked hosts answered), and it starts only
+    // when the service answers that nothing runs or is pending on this PC (review round 4).
+    let begun = tauri::async_runtime::spawn_blocking(crate::updates::begin_round)
+        .await
+        .unwrap_or(Err(crate::updates::Refusal::InProgress));
+    let reservation = match begun {
+        Ok(r) => r,
+        Err(refusal) => {
+            with(|c| {
+                c.running = false;
+                c.notice = Some(refusal.text(en));
+            });
+            return state_value(&app);
+        }
+    };
+    with(|c| {
+        c.notice = None;
+        for l in &chosen {
+            c.progress.remove(&l.id);
+        }
+    });
     let state = app.state::<AppState>();
     let mut asks = Vec::new();
     for line in remote {
@@ -420,11 +425,12 @@ pub async fn update_center_run(app: AppHandle) -> Value {
             c.progress.insert(local.id.clone(), Progress::Installing);
         });
         crate::log("gui: update center installs on this PC");
-        // The service quits this app before msiexec runs; an error comes back here.
-        // The round's reservation goes to the install, which keeps it until the run's result
-        // (review round 2, finding 8).
+        // The service quits this app before msiexec runs; an error comes back here. The round's
+        // guard is held until the service accepted (or refused) the install; from then on the
+        // service's status answers busy (review round 4).
         let result = tauri::async_runtime::spawn_blocking(move || {
-            crate::updates::install(&manifest, true, reservation)
+            let _guard = reservation;
+            crate::updates::install(&manifest, true)
         })
         .await;
         if let Ok(Err(e)) | Err(e) = result.map_err(|e| e.to_string()) {

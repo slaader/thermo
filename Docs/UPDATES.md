@@ -940,34 +940,52 @@ reconnects with a newer build (kept 10 minutes across reopening). The panel refr
 It replaces the Yes/No message box for this PC. Before build 121 the check asked **Ano** in a
 confirmation box for this PC alone.
 
-**One update operation at a time** (review round 1, finding 5). The round, the scheduled check with its
-automatic install and an inbound `update` request each take one reservation of this PC's updater
-atomically (`updates::reserve`) before they may install, and keep it until their install has started
-(or they are done). While a round asks the other hosts, the scheduled check skips its turn and an
-inbound request is answered `busy`; a round that cannot get the reservation does not start and the
-panel says "An update is already running on this PC". So this PC never installs before the asked hosts
-answered, and at most one local install starts.
+**Who decides that an update is running** (review rounds 1–4; simplified in round 4). The
+ThermoCollector service is the only authority on update activity on this PC. Its status answers
+`busy` while its update lock is held, while a runner it started has not published its result and its
+process (pid + creation time) is alive — also before that runner took the lock — and for 90 s after a
+run was handed to the SYSTEM task; `pending` while its journal holds an interrupted transaction. Every
+`apply` already asks it first (busy = exit 5, pending = recovered first), whoever calls it: the app,
+`thermo update`, or another user's session.
 
-Since review round 2 (findings 8 and 9) ownership no longer rests on the displayed state. The center's
-own feed check reserves the updater too (waiting up to 60 s for another operation, then saying so
-instead of checking anyway), and no feed check can overwrite an active install's state (compared and
-written under one lock). An install takes its caller's reservation and keeps it until the run's result
-is known: a run the service accepted keeps this PC busy until then, while "nothing to install" or a
-failed apply ends at once with a final state and frees the updater. An inbound `update` request goes
-through the same monitored install, so a download or verification failure no longer leaves this PC
-answering `busy` until Thermo is restarted.
+The app adds only an in-process guard, so that its own operations do not overlap: an update-center
+round holds it from its start until it handed this PC's install to the service (or ended); the
+scheduled check with its automatic install, an inbound `update` request and the center's own feed
+check (waiting up to 60 s for it, then saying so) hold it until their check or `apply` call returned.
+While a round asks the other hosts, the scheduled check skips its turn and an inbound request is
+answered `busy`. The guard is never held after its owner returned and never outlives the app, so
+nothing in the app can stay "busy": restarting Thermo changes nothing either, because nothing is
+assumed at start.
 
-Since review round 3 (finding 11) an error frees the updater only when it proves that nothing is being
-installed. The service starts the runner before it answers the install request, so a lost answer
-(the connection breaks or times out after the request was sent) is not a failure: the client reports
-it with the run id it generated, and the app watches that run like a started one. When a look for a
-run's result ends without one (each look waits up to 10 minutes; the client polls every 0.5 s and
-starts a recovery when the runner died), the app asks the service: only an **answer** that it has no
-transaction running or pending frees the updater (the state then says the result is unknown). Unreadable
-settings, an unreachable service and a busy one keep it reserved and the run is looked up again after
-30 s, without a limit — this PC stays `busy` and a center round does not start until the run is
-resolved. `thermo update apply` keeps its exit code for such an error and adds that the run may have
-started.
+A round starts only when the service **answers** that nothing is running or pending here (a build
+without a local updater has nothing to wait for). Otherwise the panel says why and does not start:
+another operation of Thermo is running; an update, rollback or recovery is running or pending (try
+again when it has finished); or the service cannot be asked — then a running update cannot be ruled
+out, and the text says how to get out of it (below). So this PC never installs before the asked hosts
+answered, a round never starts while an update of this PC is under way, and at most one local install
+runs. Not covered, deliberately: an install that someone else starts *during* a round (`thermo update`
+in a terminal, Thermo in another user's session) — the service runs it and its runner may quit this
+app as for any install; the round's own ordering is unaffected, and the asked hosts update anyway.
+
+The displayed state ("Updating to …", the result) is only display. A started run's result is shown when
+it arrives (`thermo update status` shows it otherwise); a lost answer to the install request (the
+connection breaks after the request was sent) is shown as an error that says the run may have
+started, and `thermo update apply` adds the same to its unchanged exit code.
+
+**When this PC stays busy** — the panel, an inbound reply or `thermo update apply` (exit 5) keep saying
+that an update is running or pending, or that the service cannot be asked:
+
+1. `thermo update status` shows "Running now" (the lock or a runner), "Pending recovery" and the last
+   transaction. A runner finishes or is detected as dead by its process identity; a dead one leaves
+   either a pending journal (2) or nothing (then nothing is running and the next round starts).
+2. Pending: run `thermo update status` **as administrator** — it recovers the interrupted transaction,
+   also when the service does not run (the protected recovery entry point; exit 16 = still pending,
+   retried by the next status or service start). Recovery is the only way to clear a pending journal;
+   nothing in the app can.
+3. The service cannot be asked (exit 17 or 11): start it (Services → ThermoCollector, or
+   `sc start ThermoCollector` as administrator), or repair Thermo with its MSI; then 1–2. Settings that
+   cannot be used (an update feed URL that is not `https://` or `file://`; the panel quotes it):
+   correct or clear it in Settings → Updates.
 
 Settings → Updates also has "Instalovat nové verze
 automaticky" (`autoUpdate`, off; the scheduled check 2 minutes after start and every 4 hours then

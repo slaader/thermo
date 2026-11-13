@@ -92,12 +92,16 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     after its refusal checks, never in the app or the service, and says when the administrator lacks
     it; every action except Resume refuses a process Windows marks critical (checked on its handle,
     failing closed), and `LogonUI.exe` joins the refused list (finding 6 and the reviewer's notes).
-- **Review round 3 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round3-sol.md`):
-  this PC's updater is freed only when it is certain that nothing is being installed. A lost answer to
-  the install request is watched as the run it may have started, and after a lost result only the
-  service's own answer "nothing running or pending" frees it — not unreadable settings, an unreachable
-  service or a retry limit — so a center round cannot start while a local install may still quit
-  Thermo (finding 11; completes round-1 finding 5).
+- **Review rounds 3 and 4 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round3-sol.md`,
+  `-round4-sol.md`): whether an update runs on this PC is now only the ThermoCollector service's answer.
+  Its status counts a runner it started as busy until the runner published its result or its process
+  ended — also before the runner holds the update lock — and an interrupted transaction as pending.
+  The update center starts a round only when the service answers that nothing runs or is pending
+  here, and otherwise says why and what to do; the app's own guard only keeps its own operations from
+  overlapping and is never held after they returned, so Thermo can no longer stay "busy" by itself,
+  and a restart changes nothing. `thermo update status` shows "Running now"; as administrator it
+  recovers a pending transaction (Docs/UPDATES.md, "When this PC stays busy"). A lost answer to the
+  install request says that the run may have started (findings 11–13; completes round-1 finding 5).
 - **Review round 2 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round2-sol.md`):
   - The UAC launch path is trusted end to end: the registry keys it comes from are checked, every
     directory from the drive root down is checked (an ancestor someone else could rename refuses), and
@@ -107,11 +111,11 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     privilege (unreadable = refused, exit 9) and the name is checked again on the action's own handle,
     for the menu, the elevated helper and remote quit (finding 10). A failed privilege call is reported
     as a failure, not as a missing "Debug programs" right; the helper's exit codes are in Docs/CLI.md.
-  - The updater is owned by whoever started the install until its result is known; a feed check (also
-    the update center's own, which now waits for and reserves the updater) can no longer clear an
-    install in progress (finding 8). An update requested by another computer that fails, or finds
-    nothing to install, ends with a clear state instead of leaving this PC "busy" until a restart; a
-    run whose result is lost is reconciled with the service (finding 9).
+  - A feed check (also the update center's own, which now waits for Thermo's other update operations)
+    can no longer clear the "Updating" display of an install in progress (finding 8). An update
+    requested by another computer that fails, or finds nothing to install, ends with a clear state
+    instead of leaving this PC "busy" until a restart (finding 9; since round 4 the service decides
+    what is running, see above).
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
   a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,

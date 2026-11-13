@@ -17,10 +17,6 @@ use thermo_core::update::{open_windows, verify_package, windows_feed, WindowsMan
 pub struct ClientError {
     pub code: i32,
     pub message: String,
-    /// The install request (commit) for this run was sent but its answer was lost: the service
-    /// may have started the run, so this is no proof that nothing is being installed (review
-    /// round 3, finding 11). None = the error is definite.
-    pub uncertain_run: Option<String>,
 }
 
 impl ClientError {
@@ -28,17 +24,16 @@ impl ClientError {
         ClientError {
             code,
             message: message.into(),
-            uncertain_run: None,
         }
     }
 
-    /// Marks this error as the lost answer to the install request of `run_id`.
+    /// Says that this error is the lost answer to the install request of `run_id`, which may have
+    /// started the run (review round 3, finding 11). Whether it runs is the service's status.
     pub fn uncertain(mut self, run_id: &str) -> Self {
         self.message = format!(
             "{} — the install request of run {run_id} was sent, so it may have started; see 'thermo update status'",
             self.message
         );
-        self.uncertain_run = Some(run_id.to_string());
         self
     }
 }
@@ -1146,15 +1141,12 @@ mod win {
 mod tests {
     use super::ClientError;
 
-    /// Review round 3, finding 11: a lost answer to the install request carries the run id (and
-    /// says so); every other error is definite.
+    /// Review round 3, finding 11: a lost answer to the install request names the run that may
+    /// have started; the exit code is unchanged.
     #[test]
     fn a_lost_install_answer_names_its_run() {
-        let definite = ClientError::new(12, "SHA-256 differs");
-        assert_eq!(definite.uncertain_run, None);
         let lost =
             ClientError::new(17, "collector service connection: broken pipe").uncertain("r9");
-        assert_eq!(lost.uncertain_run.as_deref(), Some("r9"));
         assert_eq!(lost.code, 17, "the CLI exit code is unchanged");
         assert!(lost.message.contains("run r9") && lost.message.contains("may have started"));
     }

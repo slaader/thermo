@@ -78,13 +78,17 @@ pub fn state() -> UiState {
         .unwrap_or(UiState::Idle)
 }
 
-/// One update operation at a time (review round 1, finding 5): the update center's round (remote
-/// hosts first, then maybe this PC), the scheduled check with its automatic install, and an inbound
-/// "update" request each take this reservation **atomically** before they may install, and hold it
-/// until their install has started (or they are done). [`busy`] is true while it is held.
+/// One update operation of **this app** at a time (review round 1, finding 5; simplified in round 4):
+/// an update-center round, the scheduled check with its automatic install, an inbound "update"
+/// request and the center's own feed check each take this guard atomically — a round from its start
+/// until it handed this PC's install to the service (or ended), the others until their check or
+/// `apply` call returned. It lives in this process only and is never held after its owner returned.
+/// Whether an update is running or pending on this PC is never derived from it: that is the
+/// service's answer (its lock, a runner on its way to it, its journal), asked by [`begin_round`]
+/// and by every `apply`.
 static OPERATION: Mutex<Option<&'static str>> = Mutex::new(None);
 
-/// The updater, reserved for one owner until dropped.
+/// This app's update guard, held by one owner until dropped.
 #[derive(Debug)]
 pub struct Reservation(&'static str);
 
@@ -98,22 +102,68 @@ impl Drop for Reservation {
     }
 }
 
-/// Reserves the updater for `owner`; None while another operation holds it or an install runs.
+/// Takes the guard for `owner`; None while another operation of this app holds it.
 pub fn reserve(owner: &'static str) -> Option<Reservation> {
     let mut o = OPERATION.lock().ok()?;
-    if o.is_some() || matches!(state(), UiState::Updating(_)) {
+    if o.is_some() {
         return None;
     }
     *o = Some(owner);
     Some(Reservation(owner))
 }
 
-fn reserved() -> bool {
+/// An operation of this app is in progress (a round, a check, an apply call).
+#[cfg(test)]
+fn busy() -> bool {
     OPERATION.lock().map(|o| o.is_some()).unwrap_or(true)
 }
 
-pub fn busy() -> bool {
-    reserved() || matches!(state(), UiState::Checking | UiState::Updating(_))
+/// Why an update-center round does not start (review round 4).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refusal {
+    /// Another operation of this app (a check, an install's apply call, a round) is in progress.
+    InProgress,
+    /// The service answered that an update, rollback or recovery is running or pending here.
+    ServiceBusy,
+    /// The service could not be asked, so a running update cannot be ruled out.
+    ServiceUnknown(String),
+}
+
+impl Refusal {
+    pub fn text(&self, en: bool) -> String {
+        match (self, en) {
+            (Refusal::InProgress, true) => {
+                "An update operation is already running in Thermo on this PC; try again once it has finished.".into()
+            }
+            (Refusal::InProgress, false) => {
+                "Thermo na tomto PC už provádí aktualizaci; zkus to znovu, až doběhne.".into()
+            }
+            (Refusal::ServiceBusy, true) => {
+                "An update, rollback or recovery is running or pending on this PC; try again once it has finished ('thermo update status' shows it and recovers an interrupted one).".into()
+            }
+            (Refusal::ServiceBusy, false) => {
+                "Na tomto PC běží nebo čeká aktualizace, návrat nebo obnova; zkus to znovu, až doběhne ('thermo update status' ji ukáže a přerušenou obnoví).".into()
+            }
+            (Refusal::ServiceUnknown(why), true) => format!(
+                "This PC's update service cannot be asked ({why}), so an update running here cannot be ruled out. Start the ThermoCollector service (Services) or repair Thermo; 'thermo update status' shows the state and, as administrator, recovers an interrupted update."
+            ),
+            (Refusal::ServiceUnknown(why), false) => format!(
+                "Aktualizační službu tohoto PC nelze zeptat ({why}), takže nelze vyloučit, že tu aktualizace běží. Spusť službu ThermoCollector (Služby) nebo oprav instalaci Thermo; 'thermo update status' ukáže stav a pod správcem přerušenou aktualizaci obnoví."
+            ),
+        }
+    }
+}
+
+/// Starts an update-center round: takes this app's guard, then asks the service — only its answer
+/// "nothing running or pending" (or a build without a local updater) lets the round start. In a
+/// fresh process the same: nothing is assumed (review round 4, findings 11–13).
+pub fn begin_round() -> Result<Reservation, Refusal> {
+    let guard = reserve("update center").ok_or(Refusal::InProgress)?;
+    match backend().service().activity() {
+        Activity::Idle => Ok(guard),
+        Activity::Active => Err(Refusal::ServiceBusy),
+        Activity::Unknown(why) => Err(Refusal::ServiceUnknown(why)),
+    }
 }
 
 // MARK: the updater behind the monitor — a seam so the orchestration is tested with a fake
@@ -128,16 +178,18 @@ pub struct ServiceState {
     pub remote_allowed: bool,
     /// The service answered the status request (`busy` is its answer, not a default).
     pub answered: bool,
+    /// This build has no local updater (code 15: every non-Windows build), so nothing can run.
+    pub absent: bool,
     /// The service could not be asked.
     pub error: Option<String>,
     /// A feed and trusted keys are configured.
     pub configured: bool,
-    /// The service has a transaction running or pending.
+    /// The service has a transaction running or pending, or a runner on its way to it.
     pub busy: bool,
     pub installed: Option<InstalledVersion>,
 }
 
-/// What a status answer proves about this PC's update activity (review round 3, finding 11).
+/// What a status answer proves about this PC's update activity (review rounds 3 and 4).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Activity {
     /// The service answered: no transaction running or pending.
@@ -150,8 +202,15 @@ pub enum Activity {
 
 impl ServiceState {
     pub fn activity(&self) -> Activity {
+        if self.absent {
+            return Activity::Idle;
+        }
         if !self.settings {
-            return Activity::Unknown("the updater settings cannot be read".into());
+            return Activity::Unknown(
+                self.error
+                    .clone()
+                    .unwrap_or_else(|| "the updater settings cannot be used".into()),
+            );
         }
         if let Some(e) = &self.error {
             return Activity::Unknown(e.clone());
@@ -181,9 +240,6 @@ pub enum Applied {
     Started(String),
     /// Nothing was installed (e.g. the feed no longer offers the confirmed build).
     Nothing(String),
-    /// The install request for `run_id` was sent but its answer was lost: the run may have started
-    /// (review round 3, finding 11).
-    Uncertain { run_id: String, error: String },
 }
 
 pub trait Backend: Send + Sync {
@@ -208,8 +264,14 @@ impl Backend for Real {
         settings().is_ok_and(|s| s.auto_install())
     }
     fn service(&self) -> ServiceState {
-        let Ok(s) = settings() else {
-            return ServiceState::default();
+        let s = match settings() {
+            Ok(s) => s,
+            Err(e) => {
+                return ServiceState {
+                    error: Some(e),
+                    ..Default::default()
+                }
+            }
         };
         let mut st = ServiceState {
             settings: true,
@@ -223,8 +285,8 @@ impl Backend for Real {
                 st.busy = x.busy || x.pending;
                 st.installed = x.installed;
             }
-            // 15 = not configured (also every non-Windows build).
-            Err(e) if e.code == 15 => {}
+            // 15 = no local updater (every non-Windows build; the Windows status never answers it).
+            Err(e) if e.code == 15 => st.absent = true,
             Err(e) => st.error = Some(e.message),
         }
         st
@@ -249,18 +311,12 @@ impl Backend for Real {
         match client::apply(&s, &o, &mut |l| crate::log(&format!("update: {l}"))) {
             Ok(ApplyOutcome::Started { run_id, .. }) => Ok(Applied::Started(run_id)),
             Ok(ApplyOutcome::Nothing(c)) => Ok(Applied::Nothing(c.explain)),
-            Err(e) => match e.uncertain_run {
-                Some(run_id) => Ok(Applied::Uncertain {
-                    run_id,
-                    error: e.message,
-                }),
-                None => Err(e.message),
-            },
+            Err(e) => Err(e.message),
         }
     }
     fn wait(&self, run_id: &str) -> Result<(String, String), String> {
         let s = settings()?;
-        client::wait(&s, run_id, RESULT_LOOK)
+        client::wait(&s, run_id, Duration::from_secs(1800))
             .map(|r| (r.result, r.message))
             .map_err(|e| e.message)
     }
@@ -390,81 +446,42 @@ fn check() -> Result<(FeedCheck, Option<String>), String> {
     }
 }
 
-/// One look for a run's result (the client polls every 0.5 s and starts a recovery when the runner
-/// died), and the pause before the next look (review round 3, finding 11).
-const RESULT_LOOK: Duration = Duration::from_secs(600);
-const RECONCILE_PAUSE: Duration = Duration::from_secs(30);
-
 /// Starts the install of exactly `m` (its build and SHA-256; review phase 3, finding 6) through the
-/// service, which quits this app before msiexec runs. Takes the caller's `reservation` and keeps
-/// it until the run's result is known (review round 2, findings 8 and 9): a started run owns the
-/// updater whatever a feed check writes; Nothing or a definite error releases it at once. A lost
-/// answer to the install request is not an error: that run may exist, so it is watched under the
-/// same reservation like a started one (review round 3, finding 11).
-pub fn install(m: &WindowsManifest, reopen: bool, reservation: Reservation) -> Result<(), String> {
+/// service, which quits this app before msiexec runs. The caller holds this app's guard for the
+/// duration of this call only. Once the service accepted the run it is the service's business (its
+/// status answers busy); this app only shows the result ([`follow_run`]). A lost answer is an error
+/// here and says that the run may have started; the service's status decides what may follow
+/// (review round 4).
+pub fn install(m: &WindowsManifest, reopen: bool) -> Result<(), String> {
     let b = backend();
     set(UiState::Updating(m.offered()));
     match b.apply(m, reopen) {
         Ok(Applied::Started(run_id)) => {
             crate::log(&format!("update run {run_id} started"));
-            // Normally the runner quits this app. If it is still here, the run's result decides.
-            std::thread::spawn(move || watch_run(b, run_id, reservation));
-            Ok(())
-        }
-        Ok(Applied::Uncertain { run_id, error }) => {
-            crate::log(&format!(
-                "update run {run_id}: the answer to the install request was lost ({error}); watching the run"
-            ));
-            std::thread::spawn(move || watch_run(b, run_id, reservation));
+            // Normally the runner quits this app; if it is still here, show the run's result.
+            std::thread::spawn(move || follow_run(b, run_id));
             Ok(())
         }
         Ok(Applied::Nothing(explain)) => {
             set(UiState::Idle);
-            drop(reservation);
             Err(explain)
         }
         Err(e) => {
             set(UiState::Error(e.clone()));
-            drop(reservation);
             Err(e)
         }
     }
 }
 
-/// Holds `reservation` until the run is resolved: its result, or — when a look ends without one —
-/// a service that **answered** that it has no transaction running or pending. Unreadable settings,
-/// an unreachable service and a busy one keep the updater reserved, however long that takes; the
-/// run is looked up again (review round 3, finding 11; the round-2 limit of 20 looks is gone).
-fn watch_run(b: Arc<dyn Backend>, run_id: String, reservation: Reservation) {
-    let _held = reservation;
-    loop {
-        let e = match b.wait(&run_id) {
-            Ok((result, message)) => {
-                set(if result == "installed" {
-                    UiState::Idle
-                } else {
-                    UiState::Error(format!("{result}: {message}"))
-                });
-                return;
-            }
-            Err(e) => e,
-        };
-        match b.service().activity() {
-            Activity::Idle => {
-                set(UiState::Error(format!(
-                    "the result of update run {run_id} is unknown ({e})"
-                )));
-                return;
-            }
-            Activity::Active => crate::log(&format!(
-                "update run {run_id}: no result yet ({e}); the service still has a transaction"
-            )),
-            Activity::Unknown(why) => crate::log(&format!(
-                "update run {run_id}: no result yet ({e}); the service cannot be asked ({why}), so the updater stays reserved"
-            )),
-        }
-        b.pause(RECONCILE_PAUSE);
-    }
+/// Shows a started run's result (display only: holds nothing, decides nothing).
+fn follow_run(b: Arc<dyn Backend>, run_id: String) {
+    set(match b.wait(&run_id) {
+        Ok((result, _)) if result == "installed" => UiState::Idle,
+        Ok((result, message)) => UiState::Error(format!("{result}: {message}")),
+        Err(e) => UiState::Error(format!(
+            "the result of update run {run_id} is not known yet ({e}); 'thermo update status' shows it"
+        )),
+    });
 }
 
 /// App start: recover an interrupted update if nobody holds the lock (Mac
@@ -492,18 +509,18 @@ pub fn start(app: AppHandle) {
 
 fn periodic() {
     let b = backend();
-    if !b.feed_configured() || busy() {
+    if !b.feed_configured() {
         return;
     }
-    // Held through the check and, when it installs, until the run's result.
-    let Some(reservation) = reserve("scheduled check") else {
+    // Held through the check and the apply call; the service refuses an install while it is busy.
+    let Some(_guard) = reserve("scheduled check") else {
         return;
     };
     if let Ok((c, Some(offered))) = check() {
         if b.auto_install() {
             crate::log(&format!("gui: unattended install of {offered} (automatic)"));
             let reopen = MONITOR.app.get().is_some_and(window_open);
-            let _ = install(&c.manifest, reopen, reservation);
+            let _ = install(&c.manifest, reopen);
         }
     }
 }
@@ -533,9 +550,8 @@ fn message_box(text: &str, _yes_no: bool) -> bool {
 
 /// This PC's line of the update center: the feed check (Mac `startCenterCheck`), the manifest that
 /// This PC's line of the update center: the feed check (Mac `startCenterCheck`), the manifest that
-/// would be installed and "0.17.2 (build 121)" as offered. Reserves the updater for the check,
-/// waiting at most `wait` for another operation, and never checks during an install (review round
-/// 2, finding 8).
+/// would be installed and "0.17.2 (build 121)" as offered. Takes this app's guard for the check,
+/// waiting at most `wait` for another operation (review round 2, finding 8).
 pub fn center_check(
     wait: Duration,
 ) -> (
@@ -550,13 +566,6 @@ pub fn center_check(
     }
     let until = Instant::now() + wait;
     let _reservation = loop {
-        if matches!(state(), UiState::Updating(_)) {
-            return (
-                LocalCheck::Failed("an install is already running".into()),
-                None,
-                None,
-            );
-        }
         if let Some(r) = reserve("update center check") {
             break r;
         }
@@ -589,16 +598,16 @@ pub fn center_check(
 }
 
 /// The update center on another host asks: answer what this PC does, then do it — through the same
-/// monitored install as every other path, so a failure is reported and releases the updater
-/// (review round 2, finding 9).
+/// install as every other path, holding this app's guard until the apply call returned (review
+/// round 2, finding 9; round 4).
 pub fn remote() -> UpdateReply {
     let b = backend();
     let me = || InstalledVersion {
         version: thermo_version::VERSION.into(),
         build: thermo_version::BUILD,
     };
-    // Atomically: an update-center round, a check or an install in progress answers busy.
-    let Some(reservation) = reserve("remote request") else {
+    // Atomically: an update-center round, a check or an apply call of this app answers busy.
+    let Some(guard) = reserve("remote request") else {
         let v = b.service().installed.unwrap_or_else(me);
         return UpdateReply::new(
             UpdateState::Busy,
@@ -631,7 +640,9 @@ pub fn remote() -> UpdateReply {
     if !st.configured {
         return reply(UpdateState::Unconfigured, None, None);
     }
-    if st.busy || matches!(state(), UiState::Checking | UiState::Updating(_)) {
+    // The service's answer: an update, rollback or recovery running or pending, or a runner on
+    // its way.
+    if st.busy {
         return reply(UpdateState::Busy, None, None);
     }
     match check() {
@@ -643,7 +654,8 @@ pub fn remote() -> UpdateReply {
             let reopen = MONITOR.app.get().is_some_and(window_open);
             let m = c.manifest;
             std::thread::spawn(move || {
-                if let Err(e) = install(&m, reopen, reservation) {
+                let _guard = guard;
+                if let Err(e) = install(&m, reopen) {
                     crate::log(&format!("remote update not installed: {e}"));
                 }
             });
@@ -813,6 +825,7 @@ mod tests {
             settings: true,
             remote_allowed: true,
             answered: true,
+            absent: false,
             error: None,
             configured: true,
             busy: false,
@@ -866,28 +879,28 @@ mod tests {
         channel()
     }
 
-    /// Review round 1, finding 5: while the update center's round holds the updater (remote hosts
-    /// first, this PC last), neither the scheduled check nor an inbound "update" request may start
-    /// this PC's install; once the round is done they may again.
+    /// Review round 1, finding 5: while the update center's round holds this app's guard (remote
+    /// hosts first, this PC last), neither the scheduled check nor an inbound "update" request may
+    /// start this PC's install; once the round is done they may again.
     #[test]
     fn a_center_round_reserves_the_updater() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        setup(Fake::default());
-        let round = reserve("update center").expect("the updater is free");
+        let fake = setup(Fake::default());
+        let round = begin_round().expect("the service answers idle");
         assert!(busy());
-        assert!(
-            reserve("scheduled").is_none(),
-            "no scheduled install during a round"
-        );
+        periodic();
+        assert_eq!(fake.checks.load(Ordering::SeqCst), 0, "no scheduled check");
         assert_eq!(
             remote().known(),
             Some(UpdateState::Busy),
             "inbound request: busy"
         );
+        assert_eq!(begin_round().err(), Some(Refusal::InProgress));
         drop(round);
         let scheduled = reserve("scheduled").expect("free again after the round");
-        assert!(
-            reserve("update center").is_none(),
+        assert_eq!(
+            begin_round().err(),
+            Some(Refusal::InProgress),
             "and the other way round"
         );
         drop(scheduled);
@@ -895,46 +908,135 @@ mod tests {
         teardown();
     }
 
-    /// Review round 2, finding 8: a feed check that does not own the updater (an older center
-    /// check, or any other) never clears an active install, and the install's owner keeps the
-    /// updater from apply until the run's result — a center round and an inbound request stay busy.
+    /// Review round 4 (findings 11, 12, 13; completes 5): whether an update runs on this PC is the
+    /// service's answer, asked when a round starts — in a fresh process too, where the app knows
+    /// nothing. Busy (lock, a started runner, also before it took the lock), pending, unreadable
+    /// settings and an unreachable service refuse the round and leave nothing reserved; an answer
+    /// "nothing running or pending" (or a build without a local updater) lets it start.
+    #[test]
+    fn a_round_starts_only_when_the_service_answers_idle() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut busy_now = ok_service();
+        busy_now.busy = true;
+        let down = ServiceState {
+            settings: true,
+            error: Some("collector service connection: no pipe".into()),
+            ..Default::default()
+        };
+        let mut unasked = ok_service();
+        unasked.answered = false;
+        for (st, want) in [
+            (busy_now, Refusal::ServiceBusy),
+            (ServiceState::default(), Refusal::ServiceUnknown("x".into())),
+            (down, Refusal::ServiceUnknown("x".into())),
+            (unasked, Refusal::ServiceUnknown("x".into())),
+        ] {
+            let fake = Fake::default();
+            fake.services.lock().unwrap().push_back(st.clone());
+            setup(fake);
+            let got = begin_round().err();
+            assert_eq!(
+                std::mem::discriminant(got.as_ref().unwrap()),
+                std::mem::discriminant(&want),
+                "{st:?}: {got:?}"
+            );
+            assert!(!busy(), "a refused round reserves nothing");
+            assert!(!got.unwrap().text(true).is_empty());
+        }
+        for st in [
+            ok_service(),
+            ServiceState {
+                settings: true,
+                absent: true,
+                ..Default::default()
+            },
+        ] {
+            let fake = Fake::default();
+            fake.services.lock().unwrap().push_back(st.clone());
+            setup(fake);
+            assert!(begin_round().is_ok(), "{st:?}");
+        }
+        teardown();
+    }
+
+    /// Review round 4: nothing in the app outlives its operation. An install holds the guard only
+    /// until `apply` returned — started, a lost answer or an error — and the result is only shown;
+    /// what follows is decided by the service each time, without restarting the app.
+    #[test]
+    fn nothing_in_the_app_outlives_its_operation() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (wait_go, wait_rx) = gated();
+        let fake = Fake::default();
+        fake.applies
+            .lock()
+            .unwrap()
+            .push_back(Ok(Applied::Started("r1".into())));
+        fake.applies.lock().unwrap().push_back(Err(
+            "collector service connection: broken pipe — the install request of run r2 was sent, so it may have started; see 'thermo update status'".into(),
+        ));
+        *fake.wait_gate.lock().unwrap() = Some(wait_rx);
+        {
+            let mut q = fake.services.lock().unwrap();
+            let mut busy_now = ok_service();
+            busy_now.busy = true;
+            q.push_back(busy_now.clone());
+            q.push_back(busy_now);
+            q.push_back(ok_service());
+        }
+        let fake = setup(fake);
+        // Started: the guard is free at once, the result is awaited only for the display.
+        let g = reserve("scheduled check").unwrap();
+        assert!(install(&manifest(121), false).is_ok());
+        drop(g);
+        assert!(!busy());
+        assert!(matches!(state(), UiState::Updating(_)));
+        eventually("following the run", || {
+            fake.wait_calls.load(Ordering::SeqCst) == 1
+        });
+        // The run is the service's business: it says busy, so a round does not start.
+        assert_eq!(begin_round().err(), Some(Refusal::ServiceBusy));
+        wait_go.send(()).unwrap();
+        eventually("the result is shown", || state() == UiState::Idle);
+        // A lost answer: an error here, nothing held; the service still says busy.
+        let g = reserve("scheduled check").unwrap();
+        let e = install(&manifest(121), false).unwrap_err();
+        drop(g);
+        assert!(e.contains("may have started"), "{e}");
+        assert!(matches!(state(), UiState::Error(_)));
+        assert_eq!(begin_round().err(), Some(Refusal::ServiceBusy));
+        // Later the service answers idle: the next round starts, no restart needed.
+        assert!(begin_round().is_ok());
+        teardown();
+    }
+
+    /// Review round 2, finding 8, as a display rule now: a feed check never overwrites "Updating"
+    /// while this app's install is in its apply call, and that call holds the guard.
     #[test]
     fn a_feed_check_never_clears_an_active_install() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let (apply_go, apply_rx) = gated();
-        let (wait_go, wait_rx) = gated();
         let fake = Fake::default();
         *fake.apply_gate.lock().unwrap() = Some(apply_rx);
-        *fake.wait_gate.lock().unwrap() = Some(wait_rx);
-        let fake = setup(fake);
-        let r = reserve("scheduled check").unwrap();
-        let installer = std::thread::spawn(move || install(&manifest(121), false, r));
+        setup(fake);
+        let installer = std::thread::spawn(move || {
+            let _g = reserve("scheduled check").unwrap();
+            install(&manifest(121), false)
+        });
         eventually("the install started", || {
             matches!(state(), UiState::Updating(_))
         });
-        // The unreserved feed check finishes while apply is held: Updating stays.
         assert!(check().is_ok());
         assert!(matches!(state(), UiState::Updating(_)), "{:?}", state());
-        assert!(reserve("update center").is_none());
+        assert_eq!(begin_round().err(), Some(Refusal::InProgress));
         assert_eq!(remote().known(), Some(UpdateState::Busy));
         apply_go.send(()).unwrap();
         assert!(installer.join().unwrap().is_ok(), "apply: Started");
-        // Started, result not known yet: still owned, still busy.
-        eventually("waiting for the run", || {
-            fake.wait_calls.load(Ordering::SeqCst) == 1
-        });
-        assert!(check().is_ok());
-        assert!(matches!(state(), UiState::Updating(_)), "{:?}", state());
-        assert!(reserve("update center").is_none());
-        assert_eq!(remote().known(), Some(UpdateState::Busy));
-        wait_go.send(()).unwrap();
-        eventually("released after the result", || reserve("probe").is_some());
-        assert_eq!(state(), UiState::Idle);
+        assert!(!busy(), "released when apply returned");
         teardown();
     }
 
-    /// Review round 2, finding 8: the center's own feed check reserves the updater, waits for
-    /// another operation at most `wait`, and then says so instead of checking anyway.
+    /// Review round 2, finding 8: the center's own feed check takes the guard, waits for another
+    /// operation at most `wait`, and then says so instead of checking anyway.
     #[test]
     fn the_center_check_reserves_and_gives_up_after_its_wait() {
         use thermo_core::update_plan::LocalCheck;
@@ -944,23 +1046,17 @@ mod tests {
         let (check, m, _) = center_check(Duration::from_millis(100));
         assert!(matches!(check, LocalCheck::Failed(_)), "{check:?}");
         assert!(m.is_none());
-        assert_eq!(fake.checks.load(Ordering::SeqCst), 0, "no unreserved check");
+        assert_eq!(fake.checks.load(Ordering::SeqCst), 0, "no unguarded check");
         drop(other);
         let (check, m, _) = center_check(Duration::from_millis(100));
         assert_eq!(check, LocalCheck::Available { feed_build: 121 });
         assert!(m.is_some());
         assert!(!busy(), "released after the check");
-        // During an install it does not check at all.
-        *MONITOR.state.lock().unwrap() = UiState::Updating("x".into());
-        let (check, _, _) = center_check(Duration::from_millis(100));
-        assert!(matches!(check, LocalCheck::Failed(_)), "{check:?}");
-        assert_eq!(fake.checks.load(Ordering::SeqCst), 1);
         teardown();
     }
 
     /// Review round 2, finding 9: an inbound update whose install fails, or finds nothing to
-    /// install, ends with a terminal state and releases the updater (a retry or a center round may
-    /// start); it never leaves "busy" latched.
+    /// install, shows a final state and leaves nothing held (a retry or a round may start).
     #[test]
     fn a_failed_inbound_update_releases_the_updater() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -988,132 +1084,13 @@ mod tests {
             let reply = remote();
             assert_eq!(reply.known(), Some(UpdateState::Started), "{reply:?}");
             assert_eq!(reply.offered.as_deref(), Some("0.18.0 (build 121)"));
-            eventually("released", || reserve("update center").is_some());
-            assert_eq!(state(), want);
-            assert!(!matches!(state(), UiState::Updating(_)));
-            *OPERATION.lock().unwrap() = None;
+            eventually("released", || !busy());
+            eventually("final state", || state() == want);
         }
         teardown();
     }
 
-    /// Review round 2, finding 9: when the wait for a started run fails, the service decides —
-    /// while it still has a transaction the updater stays owned and the run is looked up again;
-    /// once it answers that it has none the state turns terminal and the updater is released.
-    #[test]
-    fn a_lost_run_is_reconciled_with_the_service() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let fake = Fake::default();
-        {
-            let mut w = fake.waits.lock().unwrap();
-            for _ in 0..3 {
-                w.push_back(Err("the pipe broke".into()));
-            }
-        }
-        {
-            let mut q = fake.services.lock().unwrap();
-            q.push_back(ok_service()); // the inbound request's own look
-            for busy in [true, true, false] {
-                let mut st = ok_service();
-                st.busy = busy;
-                q.push_back(st);
-            }
-        }
-        let fake = setup(fake);
-        assert_eq!(remote().known(), Some(UpdateState::Started));
-        eventually("released", || reserve("update center").is_some());
-        assert_eq!(fake.wait_calls.load(Ordering::SeqCst), 3);
-        assert_eq!(fake.pauses.load(Ordering::SeqCst), 2);
-        assert!(
-            matches!(state(), UiState::Error(ref e) if e.contains("pipe broke")),
-            "{:?}",
-            state()
-        );
-        teardown();
-    }
-
-    /// Review round 3, finding 11 (completes round-1 finding 5): the install request was sent but
-    /// its answer was lost — the runner may exist. The run keeps the updater (a remote-only center
-    /// round cannot reserve it) and is watched under the id the client generated, until it resolves.
-    #[test]
-    fn a_lost_install_answer_keeps_the_updater_until_the_run_resolves() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let (wait_go, wait_rx) = gated();
-        let fake = Fake::default();
-        fake.applies
-            .lock()
-            .unwrap()
-            .push_back(Ok(Applied::Uncertain {
-                run_id: "r9".into(),
-                error: "collector service connection: the pipe broke".into(),
-            }));
-        // The runner is held before it quits the app.
-        *fake.wait_gate.lock().unwrap() = Some(wait_rx);
-        let fake = setup(fake);
-        let r = reserve("update center").unwrap();
-        assert!(install(&manifest(121), true, r).is_ok());
-        eventually("watching the run", || {
-            fake.wait_calls.load(Ordering::SeqCst) == 1
-        });
-        assert_eq!(*fake.wait_ids.lock().unwrap(), vec!["r9".to_string()]);
-        assert!(
-            reserve("remote-only center").is_none(),
-            "a remote-only round started while the run may be active"
-        );
-        assert_eq!(remote().known(), Some(UpdateState::Busy));
-        assert!(matches!(state(), UiState::Updating(_)), "{:?}", state());
-        wait_go.send(()).unwrap();
-        eventually("released after the result", || reserve("retry").is_some());
-        assert_eq!(state(), UiState::Idle);
-        teardown();
-    }
-
-    /// Review round 3, finding 11: after a failed wait only a service that answered "no transaction
-    /// running or pending" frees the updater — unreadable settings, an unreachable service and a
-    /// busy service (also beyond any number of looks) keep it; the later idle answer frees it.
-    #[test]
-    fn only_a_verified_idle_service_frees_a_lost_run() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let fake = Fake::default();
-        let busy_looks = 25;
-        {
-            let mut q = fake.services.lock().unwrap();
-            q.push_back(ServiceState::default()); // the settings cannot be read
-            q.push_back(ServiceState {
-                settings: true,
-                error: Some("collector service connection: no pipe".into()),
-                ..Default::default()
-            });
-            for _ in 0..busy_looks {
-                let mut st = ok_service();
-                st.busy = true;
-                q.push_back(st);
-            }
-            q.push_back(ok_service()); // answered: nothing running or pending
-        }
-        {
-            let mut w = fake.waits.lock().unwrap();
-            for _ in 0..busy_looks + 3 {
-                w.push_back(Err("no result yet".into()));
-            }
-        }
-        let fake = setup(fake);
-        let r = reserve("scheduled check").unwrap();
-        assert!(install(&manifest(121), false, r).is_ok());
-        eventually("released", || reserve("retry").is_some());
-        assert_eq!(
-            fake.wait_calls.load(Ordering::SeqCst),
-            busy_looks + 3,
-            "released before the service answered idle"
-        );
-        assert!(
-            matches!(state(), UiState::Error(ref e) if e.contains("unknown")),
-            "{:?}",
-            state()
-        );
-        teardown();
-    }
-
-    /// Review round 3, finding 11: the service's answers, read as evidence.
+    /// The service's answers, read as evidence (review rounds 3 and 4).
     #[test]
     fn what_a_status_answer_proves() {
         assert_eq!(ok_service().activity(), Activity::Idle);
@@ -1131,5 +1108,15 @@ mod tests {
         let mut unasked = ok_service();
         unasked.answered = false;
         assert!(matches!(unasked.activity(), Activity::Unknown(_)));
+        let absent = ServiceState {
+            settings: true,
+            absent: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            absent.activity(),
+            Activity::Idle,
+            "no local updater in this build"
+        );
     }
 }
