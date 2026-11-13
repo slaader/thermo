@@ -162,6 +162,11 @@ update after a manual MSI install seeds one from the feed); `rollback` chooses a
 service keeps (at most 3) instead of a single previous copy, with the same roll-forward rule. Hidden:
 `update _validate-feed` (every OS; publish-windows-release.sh), `update _sim-app` (simulation),
 test hooks `--test-inject`, `--test-fail-health`, `--test-health-delay` (simulation only).
+`thermo update status` (Windows) shows **Running now** — the service's update lock, or a runner it
+started that has not published its result while its process lives (also before it takes the lock) —
+and **Pending recovery**; `--json` has them as `busy` and `pending`. The app's update center starts a
+round only when both are "no"; as administrator, `status` recovers a pending transaction (UPDATES.md,
+"When this PC stays busy"). No exit code changed.
 
 #### `Thermo.exe --process-action` (the app's one-action elevated helper, not `thermo.exe`)
 

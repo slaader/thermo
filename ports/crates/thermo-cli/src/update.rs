@@ -646,6 +646,14 @@ mod imp {
             ],
             vec!["Last transaction".into(), journal_line(&st)],
             vec![
+                "Running now".into(),
+                if st.busy {
+                    "yes — an update, rollback or recovery (or its runner, starting); installs and update-center rounds wait for it".into()
+                } else {
+                    "no".into()
+                },
+            ],
+            vec![
                 "Pending recovery".into(),
                 if st.pending {
                     "yes".into()

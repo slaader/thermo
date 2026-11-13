@@ -19,6 +19,7 @@
 //! is the service's own verified copy. The user can only trigger an install of a validly signed newer
 //! build, or a rollback to a kept verified one.
 
+pub mod activity;
 pub mod fsutil;
 pub mod layout;
 pub mod policy;

@@ -263,8 +263,26 @@ fn on_start_once() {
     }
 }
 
+/// Runner starts in progress in this service (from writing the request to writing the runner's
+/// marker): the status answers busy meanwhile (review round 4, finding 11).
+static STARTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Starting;
+impl Starting {
+    fn new() -> Starting {
+        STARTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Starting
+    }
+}
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Writes the request and starts the runner (a copy of this binary in the SYSTEM-only store).
 pub fn start_runner(req: RunRequest) -> Result<(), String> {
+    let _starting = Starting::new();
     prepare()?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     spawn_runner(layout(), &exe, req)
@@ -316,11 +334,26 @@ pub fn spawn_runner(l: &Layout, exe: &std::path::Path, req: RunRequest) -> Resul
     let child = spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
         .or_else(|_| spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP))
         .map_err(|e| format!("start the runner: {e}"))?;
+    // The runner's identity: until it publishes its result, a live runner is update activity
+    // even before it holds the lock (`activity::runner_in_flight`; review round 4, finding 11).
+    let pid = child.id();
+    let marked = write_json(
+        &super::runner::accepted(l, &req.run_id),
+        &super::runner::Accepted {
+            pid,
+            created: super::effects::creation_time(pid).unwrap_or(0),
+            at: now_iso(),
+        },
+    );
+    if let Err(e) = marked {
+        l.log(&format!(
+            "run {}: cannot record the runner: {e}",
+            req.run_id
+        ));
+    }
     l.log(&format!(
-        "run {}: runner started (pid {}, {})",
-        req.run_id,
-        child.id(),
-        req.mode
+        "run {}: runner started (pid {pid}, {})",
+        req.run_id, req.mode
     ));
     Ok(())
 }
@@ -343,7 +376,10 @@ fn status_info() -> StatusInfo {
         keys_problem,
         policy: load_policy(),
         store: Store::new(l.store()).summary(),
-        busy: Lock::held(&l.lock()),
+        // The lock, a runner on its way to it, or a runner start in progress (review round 4).
+        busy: Lock::held(&l.lock())
+            || STARTING.load(std::sync::atomic::Ordering::SeqCst) > 0
+            || super::activity::runner_in_flight(l, &super::effects::alive),
         pending: journal.as_ref().is_some_and(|j| j.pending()),
         journal: journal.and_then(|j| serde_json::to_value(j).ok()),
         os: os_version(),
