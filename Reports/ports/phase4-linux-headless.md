@@ -256,3 +256,53 @@ container; they were killed by their exact simulation-root command line.
   not exist on a host that has never updated. This is expected: the runner is created before the
   first update, and `ConditionFileIsExecutable=` skips the unit until then (the journal shows "skipped,
   unmet condition").
+
+## Round 2 fixes
+
+Review: `Reports/ports/review-phase4-linux-round2-sol.md` (cherry-picked as `6bd9140`): findings 1, 3,
+4, 5 and 7 closed; 2 and 6 partially closed; new 8 (P1), 9–11 (P2). All accepted; none disputed.
+Finding 2's remaining gaps are exactly 8, 9 and 11, so those three commits close it. Every test
+below was run before its fix and failed as described.
+
+| # | Finding | Test (observed failing first) | Fix | Commit |
+| --- | --- | --- | --- | --- |
+| 6 rest | An exec that keeps `comm` stays invisible | `thermo-sys linux::collector::tests::exec_with_the_same_comm_refreshes_exe_and_name` (15-byte-prefix names A→B, same basename in another directory, unreadable link with a changed command line). Before: exe stayed `/opt/a/abcdefghijklmno_A` | A readable executable link is compared every scan (only the daemon's own processes; others are not readable anyway); name and details are read again at least every 10 s (bounded); identity and CPU baseline unchanged | `03b750e` |
+| 10 | A same-count CPU replacement mixed histories | `thermo-linux daemon::tests::cpu_replacement_with_the_same_count_starts_over` (`[0,1]→[0,2]` single group; `[0,2]→[1,2]` same groups across two L3 clusters). Before: session unchanged | `HostModel::replace_topology` always starts over (session, rolling ledger, counter window, bins); the daemon uses it on every change of the measured CPU set | `d3c7dfe` |
+| 11 | An invalid feed blocked recovery | sim **"recovery does not need a valid feed (default or update.conf)"**: crash after install, then an `http://` feed in the package default or `update.conf`; the retained runner must restore 100, an ordinary check must still reject the feed. Before: runner exit 2 | An invalid feed from a file is recorded (`feed_problem`, feed unset): check/apply/remote refuse with exit 2 and the reason, doctor fails it; recovery never needs a feed. An invalid `--feed` stays a usage error | `51fdae7` |
+| 9 | An orphan marker kept remote updates busy | sim **"orphan recovery marker cleared; corrupt journal keeps it"** (hook `crash-after:marker` on a fresh install; the runner run twice; corrupt and unreadable journals). Before: entry point exit 1 every time, marker kept, remote `busy` | No journal file = nothing was changed (a transaction writes its journal before any effect): recovery clears the marker (and an inert registration). A journal that exists but cannot be read keeps the marker: `recovery_failed` (16), pending, updates blocked (fail closed) | `288aca0` |
+| 8 | Removal/downgrade deleted the recovery units | sim **"recovery survives the package's removal (downgrade fallback) and reboot"** (the rollback target refuses the downgrade; crash right after the uninstall fallback removed the CLI and daemon; boot from the units in the root's `/etc/systemd/system`), and the boot case now reads those generated units. Before: no refusal path / "the recovery service is not registered" | The updater owns the units: `/etc/systemd/system/thermo-recover.{service,timer}` + `timers.target.wants` link, written before the marker (daemon-reload, timer started), removed with it; the package ships none (postinst drops round-1 enablement). The updater's dpkg runs carry `THERMO_UPDATE_TRANSACTION=1`; `prerm remove` cancels a pending recovery only for a deliberate removal, under the update lock (`flock`, journal set aside as `journal.cancelled.json`); purge removes everything | `d826206` |
+
+### Round 2 verification (2026-11-13)
+
+* Mac: `cargo test --no-fail-fast --workspace` **294 pass**, clippy `-D warnings` and fmt clean;
+  `Tools/test-publish-linux-release.sh` **20/20**.
+* Container: fmt, clippy clean, **271 tests pass**; `Tools/test-update-sim-linux.sh` **19/19** (16 + 3
+  new), no simulated daemon left; final package lintian clean.
+* **Real, removal + reboot (finding 8):** a test-fixture build of 0.17.1-120 whose `preinst`
+  refuses a downgrade, as the rollback target. `sudo thermo update rollback --yes` from 121: dpkg
+  refused ("thermo test fixture: refusing the downgrade"), the transaction ran `dpkg --remove`, and
+  I SIGKILLed it right after. dpkg `rc`, no `/usr/bin/thermo`, but
+  `/etc/systemd/system/thermo-recover.{service,timer}` present, the timer enabled and active,
+  marker and runner present. Rebooted the container at 14:25:27. At 14:26:40 (`OnBootSec`)
+  `thermo-recover.service` reinstalled 121 from the root store, passed the health check, finished
+  `aborted`, and removed its units.
+  - An earlier run of the same test rebooted only 6 s after the kill. The 14:20 timer tick had
+    already started a recovery; the shutdown stopped `thermo.service` during its health check,
+    the shutdown waited for it (≈ 60 s), and the next boot finished it ("attempt 2"). Correct
+    behaviour, documented.
+* **Real, deliberate removal (finding 8):** a rollback killed after the refused install (journal
+  pending, units present), then `sudo apt-get remove thermo`. Marker gone, journal moved to
+  `journal.cancelled.json`, units and timer gone; still removed (`rc`) after the next 5-minute
+  tick (the recovery unit was skipped, its condition unmet). Purge afterwards removed
+  `/var/lib/thermo-update`, `/etc/thermo` and the units.
+* **Real, timer only:** `sudo thermo update` 120→121 killed during its health check. At the next
+  tick the timer's recovery undid it through the refusal → `undo-uninstall` (`dpkg --remove`) →
+  `undo-install-2` path; the updater-owned units survived that removal and were removed only at
+  the end.
+* **Real, remote:** the same kill, then `update` from the Mac. The daemon answered `busy` ("an
+  interrupted update is being recovered first"); the root oneshot recovered, then installed 121.
+* Final container state: purged, then the final round-2 package 0.17.1-120 (throwaway update key)
+  installed fresh with the default `update.conf`; no test feed; `thermo.service` and
+  `thermo-update.path` active; no recovery units; `thermo doctor` 14 ok (firewall not checked);
+  account `macview` re-added and the Mac's Swift `thermo hosts login --test` connects. Idle
+  overhead **0.225 %** of one core, 4.0 MB RSS.
