@@ -89,18 +89,28 @@ fn a_chain_through_a_user_owned_folder_is_refused() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// The normal install passes (read-only; skipped where Thermo is not installed).
+/// The normal install passes (read-only). Skipped only where Thermo is not installed: with
+/// `THERMO_EXPECT_INSTALLED=1`, or a `Thermo.exe` under Program Files, any refusal fails the test
+/// (review round 3: a security rejection on an installed PC must not read as a skip).
 #[test]
 fn the_installed_chain_passes() {
-    let (install_dir, program_files) = match acl::trusted_install_locations() {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("skipped: no installed Thermo ({e})");
-            return;
-        }
-    };
+    let program_files = std::env::var("ProgramW6432")
+        .or_else(|_| std::env::var("ProgramFiles"))
+        .unwrap_or_else(|_| r"C:\Program Files".into());
+    let installed = std::env::var("THERMO_EXPECT_INSTALLED").as_deref() == Ok("1")
+        || Path::new(&program_files)
+            .join("Thermo")
+            .join("Thermo.exe")
+            .exists();
+    if !installed {
+        eprintln!("skipped: Thermo is not installed here");
+        return;
+    }
+    let (install_dir, program_files) = acl::trusted_install_locations()
+        .unwrap_or_else(|e| panic!("installed, but the install locations are refused: {e}"));
     let exe = format!("{}\\Thermo.exe", install_dir.trim_end_matches('\\'));
     let chain = trust::launch_chain(&exe, &program_files).unwrap();
     let pins = acl::pin_chain(&chain).unwrap_or_else(|e| panic!("installed chain: {e}"));
     assert_eq!(pins.len(), chain.len());
+    eprintln!("checked and held: {chain:?}");
 }
