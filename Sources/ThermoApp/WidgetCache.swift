@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import WidgetKit
 import os.log
 import ThermoCore
@@ -16,6 +17,18 @@ final class WidgetCache {
   let now=ContinuousTime.now,delay=max(0,60-(now-lastFullReload))
   if delay>0{guard pendingReload==nil else{return};let work=DispatchWorkItem{[weak self] in guard let self else{return};pendingReload=nil;lastFullReload=ContinuousTime.now;Self.reload()};pendingReload=work;queue.asyncAfter(deadline:.now()+delay,execute:work)}else{lastFullReload=now;Self.reload()}
  }
+ /// Asks macOS to redraw the widgets after a snapshot changed, at most once per `widgetRefreshSeconds`
+ /// (default 25 s, 0 = never). Without it a widget is redrawn only every 30 minutes.
+ private var refresh=WidgetRefresh()
+ @discardableResult private func refreshIfDue(now:Double)->Bool{
+  refresh.interval=WidgetRefresh.interval(setting:UserDefaults.standard.object(forKey:"widgetRefreshSeconds"))
+  guard refresh.due(now:now,displayOn:CGDisplayIsAsleep(CGMainDisplayID())==0) else{return false}
+  // The pending full reload, if any, would redraw the same snapshot a moment later.
+  pendingReload?.cancel();pendingReload=nil;lastFullReload=now;Self.reload();return true
+ }
+ /// The display woke: send what was held back while it slept, without waiting for the next snapshot.
+ /// A second later, because the display can still report asleep when the notification arrives.
+ func displayWoke(){queue.asyncAfter(deadline:.now()+1){[self] in refreshIfDue(now:ContinuousTime.now)}}
  private let localID:String
  private var hosts:[WidgetHost]
  init(localID:String,peers:[PeerInvite]){self.localID=localID;hosts=[WidgetHost(id:localID,name:PrivateFiles.computerName)]+peers.map{WidgetHost(id:$0.hostID,name:$0.name)};queue.async{[self] in persistHosts();requestReload()}}
@@ -43,8 +56,9 @@ final class WidgetCache {
    let powerReady=w.power?.values != nil,topReady=(w.topProcesses30?.coveredNS ?? 0)>=30_000_000_000
    if !powerReady{readyPower.remove(s.host.id)};if !topReady{readyTop.remove(s.host.id)}
    let gainedPower=powerReady && readyPower.insert(s.host.id).inserted,gainedTop=topReady && readyTop.insert(s.host.id).inserted
-   if firstSnapshot{requestReload()}else{if gainedPower{reloadOnGain("ThermoPower",now:now)};if gainedTop{reloadOnGain("ThermoTopProcesses",now:now)}}
-
+   refresh.wrote()
+   // The paced redraw covers every kind; the one-off reloads are for when it did not go out.
+   if !refreshIfDue(now:now){if firstSnapshot{requestReload()}else{if gainedPower{reloadOnGain("ThermoPower",now:now)};if gainedTop{reloadOnGain("ThermoTopProcesses",now:now)}}}
   }catch{}
  }}
 }

@@ -199,6 +199,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
   telemetry.onSnapshot={ [weak self] value in self?.update(value) }
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.willSleepNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.sleep()}
   NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main){[weak self] _ in self?.telemetry.wake()}
+  NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.screensDidWakeNotification,object:nil,queue:.main){[weak self] _ in self?.widgetCache.displayWoke()}
   NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main){[weak self] _ in self?.panels.forEach{$0.clamp()}}
   telemetry.start()
   // No window exists yet: a stale "open" from a crash or kill must not survive a background start.

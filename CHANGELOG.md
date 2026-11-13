@@ -5,6 +5,33 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.15.3] - 2026-11-13 (build 117)
+
+### Fixed
+- **Desktop widgets show current readings instead of a snapshot up to half an hour old.** Thermo has
+  always written a fresh snapshot for the widgets about every 25 s, but macOS redrew a widget only when
+  its timeline ran out, every 30 minutes, so a widget could say "Snapshot 8 min" (or 29 min) while the
+  data on disk was seconds old. The running app now asks macOS to redraw the widgets after each new
+  snapshot, at most once per 25 s. A widget of this Mac is then at most about half a minute behind;
+  a widget of another Mac up to about a minute, because that Mac sends a snapshot every 30 s while
+  nobody watches it live. This has nothing to do with the on-demand per-core breakdown of 0.13: the
+  widgets never used the scheduler trace, except "Top processes · 30 s", which says when it reads CPU
+  counters instead.
+  - Cost: one redraw of three widgets takes about 0.2 s of CPU (0.14 s in the widget extension, 0.05 s
+    in `chronod`, measured on macOS 27.2), under 1 % of one core at the default pace. The periodic
+    redraw is not requested while the display sleeps or when no snapshot changed, and goes out about a
+    second after the display wakes; widget kinds that are not on the desktop cost nothing.
+  - `defaults write cz.sgdovin.Thermo widgetRefreshSeconds -float 60` sets the minimum gap between
+    redraws (10–1800 s); `0` turns the periodic redraw off and leaves the system's 30-minute schedule.
+    A redraw goes out with the first new snapshot after the gap, and snapshots come about every 25 s
+    per Mac, so 60 means about 75 s with one Mac and values under 25 matter only with several Macs.
+    The change takes effect within half a minute.
+  - macOS counts these requests against a per-widget budget. On macOS 27.2 it honoured a request every
+    15 s for 25 minutes without delaying one; a full day at this pace has not been observed yet. If
+    widgets ever stop updating, `log show --predicate 'process == "chronod"'` shows why.
+  - With Thermo not running the widgets keep the last snapshot, show its age and mark it stale after
+    40 minutes, as before.
+
 ## [0.15.2] - 2026-11-12 (build 116)
 
 ### Fixed
