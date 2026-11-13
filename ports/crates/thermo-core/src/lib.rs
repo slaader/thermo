@@ -6,6 +6,8 @@
 //! | [`private_files`] | `PrivateFiles` in `ThermoApp/Sharing.swift` (config.json, accounts.json + lock) |
 //! | [`update`] | `ThermoCore/Updates.swift` (`UpdateSignature`, `UpdateHash`, `UpdateArchive`) |
 //! | [`remote_update`] | `ThermoCore/RemoteUpdate.swift` |
+//! | [`process_control`] | `ThermoCore/ProcessControl.swift`, `ThermoCore/RemoteProcessControl.swift` (process menu, "signal") |
+//! | [`update_plan`] | `ThermoCore/UpdatePlan.swift` (update center) |
 //! | [`readings`] | `ThermoCore/Readings.swift`, `TrendRing`, `ThermoApp/History.swift` (`MinuteStore`, `HistoryEngine`) |
 //! | [`rolling`] | `ThermoApp/Rolling.swift`, `ThermoCore/CounterWindow.swift`, `ThermoCore/TraceDemand.swift` |
 //! | [`history`] | `HistoryBin` (`ThermoApp/Models.swift`) and the bin + snapshot logic of `ThermoApp/Telemetry.swift` |
@@ -26,9 +28,11 @@ pub mod monitoring;
 pub mod overview;
 pub mod paths;
 pub mod private_files;
+pub mod process_control;
 pub mod readings;
 pub mod remote_update;
 pub mod rolling;
 pub mod update;
+pub mod update_plan;
 
 pub use thermo_wire as wire;

@@ -1,0 +1,1 @@
+{"type":"signal","nonce":"s1","windowSeconds":5,"minor":0,"major":1,"signal":{"pid":4242,"action":"forceQuit","birth":1763000000123456},"cadenceMS":0}

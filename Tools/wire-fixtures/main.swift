@@ -136,8 +136,9 @@ func generate(_ dir:URL)throws{
  var minutes=Subscription();minutes.type="minutes";minutes.afterMinute=1_762_869_900;minutes.max=720;minutes.cadenceMS=0
  var disks=Subscription();disks.type="disks";disks.cadenceMS=0
  var update=Subscription();update.type="update";update.nonce="u1"
+ var signal=Subscription();signal.type="signal";signal.cadenceMS=0;signal.nonce="s1";signal.signal=SignalRequest(pid:4242,birth:1_763_000_000_123_456,action:.forceQuit)
  let ping:Subscription={var r=Subscription();r.type="ping";r.nonce="p";return r}()
- for (n,r) in [("hello",hello),("login",login),("subscribe",subscribe),("history",historyReq),("samples",samples),("minutes",minutes),("disks",disks),("update",update),("ping",ping),("default",Subscription())]{try r.validate();write(encode(r),dir,"Subscription.\(n).json")}
+ for (n,r) in [("hello",hello),("login",login),("subscribe",subscribe),("history",historyReq),("samples",samples),("minutes",minutes),("disks",disks),("update",update),("signal",signal),("ping",ping),("default",Subscription())]{try r.validate();write(encode(r),dir,"Subscription.\(n).json")}
  // Server → client.
  var ready=ServerMessage(type:"ready",serverContinuous:123456.7,nonce:hello.nonce);ready.appVersion="0.14.0";ready.appBuild=113
  let token=ServerMessage(type:"token",serverContinuous:1,nonce:"N1",token:Data(repeating:3,count:32).base64EncodedString(),hostID:hostID,name:"Studio")
@@ -148,16 +149,20 @@ func generate(_ dir:URL)throws{
  let disksReply=DisksReply(observedAt:1_762_870_100,measuredAt:1_762_870_090.5,disks:full.disks!);try disksReply.validate()
  var updateMsg=ServerMessage(type:"update",nonce:"u1");updateMsg.update=UpdateReply(state:.started,installedVersion:"0.13.0",installedBuild:112,offered:"0.14.0 (build 113)",message:nil)
  var busyUpdate=ServerMessage(type:"update",nonce:"u2");busyUpdate.update=UpdateReply(state:.busy)
+ var signalMsg=ServerMessage(type:"signal",nonce:"s1");signalMsg.signal=SignalReply(state:.sent,name:"ChatGPT")
+ var busySignal=ServerMessage(type:"signal",nonce:"s2");busySignal.signal=SignalReply(state:.busy)
  let msgs:[(String,ServerMessage)]=[("ready",ready),("token",token),("denied",ServerMessage(type:"denied",nonce:"x")),("pong",ServerMessage(type:"pong",serverContinuous:5,nonce:"p")),
   ("snapshot",ServerMessage(type:"snapshot",snapshot:full)),("snapshot-minimal",ServerMessage(type:"snapshot",snapshot:minimal)),("history",ServerMessage(type:"history",history:history())),
   ("samples",ServerMessage(type:"samples",nonce:"n-samples",samples:samplesReply)),("samples-empty",ServerMessage(type:"samples",samples:emptySamples)),("minutes",ServerMessage(type:"minutes",minutes:minutesReply)),
-  ("disks",ServerMessage(type:"disks",disks:disksReply)),("update",updateMsg),("update-busy",busyUpdate),("busy",ServerMessage(type:"busy",nonce:"b")),("revoked",ServerMessage(type:"revoked")),("revoke-failed",ServerMessage(type:"revoke-failed"))]
+  ("disks",ServerMessage(type:"disks",disks:disksReply)),("update",updateMsg),("update-busy",busyUpdate),("signal",signalMsg),("signal-busy",busySignal),("busy",ServerMessage(type:"busy",nonce:"b")),("revoked",ServerMessage(type:"revoked")),("revoke-failed",ServerMessage(type:"revoke-failed"))]
  for (n,m) in msgs{write(encode(m),dir,"ServerMessage.\(n).json")}
  try history().validate(coreCount:4);write(encode(history()),dir,"CoreHistory.full.json")
  write(encode(samplesReply),dir,"SamplesReply.full.json");write(encode(minutesReply),dir,"MinutesReply.full.json");write(encode(disksReply),dir,"DisksReply.full.json")
  write(encode(reading(41,full:true)),dir,"Reading.full.json");write(encode(reading(1,full:false)),dir,"Reading.minimal.json")
  var line=encode(minuteRow(full:true));line.append(10);line.append(encode(minuteRow(full:false)));line.append(10);write(line,dir,"minutes-2025-11-11.jsonl")
  write(encode(UpdateReply(state:.refused,installedVersion:"0.14.0",installedBuild:113,offered:nil,message:"quarantined build")),dir,"UpdateReply.full.json")
+ write(encode(SignalReply(state:.failed,name:"Činnost — ü",message:"Operation not permitted")),dir,"SignalReply.full.json")
+ write(encode(SignalRequest(pid:2523,birth:1_763_000_000_123_456,action:.quit)),dir,"SignalRequest.full.json")
  // Updates.
  let m=manifest();try m.validate();let manifestBytes=encode(m);write(manifestBytes,dir,"UpdateManifest.full.json")
  let envelope=try UpdateSignature.seal(manifest:manifestBytes,keys:[signingKey,otherKey]);write(envelope,dir,"UpdateEnvelope.full.json")
@@ -263,6 +268,13 @@ func generate(_ dir:URL)throws{
  sub("token-129",hello){$0.token=String(repeating:"t",count:129)};sub("nonce-65",hello){$0.nonce=String(repeating:"n",count:65)};sub("core-64",historyReq){$0.core=64}
  sub("selection-pid-neg",hello){$0.selection?.pid = -1};sub("after-bad-session",samples){$0.after?.session="x"};sub("after-minute-neg",minutes){$0.afterMinute = -1}
  sub("max-0",samples){$0.max=0};sub("max-721",minutes){$0.max=721};sub("max-720",minutes){$0.max=720}
+ // "signal" (since 0.17): the target only on that request, and only a remote action with a known start time.
+ sub("signal-ok",signal){_ in};sub("signal-quit",signal){$0.signal?.action="quit"};sub("signal-missing",signal){$0.signal=nil};sub("signal-on-update",update){$0.signal=signal.signal}
+ sub("signal-on-hello",hello){$0.signal=signal.signal};sub("signal-suspend",signal){$0.signal?.action="suspend"};sub("signal-resume",signal){$0.signal?.action="resume"};sub("signal-unknown-action",signal){$0.signal?.action="kill"}
+ sub("signal-action-17",signal){$0.signal?.action=String(repeating:"q",count:17)};sub("signal-pid-1",signal){$0.signal?.pid=1};sub("signal-pid-2",signal){$0.signal?.pid=2};sub("signal-pid-int32max",signal){$0.signal?.pid=Int(Int32.max)}
+ sub("signal-pid-over-int32",signal){$0.signal?.pid=Int(Int32.max)+1};sub("signal-birth-0",signal){$0.signal?.birth=0};sub("signal-birth-bit63",signal){$0.signal?.birth=7|(1<<63)}
+ sub("signal-cadence-250",signal){$0.cadenceMS=250}
+ addMissingKey("Subscription",signal,["signal"]){try $0.validate()}
  addMissingKey("Subscription",ping,["major","minor","type","cadenceMS","windowSeconds","nonce"]){try $0.validate()}
  func rd(_ name:String,_ f:(inout Reading)->Void){var r=reading(41,full:true);f(&r);addCase("Reading",name,r){try $0.validate()}}
  rd("valid"){_ in};rd("n-0"){$0.n=0};rd("n-9"){$0.n=9};rd("covered-2.1"){$0.covered=2.1};rd("power-2001"){$0.powerMax=2001}
@@ -284,6 +296,11 @@ func generate(_ dir:URL)throws{
  cfg("valid"){_ in};cfg("client-key-upper"){$0.clients=[String(repeating:"A1",count:32):"x"]};cfg("seen-negative"){$0.tokenSeen=["x":-1]};cfg("peer-self"){$0.peers[0].hostID=hostID};cfg("host-id-bad"){$0.hostID="x"}
  addMissingKey("ShareConfig",config,["enabled","clients","peers","tokenSeen","hostID"]){try $0.validate()}
  func upd(_ name:String,_ f:(inout UpdateReply)->Void){var u=UpdateReply(state:.upToDate,installedVersion:"0.14.0",installedBuild:113);f(&u);addCase("UpdateReply",name,u){try $0.validate()}}
+ func sig(_ name:String,_ f:(inout SignalReply)->Void){var r=SignalReply(state:.sent,name:"notepad.exe");f(&r);addCase("SignalReply",name,r){try $0.validate()}}
+ sig("valid"){_ in};sig("unknown-state"){$0.state="noWindow";$0.message="notepad.exe has no window to close"};sig("empty-state"){$0.state=""};sig("state-32"){$0.state=String(repeating:"s",count:32)};sig("state-33"){$0.state=String(repeating:"s",count:33)}
+ sig("name-256"){$0.name=String(repeating:"n",count:256)};sig("name-257"){$0.name=String(repeating:"n",count:257)};sig("name-multibyte-257"){$0.name=String(repeating:"š",count:128)+"x"};sig("name-control"){$0.name="a\tb"}
+ sig("message-1200"){$0.message=String(repeating:"m",count:1200)};sig("message-1201"){$0.message=String(repeating:"m",count:1201)};sig("message-newline"){$0.message="a\nb"};sig("message-zero-width"){$0.message="a\u{200B}b"}
+ addMissingKey("SignalReply",SignalReply(state:.gone,name:"x",message:"y"),["state","name","message"]){try $0.validate()}
  upd("valid"){_ in};upd("unknown-state"){$0.state="exploded"};upd("empty-state"){$0.state=""};upd("build-neg"){$0.installedBuild = -1};upd("message-control"){$0.message="a\nb"};upd("state-33"){$0.state=String(repeating:"s",count:33)}
  func man(_ name:String,_ f:(inout UpdateManifest)->Void){var x=manifest();f(&x);addCase("UpdateManifest",name,x){try $0.validate()}}
  man("valid"){_ in};man("schema-3"){$0.schema=3};man("product"){$0.product="cz.sgdovin.Thermo.windows"};man("channel"){$0.channel="beta"};man("prerelease"){$0.version="0.15.0-beta.1"}
@@ -351,7 +368,7 @@ func verify(_ dir:URL)->Int32{
   switch type{
   case "SharedSnapshot":run{try d.decode(SharedSnapshot.self,from:data).validate()}
   case "Subscription":run{try d.decode(Subscription.self,from:data).validate()}
-  case "ServerMessage":run{let m=try d.decode(ServerMessage.self,from:data);guard m.major==1 else{throw WireError.version};try m.snapshot?.validate();try m.samples?.validate();try m.minutes?.validate();try m.disks?.validate();try m.update?.validate();try m.history?.validate(coreCount:64)}
+  case "ServerMessage":run{let m=try d.decode(ServerMessage.self,from:data);guard m.major==1 else{throw WireError.version};try m.snapshot?.validate();try m.samples?.validate();try m.minutes?.validate();try m.disks?.validate();try m.update?.validate();try m.signal?.validate();try m.history?.validate(coreCount:64)}
   case "CoreHistory":run{try d.decode(CoreHistory.self,from:data).validate(coreCount:64)}
   case "SamplesReply":run{try d.decode(SamplesReply.self,from:data).validate()}
   case "MinutesReply":run{try d.decode(MinutesReply.self,from:data).validate()}
@@ -359,6 +376,8 @@ func verify(_ dir:URL)->Int32{
   case "Reading":run{try d.decode(Reading.self,from:data).validate()}
   case "MinuteRow":run{try d.decode(MinuteRow.self,from:data).validate()}
   case "UpdateReply":run{try d.decode(UpdateReply.self,from:data).validate()}
+  case "SignalReply":run{try d.decode(SignalReply.self,from:data).validate()}
+  case "SignalRequest":run{try d.decode(SignalRequest.self,from:data).validate()}
   case "UpdateManifest":run{_ = try UpdateManifest.decode(data)}
   case "UpdatePolicy":run{_ = try d.decode(UpdatePolicy.self,from:data)}
   case "PeerInvite":run{try d.decode(PeerInvite.self,from:data).validate()}

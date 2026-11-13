@@ -39,12 +39,19 @@ final class RemoteProcessControlTests:XCTestCase {
   XCTAssertEqual(decide(request(),target(uid:nil)),.notOwned)
   XCTAssertEqual(decide(request(4242,.suspend),target()),.refused)
  }
- func testOnlyMacsOnTheNewBuildAreAsked(){
+ func testOnlyHostsWithTheHandlerAreAsked(){
   XCTAssertTrue(RemoteProcessControl.supported(platform:.mac,build:RemoteProcessControl.minimumBuild))
   XCTAssertFalse(RemoteProcessControl.supported(platform:.mac,build:118))          // 0.16 drops the connection
   XCTAssertFalse(RemoteProcessControl.supported(platform:.mac,build:nil))
-  XCTAssertFalse(RemoteProcessControl.supported(platform:.windows,build:500))      // own build numbers
+  // Thermo for Windows answers from the first shared build that has the handler.
+  XCTAssertEqual(RemoteProcessControl.minimumPortBuild,121)
+  XCTAssertTrue(RemoteProcessControl.supported(platform:.windows,build:RemoteProcessControl.minimumPortBuild))
+  XCTAssertTrue(RemoteProcessControl.supported(platform:.windows,build:500))
+  XCTAssertFalse(RemoteProcessControl.supported(platform:.windows,build:120))      // 0.17.1 drops the connection
+  XCTAssertFalse(RemoteProcessControl.supported(platform:.windows,build:nil))
+  XCTAssertFalse(RemoteProcessControl.supported(platform:.linux,build:500))        // no handler yet
   XCTAssertFalse(RemoteProcessControl.supported(platform:.unknown,build:500))
+  XCTAssertFalse(RemoteProcessControl.supported(platform:.other,build:500))
  }
  func testThrottle(){
   var t=RemoteProcessControl.Throttle()

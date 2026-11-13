@@ -50,11 +50,19 @@ public struct SignalReply:Codable,Sendable,Equatable {
 }
 
 public enum RemoteProcessControl {
- /// First build that answers "signal". An older Thermo treats the request as invalid and drops the
- /// connection, so it is not asked; Thermo for Windows or Linux has its own build numbers and is not
- /// asked either.
+ /// First Mac build that answers "signal". An older Thermo treats the request as invalid and drops the
+ /// connection, so it is not asked.
  public static let minimumBuild=119
- public static func supported(platform:HostPlatform,build:Int?)->Bool{platform == .mac && (build ?? 0)>=minimumBuild}
+ /// First build of Thermo for Windows that answers "signal" (the first release after the platforms
+ /// share one build numbering). Thermo for Linux has no handler yet and is never asked.
+ public static let minimumPortBuild=121
+ public static func supported(platform:HostPlatform,build:Int?)->Bool{
+  switch platform{
+  case .mac:return (build ?? 0)>=minimumBuild
+  case .windows:return (build ?? 0)>=minimumPortBuild
+  default:return false
+  }
+ }
  /// Suspend and resume stay local: the asking Mac cannot see whether a remote process is stopped.
  public static let actions:Set<ProcessAction>=[.quit,.forceQuit]
  /// Settings → General, off by default.

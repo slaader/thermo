@@ -675,7 +675,7 @@ impl RemoteConnection {
         self.shared.lock().unwrap().last_arrival
     }
 
-    /// One `samples` / `minutes` / `disks` / `update` request; None on timeout or disconnect.
+    /// One `samples` / `minutes` / `disks` / `update` / `signal` request; None on timeout or disconnect.
     pub async fn request(&self, mut r: Subscription, timeout: Duration) -> Option<ServerMessage> {
         let nonce = new_uuid();
         r.nonce = Some(nonce.clone());
@@ -837,7 +837,7 @@ async fn read_loop(
                 "revoked" | "revoke-failed" => {
                     deliver(&events, RemoteEvent::Revoked(m.kind == "revoked"))?;
                 }
-                "samples" | "minutes" | "disks" | "busy" | "update" => {
+                "samples" | "minutes" | "disks" | "busy" | "update" | "signal" => {
                     let Some(tx) = m
                         .nonce
                         .as_ref()
@@ -858,6 +858,10 @@ async fn read_loop(
                         .map_or(Ok(()), |x| x.validate())
                         .map_err(ClientError::Invalid)?;
                     m.update
+                        .as_ref()
+                        .map_or(Ok(()), |x| x.validate())
+                        .map_err(ClientError::Invalid)?;
+                    m.signal
                         .as_ref()
                         .map_or(Ok(()), |x| x.validate())
                         .map_err(ClientError::Invalid)?;
@@ -966,7 +970,7 @@ impl RemotePeer {
             core,
         });
     }
-    /// One pull / update request (10 s default timeout in the Mac); None when not connected.
+    /// One pull / update / signal request (10 s default timeout in the Mac); None when not connected.
     pub async fn request(&self, r: Subscription, timeout: Duration) -> Option<ServerMessage> {
         let (tx, rx) = oneshot::channel();
         self.commands

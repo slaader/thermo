@@ -3,8 +3,9 @@ import Foundation
 /// Which operating system a paired host runs, from `HostInfo.os` of its snapshots.
 ///
 /// A Mac sends `ProcessInfo.operatingSystemVersionString` ("Version 27.2 (Build 26C55)"); Thermo for
-/// Windows and Linux send their own wording. Only a Mac shares this Mac's update feed, so only a Mac's
-/// build can be compared with the feed.
+/// Windows and Linux send their own wording. Each platform has its own update feed (macOS at the feed
+/// root, `windows/`, `linux/`), so only a host on the same platform as this one shares its feed and only
+/// its build can be compared with the feed.
 public enum HostPlatform:String,Sendable,Equatable {
  case mac,windows,linux,other,unknown
  public static func classify(os:String?)->HostPlatform{
@@ -17,21 +18,21 @@ public enum HostPlatform:String,Sendable,Equatable {
  }
 }
 
-/// One line of the update center (since 0.16): this Mac or a paired host, with what is known about it.
+/// One line of the update center (since 0.16): this computer or a paired host, with what is known about it.
 public struct UpdateCandidate:Sendable,Equatable {
  public enum Status:Sendable,Equatable {
-  /// Older than the build this Mac's feed offers. Ticked by default.
+  /// Older than the build this computer's feed offers. Ticked by default.
   case available
   /// Same as or newer than the feed build. Nothing to do; not selectable.
   case upToDate
-  /// Can be asked, but this Mac cannot tell whether it needs an update: another platform with its own
-  /// feed, or this Mac's own check failed. Not ticked by default.
+  /// Can be asked, but this computer cannot tell whether it needs an update: another platform with its
+  /// own feed, or this computer's own check failed. Not ticked by default.
   case unknown
   /// Thermo older than `RemoteUpdate.minimumBuild`: drops the connection on the request, so it is not asked.
   case tooOld
   /// Not connected right now.
   case offline
-  /// This Mac only: the feed offers something it will not install (quarantined build, stale feed, …),
+  /// This computer only: the feed offers something it will not install (quarantined build, stale feed, …),
   /// the check failed, or updates are not configured. `UpdateCandidate.note` says which.
   case blocked
  }
@@ -68,7 +69,7 @@ public enum UpdatePlan {
   public var version:String?,build:Int?
   public init(id:String,name:String,online:Bool,os:String?,version:String?,build:Int?){self.id=id;self.name=name;self.online=online;self.os=os;self.version=version;self.build=build}
  }
- /// The result of this Mac's own feed check.
+ /// The result of this computer's own feed check.
  public enum LocalCheck:Sendable,Equatable {
   case available(feedBuild:Int)
   case upToDate(feedBuild:Int)
@@ -80,7 +81,8 @@ public enum UpdatePlan {
    switch self{case .available(let b),.upToDate(let b),.refused(let b,_):return b;default:return nil}
   }
  }
- public static func local(id:String,name:String,version:String?,build:Int?,check:LocalCheck)->UpdateCandidate{
+ /// `platform` is the platform this code runs on (a Mac unless a port passes its own).
+ public static func local(id:String,name:String,version:String?,build:Int?,check:LocalCheck,platform:HostPlatform = .mac)->UpdateCandidate{
   let status:UpdateCandidate.Status,note:String?
   switch check{
   case .available:status = .available;note=nil
@@ -89,21 +91,22 @@ public enum UpdatePlan {
   case .failed(let reason):status = .blocked;note=reason
   case .unconfigured:status = .blocked;note=nil
   }
-  return UpdateCandidate(id:id,name:name,isLocal:true,platform:.mac,version:version,build:build,status:status,note:note)
+  return UpdateCandidate(id:id,name:name,isLocal:true,platform:platform,version:version,build:build,status:status,note:note)
  }
- /// `feedBuild` is the build this Mac's feed offers (nil when its check failed). It is compared only
- /// with another Mac: Windows and Linux hosts have their own feeds and build numbers.
- public static func peer(_ p:Peer,feedBuild:Int?)->UpdateCandidate{
+ /// `feedBuild` is the build this computer's feed offers (nil when its check failed). It is compared only
+ /// with a host of `localPlatform`, which reads the same feed: on a Mac with another Mac, on Windows with
+ /// another Windows host. Every other platform has its own feed and only says what it installed.
+ public static func peer(_ p:Peer,feedBuild:Int?,localPlatform:HostPlatform = .mac)->UpdateCandidate{
   let platform=HostPlatform.classify(os:p.os)
   func line(_ s:UpdateCandidate.Status)->UpdateCandidate{UpdateCandidate(id:p.id,name:p.name,isLocal:false,platform:platform,version:p.version,build:p.build,status:s)}
   guard p.online else{return line(.offline)}
   // Connected without a build in `ready`: older than 0.7, so certainly older than the request.
   guard let build=p.build,RemoteUpdate.supported(build:build)==true else{return line(.tooOld)}
-  guard platform == .mac,let feedBuild else{return line(.unknown)}
+  guard platform == localPlatform,let feedBuild else{return line(.unknown)}
   return line(build<feedBuild ? .available:.upToDate)
  }
  public static func candidates(local:UpdateCandidate,peers:[Peer],feedBuild:Int?)->[UpdateCandidate]{
-  [local]+peers.map{peer($0,feedBuild:feedBuild)}
+  [local]+peers.map{peer($0,feedBuild:feedBuild,localPlatform:local.platform)}
  }
  /// The update button's wording for the ticked lines.
  public enum Action:Sendable,Equatable {
@@ -125,8 +128,8 @@ public enum UpdatePlan {
   let pool=needed.isEmpty ? lines.filter(\.selectable):needed
   return pool.allSatisfy(isSelected) ? .updateAll(chosen.count):.updateSelected(chosen.count)
  }
- /// Order of a round: every other host is asked first, this Mac installs last because its own restart
- /// ends the round (and closes the window that shows it).
+ /// Order of a round: every other host is asked first, this computer installs last because its own
+ /// restart ends the round (and closes the window that shows it).
  public static func order(_ chosen:[UpdateCandidate])->(remote:[UpdateCandidate],local:UpdateCandidate?){
   (chosen.filter{!$0.isLocal},chosen.first{$0.isLocal})
  }

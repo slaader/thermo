@@ -16,6 +16,7 @@ struct Fake {
     demand: Mutex<Vec<bool>>,
     selections: Mutex<Vec<Vec<OwnerIdentity>>>,
     updates: AtomicUsize,
+    signals: Mutex<Vec<SignalRequest>>,
 }
 
 impl Fake {
@@ -25,6 +26,7 @@ impl Fake {
             demand: Mutex::new(vec![]),
             selections: Mutex::new(vec![]),
             updates: AtomicUsize::new(0),
+            signals: Mutex::new(vec![]),
         })
     }
 }
@@ -92,6 +94,15 @@ impl ShareSource for Fake {
             Some("0.15.0".into()),
             Some(114),
             None,
+            None,
+        ))
+    }
+    fn signal(&self, request: &SignalRequest) -> Option<SignalReply> {
+        request.validate().unwrap();
+        self.signals.lock().unwrap().push(request.clone());
+        Some(SignalReply::new(
+            SignalState::Sent,
+            Some("notepad.exe".into()),
             None,
         ))
     }
@@ -802,4 +813,77 @@ async fn stalled_tls_handshake_times_out_and_peer_retries() {
     );
     peer.stop();
     mute.abort();
+}
+
+/// "signal" (Mac 0.17): the source answers with the request as sent; at most 5 per 10 s, then `busy`
+/// without asking the source; a "signal" without a target is invalid and ends the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signal_requests_are_answered_and_throttled() {
+    let dir = temp_dir("signal");
+    dir.update_accounts(|f| {
+        f.accounts.push(
+            thermo_core::accounts::record("sig", "password12", &[5; 16], 100_000, 1_762_870_000.0)
+                .unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let source = Fake::new();
+    let server = Arc::new(server(&dir, source.clone()).await);
+    let port = server.local_addr().port();
+    let invite = login(
+        "127.0.0.1",
+        port,
+        server.pin(),
+        "sig",
+        "password12",
+        "signal",
+    )
+    .await
+    .unwrap();
+    let conn = RemoteConnection::connect(&invite, 30000, None)
+        .await
+        .unwrap();
+    let ask = |pid: i64, action: ProcessAction| {
+        let mut r = Subscription::of("signal");
+        r.cadence_ms = 0;
+        r.signal = Some(SignalRequest::new(pid, 1_763_000_000_123_456, action));
+        r
+    };
+    for i in 0..5 {
+        let action = if i % 2 == 0 {
+            ProcessAction::Quit
+        } else {
+            ProcessAction::ForceQuit
+        };
+        let m = conn
+            .request(ask(4000 + i, action), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(m.kind, "signal");
+        let reply = m.signal.unwrap();
+        assert_eq!(reply.known(), Some(SignalState::Sent));
+        assert_eq!(reply.name.as_deref(), Some("notepad.exe"));
+    }
+    let m = conn
+        .request(ask(4999, ProcessAction::Quit), Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(m.signal.unwrap().known(), Some(SignalState::Busy));
+    let seen = source.signals.lock().unwrap().clone();
+    assert_eq!(
+        seen.len(),
+        5,
+        "the throttled request never reached the source"
+    );
+    assert_eq!(
+        (seen[0].pid, seen[1].known_action()),
+        (4000, Some(ProcessAction::ForceQuit))
+    );
+    // A target-less "signal" is not a valid request: the server drops the session.
+    let mut bare = Subscription::of("signal");
+    bare.cadence_ms = 0;
+    assert!(conn.request(bare, Duration::from_secs(3)).await.is_none());
+    server.shutdown();
+    std::fs::remove_dir_all(&dir.root).unwrap();
 }

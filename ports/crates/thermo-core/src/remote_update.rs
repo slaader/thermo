@@ -1,4 +1,5 @@
-//! `RemoteUpdate` from `Sources/ThermoCore/RemoteUpdate.swift` ("Update all Macs", since 0.14).
+//! `RemoteUpdate` from `Sources/ThermoCore/RemoteUpdate.swift` (the "update" request, since 0.14; the
+//! update center of 0.16 sends it).
 
 pub use thermo_wire::remote_update::{UpdateReply, UpdateState};
 
@@ -30,7 +31,7 @@ impl Throttle {
     }
 }
 
-/// One line for the "Update all" summary (Swift `RemoteUpdate.summary`). `reply` None = no answer.
+/// One line of the update center (Swift `RemoteUpdate.summary`). `reply` None = no answer.
 pub fn summary(reply: Option<&UpdateReply>, supported: Option<bool>, en: bool) -> String {
     let t = |e: &str, c: &str| if en { e.to_string() } else { c.to_string() };
     if supported == Some(false) {
@@ -67,8 +68,8 @@ pub fn summary(reply: Option<&UpdateReply>, supported: Option<bool>, en: bool) -
             "kontrola nebo aktualizace tam už běží",
         ),
         Some(UpdateState::Disabled) => t(
-            "updates started from other Macs are turned off there",
-            "spouštění aktualizací z jiných Maců je tam vypnuté",
+            "updates started from other computers are turned off there",
+            "spouštění aktualizací z jiných počítačů je tam vypnuté",
         ),
         Some(UpdateState::Unconfigured) => t(
             "updates are not set up there",

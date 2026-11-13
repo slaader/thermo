@@ -600,6 +600,108 @@
     "verdict" : "ok"
   },
   {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":4242,\"birth\":1763000000123456,\"action\":\"forceQuit\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-ok",
+    "type" : "Subscription",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":4242,\"birth\":1763000000123456,\"action\":\"quit\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-quit",
+    "type" : "Subscription",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"type\":\"signal\",\"minor\":0,\"major\":1,\"windowSeconds\":5,\"cadenceMS\":0,\"nonce\":\"s1\"}",
+    "name" : "signal-missing",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":250,\"nonce\":\"u1\",\"signal\":{\"pid\":4242,\"birth\":1763000000123456,\"action\":\"forceQuit\"},\"type\":\"update\",\"major\":1}",
+    "name" : "signal-on-update",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"selection\":{\"kind\":\"application\",\"pid\":4242,\"birth\":1762600000123456},\"token\":\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=\",\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":250,\"nonce\":\"7D2C6B3A-1111-2222-3333-444455556666\",\"signal\":{\"pid\":4242,\"birth\":1763000000123456,\"action\":\"forceQuit\"},\"type\":\"hello\",\"major\":1}",
+    "name" : "signal-on-hello",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":4242,\"birth\":1763000000123456,\"action\":\"suspend\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-suspend",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":4242,\"birth\":1763000000123456,\"action\":\"resume\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-resume",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":4242,\"birth\":1763000000123456,\"action\":\"kill\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-unknown-action",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":4242,\"birth\":1763000000123456,\"action\":\"qqqqqqqqqqqqqqqqq\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-action-17",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":1,\"birth\":1763000000123456,\"action\":\"forceQuit\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-pid-1",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":2,\"birth\":1763000000123456,\"action\":\"forceQuit\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-pid-2",
+    "type" : "Subscription",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":2147483647,\"birth\":1763000000123456,\"action\":\"forceQuit\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-pid-int32max",
+    "type" : "Subscription",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":2147483648,\"birth\":1763000000123456,\"action\":\"forceQuit\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-pid-over-int32",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":4242,\"birth\":0,\"action\":\"forceQuit\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-birth-0",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":0,\"nonce\":\"s1\",\"signal\":{\"pid\":4242,\"birth\":9223372036854775815,\"action\":\"forceQuit\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-birth-bit63",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"windowSeconds\":5,\"minor\":0,\"cadenceMS\":250,\"nonce\":\"s1\",\"signal\":{\"pid\":4242,\"birth\":1763000000123456,\"action\":\"forceQuit\"},\"type\":\"signal\",\"major\":1}",
+    "name" : "signal-cadence-250",
+    "type" : "Subscription",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"cadenceMS\":0,\"major\":1,\"minor\":0,\"nonce\":\"s1\",\"type\":\"signal\",\"windowSeconds\":5}",
+    "name" : "missing-signal",
+    "type" : "Subscription",
+    "verdict" : "invalid"
+  },
+  {
     "json" : "{\"cadenceMS\":250,\"minor\":0,\"nonce\":\"p\",\"type\":\"ping\",\"windowSeconds\":5}",
     "name" : "missing-major",
     "type" : "Subscription",
@@ -964,6 +1066,102 @@
     "name" : "missing-hostID",
     "type" : "ShareConfig",
     "verdict" : "decode"
+  },
+  {
+    "json" : "{\"name\":\"notepad.exe\",\"state\":\"sent\"}",
+    "name" : "valid",
+    "type" : "SignalReply",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"name\":\"notepad.exe\",\"state\":\"noWindow\",\"message\":\"notepad.exe has no window to close\"}",
+    "name" : "unknown-state",
+    "type" : "SignalReply",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"name\":\"notepad.exe\",\"state\":\"\"}",
+    "name" : "empty-state",
+    "type" : "SignalReply",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"name\":\"notepad.exe\",\"state\":\"ssssssssssssssssssssssssssssssss\"}",
+    "name" : "state-32",
+    "type" : "SignalReply",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"name\":\"notepad.exe\",\"state\":\"sssssssssssssssssssssssssssssssss\"}",
+    "name" : "state-33",
+    "type" : "SignalReply",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"state\":\"sent\"}",
+    "name" : "name-256",
+    "type" : "SignalReply",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"state\":\"sent\"}",
+    "name" : "name-257",
+    "type" : "SignalReply",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"name\":\"ššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššššx\",\"state\":\"sent\"}",
+    "name" : "name-multibyte-257",
+    "type" : "SignalReply",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"name\":\"a\\tb\",\"state\":\"sent\"}",
+    "name" : "name-control",
+    "type" : "SignalReply",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"name\":\"notepad.exe\",\"state\":\"sent\",\"message\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"}",
+    "name" : "message-1200",
+    "type" : "SignalReply",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"name\":\"notepad.exe\",\"state\":\"sent\",\"message\":\"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"}",
+    "name" : "message-1201",
+    "type" : "SignalReply",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"name\":\"notepad.exe\",\"state\":\"sent\",\"message\":\"a\\nb\"}",
+    "name" : "message-newline",
+    "type" : "SignalReply",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"name\":\"notepad.exe\",\"state\":\"sent\",\"message\":\"a​b\"}",
+    "name" : "message-zero-width",
+    "type" : "SignalReply",
+    "verdict" : "invalid"
+  },
+  {
+    "json" : "{\"message\":\"y\",\"name\":\"x\"}",
+    "name" : "missing-state",
+    "type" : "SignalReply",
+    "verdict" : "decode"
+  },
+  {
+    "json" : "{\"message\":\"y\",\"state\":\"gone\"}",
+    "name" : "missing-name",
+    "type" : "SignalReply",
+    "verdict" : "ok"
+  },
+  {
+    "json" : "{\"name\":\"x\",\"state\":\"gone\"}",
+    "name" : "missing-message",
+    "type" : "SignalReply",
+    "verdict" : "ok"
   },
   {
     "json" : "{\"installedVersion\":\"0.14.0\",\"state\":\"upToDate\",\"installedBuild\":113}",

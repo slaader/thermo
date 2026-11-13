@@ -160,6 +160,8 @@ fn rust_written_files_are_accepted_by_swift() {
             "DisksReply" => reencode::<DisksReply>(&name),
             "Reading" => reencode::<Reading>(&name),
             "UpdateReply" => reencode::<UpdateReply>(&name),
+            "SignalReply" => reencode::<thermo_wire::SignalReply>(&name),
+            "SignalRequest" => reencode::<thermo_wire::SignalRequest>(&name),
             "UpdateManifest" => reencode::<update::UpdateManifest>(&name),
             "UpdatePolicy" => reencode::<update::UpdatePolicy>(&name),
             "PeerInvite" => reencode::<PeerInvite>(&name),
@@ -258,6 +260,45 @@ fn rust_written_files_are_accepted_by_swift() {
         "ServerMessage.rust-update.json".into(),
         serde_json::to_vec(&up).unwrap(),
     ));
+    // "signal" (Mac 0.17) as the Windows app sends and answers it.
+    let mut signal = Subscription::of("signal");
+    signal.cadence_ms = 0;
+    signal.nonce = Some(accounts::new_uuid());
+    signal.signal = Some(thermo_wire::SignalRequest::new(
+        31337,
+        1_763_000_000_654_321,
+        thermo_wire::ProcessAction::Quit,
+    ));
+    signal.validate().unwrap();
+    files.push((
+        "Subscription.rust-signal.json".into(),
+        serde_json::to_vec(&signal).unwrap(),
+    ));
+    for (i, reply) in [
+        thermo_wire::SignalReply::new(
+            thermo_wire::SignalState::Sent,
+            Some("notepad.exe".into()),
+            None,
+        ),
+        thermo_wire::SignalReply::new(
+            thermo_wire::SignalState::NoWindow,
+            Some("ping.exe".into()),
+            Some("ping.exe (PID 31337) has no window to close; Force Quit ends it".into()),
+        ),
+        thermo_wire::SignalReply::of(thermo_wire::SignalState::Disabled),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut m = ServerMessage::new("signal");
+        m.nonce = signal.nonce.clone();
+        reply.validate().unwrap();
+        m.signal = Some(reply);
+        files.push((
+            format!("ServerMessage.rust-signal-{i}.json"),
+            serde_json::to_vec(&m).unwrap(),
+        ));
+    }
     let mut login = Subscription::of("login");
     login.username = Some("rust-interop".into());
     login.password = Some("pässwörd-123".into());

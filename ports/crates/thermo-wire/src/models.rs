@@ -9,6 +9,7 @@
 use crate::accounts::AccountRules;
 use crate::monitoring::{GpuProcessReading, GpuWindowReading, MemoryBreakdown, TrendPoint};
 use crate::readings::{DiskSpace, DisksReply, MinutesReply, ReadingCursor, SamplesReply};
+use crate::remote_process::{SignalReply, SignalRequest};
 use crate::remote_update::UpdateReply;
 use crate::sample_rate::SampleRate;
 use crate::util::{base64_decode, has_control, in_range, is_uuid, opt_in, WINDOWS};
@@ -519,7 +520,7 @@ impl CoreHistory {
 }
 
 /// Request types a client may send.
-pub const REQUEST_TYPES: [&str; 11] = [
+pub const REQUEST_TYPES: [&str; 12] = [
     "hello",
     "login",
     "subscribe",
@@ -531,6 +532,7 @@ pub const REQUEST_TYPES: [&str; 11] = [
     "minutes",
     "disks",
     "update",
+    "signal",
 ];
 
 /// Swift `Subscription`: every client → server message.
@@ -564,6 +566,9 @@ pub struct Subscription {
     pub after_minute: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<i64>,
+    /// Only in "signal" (since 0.17): which process to quit; see [`SignalRequest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<SignalRequest>,
 }
 
 impl Default for Subscription {
@@ -584,6 +589,7 @@ impl Default for Subscription {
             after: None,
             after_minute: None,
             max: None,
+            signal: None,
         }
     }
 }
@@ -620,6 +626,13 @@ impl Subscription {
                 && self.after_minute.is_none_or(|m| m.is_finite() && m >= 0.0)
                 && self.max.is_none_or(|m| (1..=720).contains(&m)),
         )?;
+        // "update" (since 0.14): run your own update now. "signal" (since 0.17): quit one process of
+        // this host's user; a target on any other request is invalid.
+        if self.kind == "signal" {
+            self.signal.as_ref().ok_or(WireError::Invalid)?.validate()?;
+        } else {
+            check(self.signal.is_none())?;
+        }
         check(
             REQUEST_TYPES.contains(&self.kind.as_str())
                 && [0, 250, 30000].contains(&self.cadence_ms)
@@ -636,7 +649,7 @@ impl Subscription {
 }
 
 /// Swift `ServerMessage`: every server → client message. Types: ready, token, denied, snapshot,
-/// history, pong, samples, minutes, disks, busy, update, revoked, revoke-failed.
+/// history, pong, samples, minutes, disks, busy, update, signal, revoked, revoke-failed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerMessage {
@@ -669,6 +682,9 @@ pub struct ServerMessage {
     pub app_build: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateReply>,
+    /// Reply to "signal" (since 0.17).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<SignalReply>,
 }
 
 impl ServerMessage {
@@ -689,6 +705,7 @@ impl ServerMessage {
             app_version: None,
             app_build: None,
             update: None,
+            signal: None,
         }
     }
 }

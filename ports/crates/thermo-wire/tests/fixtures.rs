@@ -98,7 +98,8 @@ fn golden_fixtures_roundtrip() {
                     m.samples.as_ref().map_or(Ok(()), |x| ok(x.validate()))?;
                     m.minutes.as_ref().map_or(Ok(()), |x| ok(x.validate()))?;
                     m.disks.as_ref().map_or(Ok(()), |x| ok(x.validate()))?;
-                    m.update.as_ref().map_or(Ok(()), |x| ok(x.validate()))
+                    m.update.as_ref().map_or(Ok(()), |x| ok(x.validate()))?;
+                    m.signal.as_ref().map_or(Ok(()), |x| ok(x.validate()))
                 });
                 assert_eq!(m.major, 1);
                 assert_eq!(
@@ -106,6 +107,7 @@ fn golden_fixtures_roundtrip() {
                     name.replace("-minimal", "")
                         .replace("-empty", "")
                         .replace("update-busy", "update")
+                        .replace("signal-busy", "signal")
                 );
             }
             "CoreHistory" => {
@@ -125,6 +127,12 @@ fn golden_fixtures_roundtrip() {
             }
             "UpdateReply" => {
                 roundtrip::<UpdateReply>(&name, |x| ok(x.validate()));
+            }
+            "SignalReply" => {
+                roundtrip::<SignalReply>(&name, |x| ok(x.validate()));
+            }
+            "SignalRequest" => {
+                roundtrip::<SignalRequest>(&name, |x| ok(x.validate()));
             }
             "UpdateManifest" => {
                 let m =
@@ -239,6 +247,7 @@ fn validation_cases_match_swift() {
             "AccountFile" => verdict::<AccountFile>(&c.json, |s| ok(s.validate())),
             "ShareConfig" => verdict::<ShareConfig>(&c.json, |s| ok(s.validate())),
             "UpdateReply" => verdict::<UpdateReply>(&c.json, |s| ok(s.validate())),
+            "SignalReply" => verdict::<SignalReply>(&c.json, |s| ok(s.validate())),
             "UpdateManifest" => verdict::<UpdateManifest>(&c.json, |m| {
                 m.validate().map_err(|e| format!("update:{e}"))
             }),
@@ -364,4 +373,33 @@ fn decode_tolerates_unknown_keys_and_any_number_form() {
     assert_eq!(r.cpu, Some(5.0));
     // But a float where Swift has an Int is a decode error on both sides.
     assert!(serde_json::from_str::<Reading>(r#"{"seq":1,"t":1,"n":4.5}"#).is_err());
+}
+
+/// "signal" (Mac 0.17): the Swift request and replies decode into the Rust types with every field,
+/// and a target is only valid on that request type.
+#[test]
+fn signal_fixtures_decode() {
+    let r: Subscription = serde_json::from_slice(&read("Subscription.signal.json")).unwrap();
+    r.validate().unwrap();
+    assert_eq!(r.kind, "signal");
+    assert_eq!(r.cadence_ms, 0);
+    let target = r.signal.clone().unwrap();
+    assert_eq!(
+        (target.pid, target.birth, target.known_action()),
+        (4242, 1_763_000_000_123_456, Some(ProcessAction::ForceQuit))
+    );
+    let mut on_ping = Subscription::of("ping");
+    on_ping.signal = Some(target);
+    assert_eq!(on_ping.validate(), Err(WireError::Invalid));
+    let m: ServerMessage = serde_json::from_slice(&read("ServerMessage.signal.json")).unwrap();
+    let reply = m.signal.unwrap();
+    assert_eq!(reply.known(), Some(SignalState::Sent));
+    assert_eq!(reply.name.as_deref(), Some("ChatGPT"));
+    assert_eq!(m.nonce.as_deref(), Some("s1"));
+    let busy: ServerMessage =
+        serde_json::from_slice(&read("ServerMessage.signal-busy.json")).unwrap();
+    assert_eq!(busy.signal.unwrap().known(), Some(SignalState::Busy));
+    // An old message without the field still decodes.
+    let pong: ServerMessage = serde_json::from_slice(&read("ServerMessage.pong.json")).unwrap();
+    assert!(pong.signal.is_none());
 }

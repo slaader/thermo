@@ -5,7 +5,7 @@
 //! send its first message within 2 s and be authenticated within 15 s; 90 s of silence closes it;
 //! requests are framed with a 16 KiB cap and at most 64 per second; at most 2 PBKDF2 logins at once,
 //! with the [`LoginThrottle`] per username and per address; pull requests at most 5 per second, a
-//! `history` per second and an `update` per 20 s. Every peer has one in-flight packet, up to 4 queued
+//! `history` per second, an `update` per 20 s and 5 `signal` per 10 s. Every peer has one in-flight packet, up to 4 queued
 //! control replies and **one replaceable snapshot**, so a slow peer never buffers the stream; a send
 //! that takes over 5 s closes it. Tokens of removed or re-created accounts are dropped within 15 s.
 
@@ -21,10 +21,11 @@ use std::time::Duration;
 use thermo_core::accounts::{self, AccountRecord, AccountRules, LoginThrottle, TokenUse};
 use thermo_core::clock::{continuous_now, unix_now};
 use thermo_core::private_files::PrivateDir;
+use thermo_core::process_control;
 use thermo_core::remote_update::Throttle;
 use thermo_wire::{
-    FrameCodec, OwnerIdentity, ServerMessage, ShareConfig, SharedSnapshot, Subscription,
-    UpdateReply, UpdateState, WireError,
+    FrameCodec, OwnerIdentity, ServerMessage, ShareConfig, SharedSnapshot, SignalReply,
+    SignalState, Subscription, UpdateReply, UpdateState, WireError,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -153,6 +154,7 @@ struct HubState {
     token_address: HashMap<String, String>,
     last_snapshot: Option<SharedSnapshot>,
     update_throttle: Throttle,
+    signal_throttle: process_control::Throttle,
 }
 
 impl HubState {
@@ -883,6 +885,45 @@ impl Peer {
                     hub.reply(id, &m);
                 });
             }
+            "signal" => {
+                // Another of the user's computers asks to quit one process here (since Mac 0.17).
+                // Off unless allowed in Settings; the source re-checks the PID, start time, owner and
+                // protected names itself. `validate` already guaranteed the target is present.
+                let nonce = r.nonce;
+                let busy = |nonce: Option<String>| {
+                    let mut m = ServerMessage::new("signal");
+                    m.nonce = nonce;
+                    m.signal = Some(SignalReply::of(SignalState::Busy));
+                    m
+                };
+                let allowed = hub
+                    .state
+                    .lock()
+                    .unwrap()
+                    .signal_throttle
+                    .allow(continuous_now());
+                let Some(request) = r.signal.filter(|_| allowed) else {
+                    hub.reply(id, &busy(nonce));
+                    return Ok(());
+                };
+                tokio::spawn(async move {
+                    let source = hub.source.clone();
+                    let result = tokio::task::spawn_blocking(move || source.signal(&request))
+                        .await
+                        .ok()
+                        .flatten();
+                    let m = match result {
+                        Some(reply) => {
+                            let mut m = ServerMessage::new("signal");
+                            m.nonce = nonce;
+                            m.signal = Some(reply);
+                            m
+                        }
+                        None => busy(nonce),
+                    };
+                    hub.reply(id, &m);
+                });
+            }
             "revoke" => hub.revoke_own(id),
             "bye" => hub.close(id, false),
             _ => return Err(WireError::Invalid),
@@ -985,6 +1026,7 @@ impl PreparedServer {
                 token_address: HashMap::new(),
                 last_snapshot: None,
                 update_throttle: Throttle::default(),
+                signal_throttle: process_control::Throttle::default(),
             }),
             options,
             source,

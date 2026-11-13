@@ -2,7 +2,8 @@
 //! Mac app (`Sources/ThermoApp/Sharing.swift`, `AccountLogin.swift`).
 //!
 //! * [`server::ShareServer`]: accounts + tokens, live snapshots (cadence 250 ms / 30 s / pull-only),
-//!   per-core history, the Home Hub pull API (`samples`, `minutes`, `disks`) and remote `update`.
+//!   per-core history, the Home Hub pull API (`samples`, `minutes`, `disks`), remote `update` and
+//!   remote `signal` (quit one process, since Mac 0.17).
 //!   Data comes from a [`ShareSource`]; snapshots are pushed with [`server::ShareServer::publish`].
 //! * [`client`]: `fetch_pin` → confirm → `login` (password only to a confirmed certificate), then a
 //!   token connection ([`client::RemoteConnection`]) or a reconnecting [`client::RemotePeer`].
@@ -16,7 +17,8 @@ pub mod server;
 pub mod tls;
 
 use thermo_wire::{
-    CoreHistory, DisksReply, MinutesReply, OwnerIdentity, ReadingCursor, SamplesReply, UpdateReply,
+    CoreHistory, DisksReply, MinutesReply, OwnerIdentity, ReadingCursor, SamplesReply, SignalReply,
+    SignalRequest, UpdateReply,
 };
 
 /// What a share server serves. Every method is called on tokio's blocking pool, so it may block
@@ -45,6 +47,12 @@ pub trait ShareSource: Send + Sync + 'static {
     /// Run this host's own update now (its own feed, keys and rules) and say what happened.
     /// None = not supported here (the peer gets a `busy` reply).
     fn update(&self) -> Option<UpdateReply> {
+        None
+    }
+    /// "signal" from another computer (since Mac 0.17): quit or force quit one process here, if this
+    /// host allows it (`thermo_core::process_control::decide`). The request is already validated.
+    /// None = not supported here (the peer gets a `busy` reply, as from a Mac without the handler).
+    fn signal(&self, _request: &SignalRequest) -> Option<SignalReply> {
         None
     }
     /// Union of the processes authenticated viewers selected (for focus / memory rows).

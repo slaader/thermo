@@ -37,6 +37,16 @@ final class UpdatePlanTests:XCTestCase {
   // No snapshot yet: the platform is not known, so the build is not compared either.
   XCTAssertEqual(UpdatePlan.peer(peer("new",os:nil,build:117),feedBuild:118).status,.unknown)
  }
+ func testOnWindowsOnlyWindowsHostsAreComparedWithTheFeed(){
+  // Thermo for Windows reads <feed>/windows/: a Mac there checks its own (macOS) feed and is not ticked.
+  let pc=UpdatePlan.local(id:"pc",name:"win",version:"0.17.1",build:120,check:.available(feedBuild:121),platform:.windows)
+  XCTAssertEqual(pc.platform,.windows);XCTAssertEqual(pc.status,.available)
+  let all=UpdatePlan.candidates(local:pc,peers:[peer("studio",build:119),peer("gaming",os:"Windows 11 Pro",build:120),peer("lab",os:"Windows 11 Pro",build:121)],feedBuild:121)
+  XCTAssertEqual(all.map(\.status),[.available,.unknown,.available,.upToDate])
+  XCTAssertFalse(all[1].preselected);XCTAssertTrue(all[1].selectable)
+  // The Mac default is unchanged.
+  XCTAssertEqual(UpdatePlan.local(id:"me",name:"studio",version:nil,build:118,check:.upToDate(feedBuild:118)).platform,.mac)
+ }
  func testThisMacFollowsItsOwnCheck(){
   func local(_ c:UpdatePlan.LocalCheck)->UpdateCandidate{UpdatePlan.local(id:"me",name:"studio",version:"0.16.0",build:118,check:c)}
   XCTAssertEqual(local(.available(feedBuild:119)).status,.available)

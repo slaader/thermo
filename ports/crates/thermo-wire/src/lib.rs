@@ -21,6 +21,7 @@ pub mod frame;
 pub mod models;
 pub mod monitoring;
 pub mod readings;
+pub mod remote_process;
 pub mod remote_update;
 pub mod sample_rate;
 pub mod share_config;
@@ -36,6 +37,7 @@ pub use monitoring::{GpuProcessReading, GpuWindowReading, MemoryBreakdown, Trend
 pub use readings::{
     DiskSpace, DisksReply, MinuteRow, MinutesReply, Reading, ReadingCursor, SamplesReply,
 };
+pub use remote_process::{ProcessAction, SignalReply, SignalRequest, SignalState};
 pub use remote_update::{UpdateReply, UpdateState};
 pub use sample_rate::SampleRate;
 pub use share_config::ShareConfig;
