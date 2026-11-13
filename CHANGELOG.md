@@ -97,6 +97,12 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     (findings 13, 14, 15, rest of 8).
   - Pre-release development packages must be purged before installing the first public package
     (no migration from their recovery layouts; finding 12).
+- **Linux review round 4** (`Reports/ports/review-phase4-linux-round4-sol.md`; mapping in
+  `Reports/ports/phase4-linux-headless.md`, "Round 4 fixes"):
+  - Every `dpkg -i` of the updater runs under dpkg's frontend lock (`/var/lib/dpkg/lock-frontend`,
+    the lock apt takes), taken before the package's state is checked and held until dpkg exits
+    (`DPKG_FRONTEND_LOCKED=1`): a removal can no longer finish between the check and the install
+    and be undone (finding 16).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

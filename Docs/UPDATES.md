@@ -1164,6 +1164,18 @@ it in that same run (result `cancelled`). Without that, its journal was written 
 `rollback_incomplete` after the `prerm` had set it aside, with nothing left to recover it — and a
 later reinstall by hand was then "recovered" to the old build (seen on real dpkg).
 
+**dpkg's frontend lock** (review round 4, finding 16). Every `dpkg -i` of the updater (forward,
+rollback, undo, recovery) runs under `/var/lib/dpkg/lock-frontend`, the fcntl lock apt and dpkg take
+for a whole package operation. The updater takes it **before** it reads the package's state and
+holds it until dpkg has exited, and runs dpkg with `DPKG_FRONTEND_LOCKED=1` (dpkg(1): the frontend
+already holds it). A removal therefore either finished before the check (which sees it: nothing is
+installed, the run is cancelled) or waits until the install is done (`apt` reports the lock held by
+`thermo`, or waits with `-o DPkg::Lock::Timeout=…`) and then takes effect, and the run notices it
+afterwards. Before, the state was read first and dpkg took its lock only when it started, so a
+removal that finished in between — a preempted or delayed `dpkg` child — was reinstalled. The
+updater waits up to 300 s for the lock while another package operation runs. It is a classic POSIX
+record lock, like apt's, held only in the updater's own process.
+
 `prerm remove` needs no flag and no lock for this. As a documented best-effort courtesy it disarms
 a pending recovery at once (sets an unfinished journal aside, removes the marker and units, stops
 the timer); if it does not get to (an older package's script, a failure), the recovery cancels at
@@ -1288,7 +1300,11 @@ update is pending, after a rollback to an older package, and under update-lock c
 staying removed through the registered "boot" entry point and a later apply; a removal during an
 update's health check and during a recovery's (with the `prerm`'s cleanup lost, and done meanwhile)
 cancelled by that run, with no journal written back and a later reinstall left alone; and the
-unfinished dpkg states `iU`, `iF`, `iH` restored.
+unfinished dpkg states `iU`, `iF`, `iH` restored. Round 4: a removal racing an install (forward and
+recovery, remove and purge) with a test barrier right before the run's "dpkg" (after its state
+check; simulation only: `<root>/.thermo-sim-hold-dpkg`) and the harness taking the root's
+`lock-frontend` as apt does — install first: the removal must wait, then stays; removal first: the
+run waits, then is cancelled without installing.
 
 Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
 `exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now

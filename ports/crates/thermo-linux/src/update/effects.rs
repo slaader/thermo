@@ -1,6 +1,7 @@
 //! What the update transaction does to a Linux system ([`thermo_service::update::txn::Effects`]).
 //!
-//! Real (root): `dpkg -i --force-confold <store>/<deb>` (the package's maintainer scripts restart
+//! Real (root): under dpkg's frontend lock ([`FrontendLock`]), `DPKG_FRONTEND_LOCKED=1 dpkg -i
+//! --force-confold <store>/<deb>` (the package's maintainer scripts restart
 //! `thermo.service`), `systemctl start thermo.service`, a health check over dpkg's database,
 //! `systemctl show`, `/run/thermo/status.json` and the installed keys. Every command is an absolute
 //! path to a system binary, run with a cleared environment and stdin from /dev/null; the package is
@@ -189,9 +190,83 @@ pub fn dpkg_installed() -> Option<InstalledVersion> {
     }
 }
 
+/// Set while this process holds dpkg's frontend lock ([`FrontendLock`]).
+static HOLDING_FRONTEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// dpkg's frontend lock, `/var/lib/dpkg/lock-frontend` (simulation: the same path in the root):
+/// the fcntl write lock apt and dpkg take for a whole package operation. The updater holds it
+/// from its check of the package's state through its `dpkg -i`, which runs with
+/// `DPKG_FRONTEND_LOCKED=1` (dpkg(1): a frontend holds the lock) — so no other package operation
+/// can remove or replace the package between the check and the install (review round 4,
+/// finding 16). Released when dropped.
+///
+/// A classic POSIX record lock like apt's: closing *any* descriptor of the file in this process
+/// would release it, so [`dpkg_busy`] does not open the file while it is held.
+pub struct FrontendLock {
+    _file: std::fs::File,
+}
+
+impl FrontendLock {
+    /// Waits up to `wait` while another package operation holds it (`waiting` is told once).
+    pub fn acquire(
+        path: &Path,
+        wait: Duration,
+        waiting: &dyn Fn(&str),
+    ) -> Result<FrontendLock, String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+        if let Some(d) = path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o640)
+            .open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let deadline = Instant::now() + wait;
+        let mut told = false;
+        loop {
+            let mut fl: libc::flock = unsafe { std::mem::zeroed() };
+            fl.l_type = libc::F_WRLCK as _;
+            fl.l_whence = libc::SEEK_SET as _;
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &fl) } == 0 {
+                HOLDING_FRONTEND.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Ok(FrontendLock { _file: file });
+            }
+            let err = std::io::Error::last_os_error();
+            if !matches!(err.raw_os_error(), Some(libc::EAGAIN) | Some(libc::EACCES)) {
+                return Err(format!("{}: {err}", path.display()));
+            }
+            if !told {
+                waiting("waiting for dpkg's frontend lock (another package operation is running)");
+                told = true;
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "dpkg's frontend lock was still held by another package operation after {} s",
+                    wait.as_secs()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+impl Drop for FrontendLock {
+    fn drop(&mut self) {
+        HOLDING_FRONTEND.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// dpkg's frontend lock is held (apt or dpkg is running): `fcntl(F_GETLK)` on
-/// `/var/lib/dpkg/lock-frontend`.
+/// `/var/lib/dpkg/lock-frontend`. False while this process holds it itself.
 pub fn dpkg_busy() -> bool {
+    if HOLDING_FRONTEND.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::io::AsRawFd;
@@ -317,6 +392,24 @@ impl LinuxEffects<'_> {
                 PackageState::Unknown("unreadable simulated dpkg record".into())
             }
             None => PackageState::Removed("not installed".into()),
+        }
+    }
+
+    /// Simulation only, a test barrier: held right before "dpkg" runs — after the state check, the
+    /// point where a real `dpkg -i` child can be preempted before it takes dpkg's lock (review
+    /// round 4, finding 16) — while `<root>/.thermo-sim-hold-dpkg` exists (at most 60 s).
+    fn sim_barrier(&self) {
+        if !self.simulate() {
+            return;
+        }
+        let hold = self.s.layout.root.join(".thermo-sim-hold-dpkg");
+        if !hold.exists() {
+            return;
+        }
+        self.s.log("simulation: dpkg held at the test barrier");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while hold.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -496,12 +589,27 @@ impl Effects for LinuxEffects<'_> {
     }
 
     fn install(&self, package: &Path, _j: &Journal, step: &str) -> Result<(), String> {
+        // dpkg's frontend lock from the state check through dpkg (review round 4, finding 16):
+        // a removal either finished before (seen below) or waits until this install is done.
+        let _frontend = FrontendLock::acquire(
+            &self.s.layout.dpkg_frontend_lock(),
+            Duration::from_secs(300),
+            &|m: &str| self.log(m),
+        )
+        .map_err(|e| format!("{step}: {e}"))?;
         // Never undo a deliberate removal, also not one made while this run was between steps.
-        if let PackageState::Removed(why) = self.package_state() {
-            return Err(format!(
-                "{step}: the package was removed ({why}); a deliberate removal is never undone"
-            ));
+        match self.package_state() {
+            PackageState::Removed(why) => {
+                return Err(format!(
+                    "{step}: the package was removed ({why}); a deliberate removal is never undone"
+                ))
+            }
+            PackageState::Unknown(why) => {
+                return Err(format!("{step}: dpkg cannot be asked ({why})"))
+            }
+            _ => {}
         }
+        self.sim_barrier();
         if self.simulate() {
             let root = &self.s.layout.root;
             let mut c = command(DPKG_DEB);
@@ -524,6 +632,8 @@ impl Effects for LinuxEffects<'_> {
             .map_err(|e| e.to_string());
         }
         let mut c = command(DPKG);
+        // This process holds dpkg's frontend lock: dpkg must not try to take it again.
+        c.env("DPKG_FRONTEND_LOCKED", "1");
         c.args(["-i", "--force-confold"]).arg(package);
         let (ok, out, err) = run(c, Duration::from_secs(900))?;
         self.log_output(

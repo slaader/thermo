@@ -150,6 +150,10 @@ impl Layout {
     pub fn recovery_marker(&self) -> PathBuf {
         self.update_dir().join("recovery-needed")
     }
+    /// dpkg's frontend lock (`/var/lib/dpkg/lock-frontend`; simulation: inside the root).
+    pub fn dpkg_frontend_lock(&self) -> PathBuf {
+        self.p("/var/lib/dpkg/lock-frontend")
+    }
     /// Simulation only: what the simulated dpkg database says is installed.
     pub fn sim_installed(&self) -> PathBuf {
         self.p("/var/lib/thermo-sim/installed.json")

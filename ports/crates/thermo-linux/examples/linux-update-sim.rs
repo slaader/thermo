@@ -1198,6 +1198,160 @@ fn removal_during_a_running_transaction_is_cancelled() -> Result<(), String> {
     Ok(())
 }
 
+/// dpkg's frontend lock as apt takes it for a whole package operation (in the simulation root):
+/// `None` if someone else still holds it after `wait`.
+fn apt_lock(c: &Case, wait: std::time::Duration) -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let p = c.layout().p("/var/lib/dpkg/lock-frontend");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&p)
+        .unwrap();
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        let mut fl: libc::flock = unsafe { std::mem::zeroed() };
+        fl.l_type = libc::F_WRLCK as _;
+        fl.l_whence = libc::SEEK_SET as _;
+        if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLK, &fl) } == 0 {
+            return Some(f);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn log_len(c: &Case) -> usize {
+    std::fs::read(c.layout().log_file())
+        .map(|b| b.len())
+        .unwrap_or(0)
+}
+
+fn log_since(c: &Case, n0: usize) -> String {
+    let log = std::fs::read(c.layout().log_file()).unwrap_or_default();
+    String::from_utf8_lossy(log.get(n0..).unwrap_or_default()).to_string()
+}
+
+fn wait_log(c: &Case, n0: usize, needle: &str, secs: u64) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while !log_since(c, n0).contains(needle) {
+        if std::time::Instant::now() > deadline {
+            return Err(format!("the run never logged {needle:?}"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// The run as its own process (dpkg's lock is per process): an ordinary update through the
+/// installed CLI, or the retained runner's recovery entry point.
+fn spawn_run(c: &Case, recovery: bool) -> Result<std::process::Child, String> {
+    let l = c.layout();
+    let mut cmd = if recovery {
+        let mut x = Command::new(l.recovery_runner());
+        x.args(["update", "_recover"]);
+        x
+    } else {
+        let mut x = Command::new(l.cli());
+        x.args(["update", "--yes", "--timeout", "6"]);
+        x
+    };
+    cmd.args(["--simulate", "--prefix"])
+        .arg(&c.prefix)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())
+}
+
+/// Review round 4, finding 16: a deliberate removal racing one of the updater's installs (forward
+/// update and undo/recovery; remove and purge) never ends reinstalled. A test barrier holds the run
+/// right before its "dpkg" — after its state check, where a real `dpkg -i` child can be preempted
+/// before it takes dpkg's lock. Install first: the removal (apt) must find dpkg's frontend lock
+/// taken, wait, then happen and stay. Removal first (holding the lock): the run waits for the
+/// lock, then sees the removal and is cancelled without installing anything.
+fn removal_racing_an_install_is_serialized() -> Result<(), String> {
+    use std::time::Duration;
+    for (install_first, recovery, purged) in [
+        (true, false, false),
+        (true, true, true),
+        (false, false, true),
+        (false, true, false),
+    ] {
+        let label = format!(
+            "{} first, {}, {}",
+            if install_first { "install" } else { "removal" },
+            if recovery { "recovery" } else { "update" },
+            if purged { "purge" } else { "remove" }
+        );
+        let c = Case::new(&format!(
+            "race-{}{}{}",
+            install_first as u8, recovery as u8, purged as u8
+        ));
+        c.install_initial(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.18.0", 101));
+        let l = c.layout();
+        if recovery {
+            let o = ApplyOptions {
+                faults: Faults::parse("crash-after:install").unwrap(),
+                ..opts()
+            };
+            run::apply(&c.settings(), &o, &quiet);
+        }
+        let n0 = log_len(&c);
+        let hold = l.root.join(".thermo-sim-hold-dpkg");
+        let mut child;
+        if install_first {
+            std::fs::write(&hold, "").unwrap();
+            child = spawn_run(&c, recovery)?;
+            wait_log(&c, n0, "dpkg held at the test barrier", 60)?;
+            // apt starts the removal now.
+            let lock = apt_lock(&c, Duration::ZERO);
+            let waited = lock.is_none();
+            if let Some(lock) = lock {
+                remove_deliberately(&c, purged); // nothing stopped it: the gap of finding 16
+                drop(lock);
+            }
+            let _ = std::fs::remove_file(&hold);
+            if waited {
+                let lock = apt_lock(&c, Duration::from_secs(60))
+                    .ok_or(format!("{label}: dpkg's lock was never released"))?;
+                remove_deliberately(&c, purged);
+                drop(lock);
+            }
+            child.wait().map_err(|e| e.to_string())?;
+            stays_removed(&c, &label)?;
+            check(
+                waited,
+                &format!("{label}: the removal had to wait for the run's dpkg lock"),
+            )?;
+        } else {
+            let lock = apt_lock(&c, Duration::ZERO).ok_or("dpkg lock busy")?;
+            child = spawn_run(&c, recovery)?;
+            let waited = wait_log(&c, n0, "waiting for dpkg's frontend lock", 30);
+            remove_deliberately(&c, purged);
+            drop(lock);
+            child.wait().map_err(|e| e.to_string())?;
+            waited.map_err(|e| format!("{label}: {e}"))?;
+            check(
+                !log_since(&c, n0).contains("dpkg-deb -x"),
+                &format!("{label}: cancelled without installing anything"),
+            )?;
+        }
+        stays_removed(&c, &label)?;
+        check(
+            !l.journal().exists(),
+            &format!("{label}: no journal written back"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Review round 3: partial dpkg states and a wrong installed version are the updater's own
 /// unfinished work: recovery restores them.
 fn partial_dpkg_states_are_restored() -> Result<(), String> {
@@ -1615,6 +1769,10 @@ fn main() {
         (
             "removal while an update or its recovery runs is cancelled by that run",
             removal_during_a_running_transaction_is_cancelled,
+        ),
+        (
+            "removal racing an install: serialized by dpkg's frontend lock, never reinstalled",
+            removal_racing_an_install_is_serialized,
         ),
         (
             "partial dpkg states (iU, iF, iH) are restored",
