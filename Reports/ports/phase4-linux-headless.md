@@ -1,6 +1,7 @@
 # Phase 4 — Thermo for Linux, headless v1
 
-Status: **implemented and verified on the test container, committed** on the worktree branch
+Status: **implemented and verified on the test container, committed; review round 1 fixed** (see
+"Round 1 fixes" at the end) on the worktree branch
 `t3/linux-headless-deb` (base `main` at `cb8c47f`, Release 0.17.1 build 120). Not pushed, not tagged,
 nothing published or uploaded; the real feed and the production keys were never used. Version and
 build are unchanged (no release in this phase).
@@ -199,3 +200,59 @@ on a real host the unit applies as written (not verified on bare metal).
   overrides it).
 * The test container keeps the dev package (build 120, throwaway update key) installed with the account
   `macview`; `/srv/thermo-feed` and `~/debs` hold the test feed and packages.
+
+## Round 1 fixes
+
+Review: `Reports/ports/review-phase4-linux-sol.md` (Codex GPT-6.1 Sol, 4 P1 + 3 P2, cherry-picked as
+`f39160b`). All seven findings were accepted; none is disputed. Each fix follows the review-round
+convention: a regression test that failed before the fix (run and observed failing first), the
+minimal source fix, and `Docs/UPDATES.md` (Linux) / `Docs/LINUX-INSTALL.md` / `CHANGELOG.md`
+`[Unreleased]` in the same commit.
+
+| # | Finding | Test (failed before the fix: observed) | Fix | Commit |
+| --- | --- | --- | --- | --- |
+| 1 P1 | Repairing a damaged rollback cache kept the damaged bytes | sim **"damaged rollback cache is repaired before an update"** (seed 100, damage it, unhealthy 102 → must roll back, exit 13). Before: `rollback_incomplete` 16, 102 left installed, "stored package of build 100 was modified". Unit `update::store::tests::put_replaces_a_damaged_entry_with_the_verified_download` | `Store::put` keeps an entry only if its **bytes** verify, otherwise replaces it atomically (aside → rename in → remove); `seed()` re-verifies the retained package before the update counts as rollback-safe | `77404bd` |
+| 2 P1 | No automatic recovery of an interrupted update | sim **"interrupted update recovered by the boot/failure entry point, not a manual call"**: crash after `install` and after `undo-install`, new daemon and new CLI both unlaunchable; runs the shipped `thermo-update-recover.service`'s own `ExecStart` when its conditions hold. Before: the remote request answered `upToDate`; no runner or marker existed | Before changing anything: root-owned copy of the CLI at `/var/lib/thermo-update/bin/thermo-recover` + durable `recovery-needed` marker (cleared only when terminal and policy saved). New `thermo-update-recover.service` (`update _recover`: lock, wait for dpkg, recover only) started by `thermo-update-recover.timer` (boot + every 5 min) and by `OnFailure=` of `thermo-update.service`. A pending journal makes a remote request answer `busy` and trigger the root side, which recovers first | `ac512fe` |
+| 3 P1 | A terminal journal could lose its quarantine | sim **"terminal journal keeps its quarantine (crash or failed policy write)"**: Linux-only hooks `crash-after:policy` (after a failed-health undo and after a manual rollback) and `fail:policy-write`. Before: 101 offered as `available` after the crash | The last journal's terminal policy is applied again (idempotent, under the policy lock; in memory for unprivileged readers) before every offer evaluation, at recovery and before a rollback; `finish()` reports a failed write, which blocks a new transaction until the policy can be saved | `39fd2ca` |
+| 4 P1 | An unreadable remote-update opt-out enabled remote installs | sim **"remote opt-out fails closed (unreadable/invalid conf), unattended honours it"**: unreadable (0000), oversized, non-UTF-8, invalid value; `--unattended` with readable `remote-updates = no`; manual apply. Before: unreadable opt-out answered `started` and wrote the trigger. Unit `update::config::tests::settings_from_a_simulation_root` | Absent file = defaults; present but unreadable/unparsable (incl. a value that is neither yes nor no) = `config_problem`, remote updates refused with the reason; `apply --unattended` enforces `remote-updates` as root; manual apply unaffected; `thermo doctor` check | `5821f71` |
+| 5 P2 | Offlining one CPU suppressed every CPU reading | `thermo-sys linux::collector::tests::cpu_offline_and_online_rebuild_the_topology` (0,6,11,21 → 0,11,21 → back), `thermo-linux daemon::tests::cpu_set_change_reaches_the_model`. Before: no topology change reported, model kept 2 cores | The collector rebuilds the topology for the CPUs `/proc/stat` lists, re-baselines (no zero-filling) and reports the change; the daemon passes it to `HostModel` (new session); `HostModel::set_topology` also resets when the groups change at an equal count | `d05e9d9` |
+| 6 P2 | Process names/details stale across `exec()` | `thermo-sys linux::collector::tests::exec_refreshes_name_and_details_but_keeps_identity` (comm `sh` → `database`, exe link changed, details enabled later). Before: `exe` stayed `None` once details were enabled (and, per the review's reproduction, the name stayed `sh`) | Name and executable refresh when `comm` changes; user = owner of `/proc/<pid>` (effective uid, one `stat` per process per scan); details fetched when enabled later; identity and CPU baseline unchanged. Limitation: an `exec` of a binary with the same 15-character `comm` and the same owner is not detected until the process restarts | `c2c37b8` |
+| 7 P2 | RAPL `psys` counted as CPU-package power | `thermo-sys linux::power::tests::psys_and_children_are_not_cpu_package_power` (package-0 50 W, package-1 30 W, psys 75 W, child core 10 W). Before: 155 W "CPU package" | Package zones = top level **and** named `package-N`; `psys` ("RAPL psys (platform)") and child zones are extra readings | `bf201af` |
+| — | Example name collision after the merge | `cargo build --examples` no longer warns | thermo-linux's example is now `linux-update-sim` (`Tools/test-update-sim-linux.sh` updated) | `2eec49b` |
+
+Also in `ac512fe`: the simulation's `Case` stops its daemon on drop, so a case that fails early
+leaves no process behind. An earlier pre-fix run had left four such fixture daemons in the
+container; they were killed by their exact simulation-root command line.
+
+### Round 1 verification (2026-11-13)
+
+* Mac: `cargo test --no-fail-fast --workspace` **292 pass** (287 + 5 new), clippy `-D warnings`
+  and `cargo fmt --check` clean; `Tools/test-publish-linux-release.sh` **20/20**.
+* Container (native, workspace minus `thermo-app`): `cargo fmt --check` and clippy `-D warnings`
+  clean, **269 tests pass** (264 + 5); `cargo build --examples` without the name-collision warning;
+  `Tools/test-update-sim-linux.sh` **16/16** (12 + 4 new cases), no simulated daemon left behind.
+* Final container state: purged (the new timer and service, the runner, `/var/lib/thermo-update`,
+  `/etc/thermo` and the user removed), the round-1 package 0.17.1-120 (throwaway update key)
+  installed fresh with the default `update.conf`, `thermo doctor` 13 ok (warnings: no account
+  before `macview` was added again; firewall not checked); the Mac's Swift `thermo hosts login
+  --test` connects.
+* Packages 120 and 121 rebuilt from the fixed tree (`--dev`, throwaway key), lintian clean, 120
+  reinstalled: `thermo-update-recover.timer` enabled and active; idle overhead unchanged at
+  **0.217 %** of one core, 5.1 MB RSS (the per-process `stat` of finding 6 is not measurable).
+* **Real interrupted update, timer only**: `sudo thermo update` 120 → 121 killed with SIGKILL right
+  after dpkg installed 121 (phase `installed`). dpkg listed 121, the marker existed, and the runner
+  was the 120 CLI (different from the installed 121 one). Nothing was invoked by hand. At 13:40:10 the
+  timer started `thermo-update-recover.service`, which ran `thermo-recover update _recover`: undo,
+  dpkg reinstalled 120, health check passed, `aborted`, marker cleared, unit "Deactivated
+  successfully".
+* **Real interrupted update, remote**: the same kill (phase `started`), then `update` from the Mac
+  (`mac_interop --update`). The 121 daemon answered `busy` ("an interrupted update is being
+  recovered first"); `thermo-update.service` recovered (undo to 120) and then installed 121 cleanly
+  (13:40:43 → 13:41:00).
+* **Real opt-out**: `/etc/thermo/update.conf` made 0600 → the Mac's `update` got `disabled`
+  ("…: Permission denied (os error 13); remote updates are refused until it is readable and valid");
+  no trigger written; `thermo doctor` FAIL for update.conf; restored to 0644.
+* `systemd-analyze verify` of `thermo-update-recover.service` notes that its `ExecStart` binary does
+  not exist on a host that has never updated. This is expected: the runner is created before the
+  first update, and `ConditionFileIsExecutable=` skips the unit until then (the journal shows "skipped,
+  unmet condition").
