@@ -7,6 +7,30 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 
 ## [Unreleased]
 
+### Linux (headless v1, not yet released)
+- **Thermo for Linux, headless** (Docs/LINUX-INSTALL.md, `Reports/ports/phase4-linux-headless.md`):
+  a Debian package (`ports/installer/linux/build-deb.sh`, plain `dpkg-deb`, lintian clean) with the
+  daemon `thermod` as the hardened systemd service `thermo.service` running as the system user
+  `thermo`. It samples per-core load (`/proc/stat`), processes (`/proc/<pid>/stat`, birth = start
+  time in Unix µs), memory, mounted file systems, hwmon temperatures and fans (k10temp/coretemp, NVMe,
+  SATA drives, DDR5, amdgpu), amdgpu load and VRAM, and power only where a measured source is
+  readable (RAPL is root-only on current kernels; an APU's amdgpu PPT is reported as package power,
+  never as GPU power). It serves the same TLS share protocol on 49286 as the Mac and Windows: Macs
+  sign in with `thermo hosts login`, Home Hub polls `samples`/`minutes`/`disks`. 1 Hz idle, 4 Hz
+  while a viewer watches live (0.22 % / 0.78 % of one core measured). Remote quit is not offered.
+- **`thermo` on Linux**: `status`, `doctor`, `sensors`, `disks`, `accounts`, `samples`, `minutes`,
+  `hosts login --test`, `update check|apply|rollback|status` with the documented exit codes; as root it
+  becomes the `thermo` user before touching the daemon's private data.
+- **Linux updater**: the signed feed `<feed>/linux/` (product `cz.sgdovin.Thermo.linux`, platform
+  `linux-x64`, `.deb`, minimum glibc), installed by `sudo thermo update` with dpkg, health check,
+  automatic rollback and quarantine on the shared journaled transaction. Another computer's "Update
+  all" reaches a root install only through `thermo-update.path` → `thermo-update.service`, which uses
+  the system feed and keys and nothing from the daemon. `Tools/publish-linux-release.sh` (+ test) and
+  `Tools/test-update-sim-linux.sh` (12 cases incl. a crash after every step).
+- Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
+  `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
+  on Linux through `/usr/bin/curl`.
+
 ### Windows port (not yet released)
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through

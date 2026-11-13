@@ -79,9 +79,13 @@ ports/                              Cargo workspace (Windows + Linux)
 | Updates | signed envelope + `thermo-update-root` | same envelope + Ed25519 keys; the **service** is the root-installer equivalent: it copies the downloaded MSI into a SYSTEM-only directory, verifies SHA-256 and signature there, then runs `msiexec` — nothing user-writable runs as SYSTEM | Keys in `%ProgramFiles%\Thermo\keys` (admin-only). Feed on GitHub Releases. |
 | CLI | `thermo` | `thermo.exe` on PATH (installer adds it) | Same exit codes; `update` codes 11/17 map to "service missing / not running". |
 
-Linux mapping (later phase): `/proc/stat`, `/proc/<pid>/stat`, `sched:sched_switch` via perf_event or
-eBPF (root, on demand), hwmon (`k10temp`, `amdgpu`, `nvme`), RAPL powercap, systemd unit +
-`AppIndicator` tray.
+Linux mapping — **headless v1 implemented** (2026-11-13, [LINUX-INSTALL.md](LINUX-INSTALL.md),
+`Reports/ports/phase4-linux-headless.md`): `thermo-sys/src/linux` (`/proc/stat` counters,
+`/proc/<pid>/stat`+`statm`, `/proc/meminfo`, mountinfo + `statvfs`, hwmon `k10temp`/`coretemp`/`nvme`/
+`drivetemp`/`spd5118`/`amdgpu`, amdgpu sysfs, RAPL powercap where readable), `thermo-linux`
+(`thermod` = collector + share server as `thermo.service`, the dpkg updater), `ports/installer/linux`
+(.deb). Later: `sched:sched_switch` via eBPF (root helper, on demand) for the per-core breakdown by
+app, NVIDIA (NVML), per-process GPU (DRM fdinfo), a desktop GUI (Tauri + `AppIndicator` tray), arm64.
 
 ## Phases
 

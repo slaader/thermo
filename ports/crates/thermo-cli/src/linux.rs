@@ -470,6 +470,22 @@ pub fn read_sample() -> thermo_sys::model::Sample {
     c.sample()
 }
 
+/// `thermo sensors` rows on Linux: the shared rows with Linux terms.
+pub fn sensors_rows(s: &thermo_sys::model::Sample) -> Vec<Vec<String>> {
+    crate::mapping::sensors_rows(s)
+        .into_iter()
+        .map(|mut r| {
+            if r.first().is_some_and(|k| k == "Page file in use") {
+                r[0] = "Swap in use".into();
+            }
+            for c in r.iter_mut() {
+                *c = c.replace("(no Windows equivalent)", "(no Linux equivalent)");
+            }
+            r
+        })
+        .collect()
+}
+
 /// `thermo sensors --json` on Linux: the Mac keys plus a "linux" section.
 pub fn sensors_json(s: &thermo_sys::model::Sample) -> Value {
     let mut v = crate::mapping::sensors_json(s, Some(thermo_linux::privileges::euid() == 0));

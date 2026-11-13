@@ -4,7 +4,7 @@
 # It installs only a validly signed, newer, non-quarantined build (Docs/UPDATES.md, "Linux").
 [Unit]
 Description=Thermo update (requested by another computer)
-Documentation=file:///usr/share/doc/thermo/README.Debian
+Documentation=man:thermo(1) file:///usr/share/doc/thermo/README.Debian.gz
 After=network-online.target
 Wants=network-online.target
 

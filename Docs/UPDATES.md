@@ -1023,3 +1023,159 @@ restarted once) and an undo whose journal cannot be written (an app of an unjour
 told), each also with the listed app replaced by one in another session with its recycled pid (never
 told on the saved entry). `update::apps` has the same replacement test against the service's real
 registry (Windows).
+
+## Linux
+
+Thermo for Linux (headless v1, [LINUX-INSTALL.md](LINUX-INSTALL.md)) updates from the same kind of
+signed feed with the same rules: one `stable` channel, the same Ed25519 release keys, builds strictly
+increasing, stale-feed floor, byte caps, quarantine, health check and automatic rollback, the same
+journaled transaction (`thermo_service::update::txn`, shared with Windows). What changes is the
+installer: **`dpkg` run by root**. Code: `ports/crates/thermo-linux/src/update/` (`config`, `store`,
+`effects`, `run`), the manifest in `ports/crates/thermo-wire/src/updates_linux.rs`.
+
+### Threat model (Linux)
+
+| Actor | Can | Cannot |
+| --- | --- | --- |
+| Network / feed host | withhold updates; serve garbage (rejected; caps cut off oversize responses); replay an older signed release (refused: builds must increase, `stale-feed`) | make root install anything not signed with a key in `/usr/share/thermo/keys/UpdatePublicKeys.txt` (root-owned, not group/other-writable — checked) |
+| The daemon's user `thermo` (or whoever took over the daemon) | everything the daemon can: read the feed, write `/var/lib/thermo/update-request`, which makes `thermo-update.path` start `thermo-update.service` | choose what root does: the oneshot runs `/usr/bin/thermo update apply --unattended`, which uses only the system feed (`/etc/thermo/update.conf`, `/usr/share/thermo/update-feed.txt`) and the package's keys, never reads the request file, and installs only a validly signed, newer, non-quarantined build. The trigger is rate-limited (`TriggerLimitBurst=3` per 60 s) and the update lock serializes runs. Worst case: installing the offered signed build earlier, or denial of service |
+| Another local user | run `thermo update check`, read the daemon's status and the updater's public state (journal, policy, last check/run; 0644) | install, roll back or recover: those need root (exit 11, nothing changed); read the kept packages (`store/` is root 0700) or the daemon's private data (`/var/lib/thermo`, thermo-only) |
+| An administrator (sudo) | anything (`sudo thermo update`, editing `update.conf`, installing any `.deb`) | out of scope |
+| Holder of the release private key | sign a release; every host installs it **as root** (maintainer scripts) | hence the key stays in the build Mac's Keychain ([Signing key](#signing-key)); the same key signs Mac, Windows and Linux releases |
+| A paired host or account consumer | ask this host to run its own update (`update` request, ≤ 1 per 20 s, answered by the daemon); learn its version | choose the version, feed or keys; get past `remote-updates = no` |
+
+**Nothing user-writable is executed as root.** `/usr/bin/thermo` is root-owned; it downloads into
+`/var/lib/thermo-update/incoming` (root 0700) with the signed size as the cap, verifies size, SHA-256
+and the package's own `Package`/`Version`/`Architecture` (`dpkg-deb -f`), moves it into the store
+(root 0700), re-verifies it there before every use, and hands exactly that file to `/usr/bin/dpkg -i
+--force-confold`. Every command is an absolute path with a cleared environment (`PATH`, `LANG`,
+`DEBIAN_FRONTEND` only) and stdin from `/dev/null`; https downloads use `/usr/bin/curl -q` (no
+`.curlrc`), https only, also for redirects. While a transaction runs the process ignores SIGHUP,
+SIGINT and SIGTERM, so a dropped SSH session cannot leave dpkg half done.
+
+Cross-platform confusion is structural: product `cz.sgdovin.Thermo.linux`, platform `linux-x64`,
+`package: thermo`, `architecture: amd64`, a `.deb` URL; a Mac or Windows manifest never decodes as
+Linux and the other way round (tests in `updates_linux.rs`).
+
+### Feed and manifest (Linux)
+
+Default feed: `Config/UpdateFeedURL.txt` + `/linux/` (today
+`https://mini-server.home.sgdovin.xyz/thermo/updates/linux/`), installed as
+`/usr/share/thermo/update-feed.txt`; `feed = <url>` in `/etc/thermo/update.conf` (a conffile, kept
+across upgrades) overrides it, `--feed` overrides both for one command. `https://` or `file://`.
+
+```
+<feed>/linux/stable.json                                  signed envelope (the only mutable file)
+<feed>/linux/releases/<build>/thermo_<v>-<build>_amd64.deb immutable
+<feed>/linux/releases/<build>/stable.json                 immutable copy (seeds the rollback store)
+```
+
+```json
+{ "schema": 2, "product": "cz.sgdovin.Thermo.linux", "platform": "linux-x64", "channel": "stable",
+  "version": "0.18.0", "build": 121, "minimumOS": "2.34", "package": "thermo", "architecture": "amd64",
+  "url": "releases/121/thermo_0.18.0-121_amd64.deb", "sha256": "…", "size": 2088272,
+  "keys": ["…"], "source": {"revision": "<git SHA>", "dirty": false}, "notes": "…",
+  "publishedAt": "2026-11-13T12:00:00Z" }
+```
+
+`minimumOS` is the lowest **glibc** the binaries need (the highest non-weak `GLIBC_x.y` version
+need, from the build receipt), compared with `gnu_get_libc_version()`; an older system gets
+`requires-newer-glibc`. The package cap is 128 MiB. The Debian version is `<semver>-<build>`, which
+dpkg orders exactly as Thermo does.
+
+### Flow (Linux)
+
+* `thermo update check` (any user): fetch the envelope (64 KiB cap), verify with the installed keys,
+  evaluate (exit 10 available, 0 nothing to do, 12 inconsistent or stale). As root it also records
+  `last-check.json` and raises the stale-feed floor (locked read-modify-write of `policy.json`).
+* `sudo thermo update` / `update apply`: not root → exit 11, nothing changed. Take `update.lock`
+  (held → 5), recover an interrupted transaction first, check, make sure the store has a verified
+  package of the **installed** build (else download `releases/<installed>/stable.json` and its
+  `.deb`; without one the update is refused unless `--allow-no-rollback`), download and store the
+  new package, then run the transaction. `--allow-quarantined` retries a quarantined build.
+* `sudo thermo update rollback [--to <build>] --yes`: reinstall a kept package (newest below the
+  installed build; rolling forward needs `--to`); a finished manual rollback quarantines the build
+  rolled back from.
+* `thermo update status`: feed, keys, glibc, last check and run, pending journal, kept packages
+  (root only), quarantine; as root it first recovers an interrupted transaction (exit 16 while a
+  rollback stays incomplete).
+* **Remote** (another computer's "Update all"): the daemon checks the feed itself (unprivileged)
+  and answers `upToDate`, `refused` (quarantined, stale, downgrade, glibc), `disabled`
+  (`remote-updates = no`), `unconfigured`, `busy` (the update lock is held) or — for an installable
+  newer build — writes `/var/lib/thermo/update-request` and answers `started`. `thermo-update.path`
+  (`PathChanged=`) starts `thermo-update.service` (root oneshot, `TimeoutStartSec=20min`), which runs
+  `thermo update apply --unattended` from scratch. The daemon is restarted by the package and the
+  viewer reconnects to the new build.
+
+### Transaction and health check (Linux)
+
+The Windows transaction and journal (`txn::Transaction`, `journal.json` in
+`/var/lib/thermo-update`), with Linux effects: there are no app instances to stop (headless);
+`install` = `dpkg -i --force-confold <store>/<build>/thermo_….deb` (the package's `postinst` runs
+`systemd-sysusers`, `daemon-reload` and `deb-systemd-invoke restart thermo.service`); `uninstall`
+(only the downgrade fallback, which dpkg normally does not need) = `dpkg --remove thermo` (not purge);
+`start_service` = `systemctl start thermo.service`. Recovery waits while dpkg's frontend lock is held
+(apt running). Every phase is durable before the next step; recovery inspects what dpkg reports as
+installed, so every step is idempotent.
+
+**Health check** (default 60 s, `--timeout`): dpkg reports exactly the new `<version>-<build>` as
+installed (`ii`); `thermo.service` is `active/running`; `/run/thermo/status.json` comes from the
+service's `MainPID`, names the new version and build and is at most 10 s old; the installed keys
+file equals the manifest's keys. After the first pass it checks again 3 s later with the same pid (a
+crash loop does not pass). A failure undoes the transaction (reinstall the kept previous package,
+health-check it) and quarantines the build (exit 13).
+
+### Publishing (Linux, build Mac)
+
+```sh
+# on Debian 12 (or CI), from the release commit (clean tree):
+ports/installer/linux/build-deb.sh                     # Build/linux/thermo_<v>-<b>_amd64.deb + .receipt.json
+# on the build Mac, same commit:
+Tools/publish-linux-release.sh --deb thermo_<v>-<b>_amd64.deb   # signs with the Keychain key
+Tools/publish-linux-release.sh --deb … --dry-run --key-file <throwaway> --out <dir>
+Tools/test-publish-linux-release.sh                    # 20 refusal/acceptance cases, throwaway clone
+```
+
+The publisher mirrors the Windows one: clean tree, final semver, version and build strictly greater
+than every tag and the Linux feed, a `## [version]` CHANGELOG entry, the file is a Debian package
+(`!<arch>` + `debian-binary` 2.0) whose control file is `thermo <version>-<build> amd64`, the
+receipt (revision = HEAD, clean, version, build, SHA-256, `minimumGlibc`), manifest keys =
+`Config/UpdatePublicKeys.txt` with signer overlap against the previous Linux release, and the Rust
+client's own `thermo update _validate-feed` accepts the staged release before anything is written.
+It never uploads; it prints the two rsync commands (`linux/releases/` first, `linux/stable.json` last).
+
+### Testing without touching the installation (Linux)
+
+`--simulate --prefix <dir>` (dedicated directory with `.thermo-simulation-root`, not `/`, `$HOME` or
+inside a system location): the whole layout lives under `<dir>/sys` — the keys, `update.conf`, the
+updater's state and store, the daemon's status file. "dpkg" is `dpkg-deb -x` into `<dir>/sys` plus a
+recorded version (maintainer scripts never run), "systemd" is the package's own
+`usr/libexec/thermo/thermod --simulate-root <dir>/sys` started detached as the calling user. Hooks
+(simulation only): `--test-inject crash-after:<step>|fail:<step>`, `--test-fail-health`.
+
+```sh
+Tools/test-update-sim-linux.sh            # on Debian/Ubuntu as a normal user; [<case substring>]
+```
+
+`ports/crates/thermo-linux/examples/update-sim.rs` builds synthetic packages with `dpkg-deb`
+(their `thermod` is a shell script: healthy, reporting a wrong build, crashing), signs a `file://`
+feed with throwaway keys and runs, each in its own root: check codes; the happy path with seeding
+the rollback package, a manual rollback (quarantine) and an explicit roll-forward; health failures
+(wrong build, crash on start, keys differing from the manifest) → rolled back (13) and quarantined;
+refusals before any change (untrusted signer, SHA-256, byte cap, a package whose control file lies, a
+Windows manifest; feed missing 14, no keys 15); stale feed (12); no rollback package (refused, then
+`--allow-no-rollback`); the update lock (5); the remote request (`upToDate`, `started` + request file,
+`disabled`); a crash after every step (journal, stop-apps, install, start, health, commit,
+undo-install, undo-start) recovered by `update status`; prefix rules; and a real `apply` as a normal
+user (11, nothing changed).
+
+Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
+`exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now
+started with default dispositions (`effects::start_sim_daemon`). The real daemon is started by
+systemd and never inherits them.
+
+Verified for real on the Debian 13 test container (2026-11-13, throwaway keys, `file://` feed under
+`/srv/thermo-feed`): a remote `update` from the Mac installed 0.17.1 (120) → 0.18.0 (121) through
+`thermo-update.path` in ~12 s (seeded 120, dpkg, health check, commit); `sudo thermo update rollback
+--yes` restored 120 and quarantined 121; `sudo thermo update` then refused 121; `--allow-quarantined`
+installed it again.

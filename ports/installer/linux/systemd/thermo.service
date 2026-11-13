@@ -4,7 +4,7 @@
 # Reports/ports/phase4-linux-headless.md for the privilege of each source.
 [Unit]
 Description=Thermo monitor (collector and share server on TCP 49286)
-Documentation=man:thermo(1) file:///usr/share/doc/thermo/README.Debian
+Documentation=man:thermo(1) man:thermod(8) file:///usr/share/doc/thermo/README.Debian.gz
 After=network-online.target
 Wants=network-online.target
 

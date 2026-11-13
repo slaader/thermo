@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct SharingStatus {
     pub enabled: bool,
     pub listening: bool,
@@ -22,8 +22,10 @@ pub struct SharingStatus {
     pub last_error: Option<String>,
 }
 
+/// Missing fields read as defaults: a status written by an older or newer daemon still loads (the
+/// health check compares pid, version, build and freshness only).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DaemonStatus {
     pub schema: u32,
     pub version: String,

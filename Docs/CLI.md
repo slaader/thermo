@@ -163,6 +163,39 @@ service keeps (at most 3) instead of a single previous copy, with the same roll-
 `update _validate-feed` (every OS; publish-windows-release.sh), `update _sim-app` (simulation),
 test hooks `--test-inject`, `--test-fail-health`, `--test-health-delay` (simulation only).
 
+### Linux (`/usr/bin/thermo`, headless v1)
+
+The same command tree and codes ([LINUX-INSTALL.md](LINUX-INSTALL.md)). `status` and `doctor` read
+systemd (`thermo.service`, `thermo-update.path`), `/run/thermo/status.json` and dpkg; `sensors` and
+`disks` read the Linux collector in-process (`sensors --json` has the Mac keys plus a `linux`
+section); `update …` is the dpkg updater ([UPDATES.md](UPDATES.md#linux)). Commands that read or
+change the daemon's private data (`accounts`, `sharing`, `hosts`, `samples`, `minutes`) need `sudo`:
+as root the CLI becomes the `thermo` user before touching any file; another user gets exit 1 with a
+hint. Pairing changes that write `config.json` exit 5 while `thermo.service` runs (it holds
+`instance.lock`, like the app on the Mac and Windows).
+
+| Code | Linux meaning |
+| --- | --- |
+| 10 | `update check`: a newer build is available |
+| 11 | `update apply/rollback` need root: rerun with `sudo`; nothing was changed (`update status` as a normal user only reports a pending transaction; as root it recovers it) |
+| 12 | Verification failed: envelope signature (with `/usr/share/thermo/keys/UpdatePublicKeys.txt`), product/platform/package/architecture, size/SHA-256 or byte cap of the `.deb`, its control fields, or a stale (replayed) feed |
+| 13 | The new build failed its health check (dpkg version, `thermo.service` running it, fresh status from the service's pid, keys) and the previous package was reinstalled |
+| 14 | The feed or the package could not be fetched (https through `/usr/bin/curl`) |
+| 15 | Not configured: no feed URL or no valid trusted key file (root-owned, not group/other-writable) |
+| 16 | A rollback or recovery ran but the installed build could not be verified; it stays pending, `sudo thermo update status` retries it |
+| 17 | not used on Linux (a stopped `thermo.service` does not block an update: the update starts it) |
+
+Linux commands: `thermo update [apply] [--feed <url>] [--timeout <s>] [--allow-quarantined]
+[--allow-no-rollback] [--unattended]`, `thermo update check [--feed <url>] [--allow-quarantined]`,
+`thermo update rollback --yes [--to <build>] [--timeout <s>] [--allow-no-rollback]`, `thermo update
+status`, all with `--json` and `--simulate --prefix <dir>` (hooks `--test-inject`, `--test-fail-health`).
+`--unattended` marks the run that `thermo-update.service` starts for another computer's request.
+`--open`, `--no-wait` and `--no-detach` are accepted and change nothing (the transaction runs in the
+calling process, shielded from SIGHUP/SIGINT/SIGTERM). Not available on Linux (exit 2): `hosts add`
+(SSH onboarding), `widgets reload`, `debug askpass-self-test`, the hidden Mac/Windows-only `update
+_install-local`, `_run`, `_sim-app`. `update _validate-feed` accepts Linux envelopes on every OS
+(`Tools/publish-linux-release.sh`).
+
 ## Examples
 
 ```sh

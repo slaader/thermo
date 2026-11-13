@@ -21,7 +21,7 @@ Jedno repo, jedna verze a jedno číslo buildu pro všechny platformy (`Config/V
 | --- | --- | --- | --- | --- |
 | macOS (Apple Silicon) | `Sources/` (Swift) | `Tools/install-local.sh`, `Tools/build-app.sh` | `Tools/publish-release.sh` | `<feed>/stable.json` (kořen, kvůli starším Macům) |
 | Windows 11 x64 | `ports/` (Rust + Tauri) | `ports/installer/` (MSI, služba `ThermoCollector`), [Docs/WINDOWS-INSTALL.md](Docs/WINDOWS-INSTALL.md) | `Tools/publish-windows-release.sh` | `<feed>/windows/stable.json` |
-| Linux (Debian/Ubuntu), bez GUI | `ports/` (Rust) | připravuje se: `.deb` se službou systemd | připravuje se | `<feed>/linux/stable.json` |
+| Linux (Debian 12+/Ubuntu 22.04+, amd64), bez GUI | `ports/` (Rust: `thermo-linux`, `thermo-sys` Linux) | `ports/installer/linux/build-deb.sh` (`.deb`, služba systemd `thermo.service`), [Docs/LINUX-INSTALL.md](Docs/LINUX-INSTALL.md) | `Tools/publish-linux-release.sh` | `<feed>/linux/stable.json` |
 
 Architektura portů: [Docs/PORTS.md](Docs/PORTS.md), distribuce: [Docs/GITHUB-DISTRIBUTION.md](Docs/GITHUB-DISTRIBUTION.md).
 

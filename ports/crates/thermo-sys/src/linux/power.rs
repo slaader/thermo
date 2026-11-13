@@ -221,6 +221,14 @@ mod tests {
         std::fs::write(z.join("energy_uj"), "1000000\n").unwrap();
         let (p, _) = r.read(4_000_000_000);
         assert!((p.ok().unwrap().watts - 2.0).abs() < 1e-9);
+        // Root-only counter (0400 since Linux 5.10): unavailable with that reason, never 0 W.
+        if unsafe { libc::geteuid() } != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(z.join("energy_uj"), std::fs::Permissions::from_mode(0o000))
+                .unwrap();
+            let (p, _) = r.read(5_000_000_000);
+            assert!(p.reason().unwrap().contains("root only"), "{p:?}");
+        }
         drop(dir);
     }
 

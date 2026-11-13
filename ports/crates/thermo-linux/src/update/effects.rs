@@ -305,10 +305,16 @@ impl LinuxEffects<'_> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        // The updater ignores SIGHUP/SIGINT/SIGTERM while it runs (run::shield) and ignored
+        // signals survive exec: the daemon gets the default dispositions back, so the next
+        // restart can stop it (found by the update simulation).
         #[cfg(unix)]
         unsafe {
             use std::os::unix::process::CommandExt;
             c.pre_exec(|| {
+                for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGPIPE] {
+                    libc::signal(sig, libc::SIG_DFL);
+                }
                 libc::setsid();
                 Ok(())
             });

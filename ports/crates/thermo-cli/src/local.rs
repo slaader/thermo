@@ -63,7 +63,7 @@ pub fn sensors(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         if a.json() || ctx.legacy {
             ctx.json(crate::linux::sensors_json(&s));
         } else {
-            ctx.table(&mapping::sensors_rows(&s));
+            ctx.table(&crate::linux::sensors_rows(&s));
             for p in &s.power.extra {
                 ctx.line(format!("{}: {:.1} W ({})", p.label, p.watts, p.source));
             }

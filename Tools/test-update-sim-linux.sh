@@ -1,0 +1,9 @@
+#!/bin/sh
+# The Linux update simulation (Docs/UPDATES.md, "Linux: testing"). Run on Debian/Ubuntu as a normal
+# user (needs cargo and dpkg-deb); touches nothing outside its temporary simulation roots:
+#   Tools/test-update-sim-linux.sh [<case name substring>]
+set -eu
+cd "$(dirname "$0")/../ports"
+command -v dpkg-deb >/dev/null || { echo "test-update-sim-linux: dpkg-deb not found (run on Debian/Ubuntu)" >&2; exit 2; }
+if [ "$(id -u)" = 0 ]; then echo "test-update-sim-linux: run as a normal user, not root" >&2; exit 2; fi
+exec cargo run -q --release -p thermo-linux --example update-sim -- "$@"

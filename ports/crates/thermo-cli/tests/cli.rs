@@ -340,7 +340,9 @@ fn help_and_version() {
         assert!(o.out.contains("Usage"), "{args:?}");
     }
     let o = run(&r.0, &["help", "widgets", "reload"]);
-    assert!(o.out.contains("Not available on Windows"));
+    assert!(o
+        .out
+        .contains(&format!("Not available on {}", thermo_cli::platform_name())));
     let v = format!(
         "Thermo {} (build {})\n",
         thermo_cli::VERSION,
