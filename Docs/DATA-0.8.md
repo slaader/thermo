@@ -42,7 +42,8 @@ asked PC applies the same order (`process_control::decide`): `disabled` unless S
 value as `OwnerIdentity.birth` of its snapshots) equals `birth`; `refused` for the processes Windows needs
 (`System`, `Idle`/`System Idle Process`, `Registry`, `Secure System`, `Memory Compression`, `smss.exe`,
 `csrss.exe`, `wininit.exe`, `winlogon.exe`, `services.exe`, `lsass.exe`, `LsaIso.exe`, `dwm.exe`,
-`fontdrvhost.exe`, names compared without case and with or without `.exe`) and Thermo itself (the app's
+`fontdrvhost.exe`, `LogonUI.exe`, names compared without case and with or without `.exe`; and any
+process Windows marks critical, checked with `IsProcessCritical` on the action's handle, failing closed) and Thermo itself (the app's
 PID, `Thermo.exe`, the `thermo.exe` CLI, `thermo-service.exe` = ThermoCollector, and the updater's copies
 of it, `thermo-update-recover.exe` and `thermo-update-runner-<run id>.exe` with a run id of 1–64 ASCII
 letters, digits or `-`); `notOwned` unless the

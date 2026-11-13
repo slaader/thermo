@@ -99,7 +99,81 @@ pub enum Failure {
     Denied,
     /// [`Op::Close`] only: the process has no window to close.
     NoWindow,
+    /// Windows marks it critical (ending it stops the system), or that could not be checked.
+    Critical,
     Other(String),
+}
+
+/// Refuses an action on a critical process, checked on the action's own handle; fails closed.
+fn not_critical(h: HANDLE) -> Result<(), Failure> {
+    let mut critical = BOOL(0);
+    let known = unsafe { windows::Win32::System::Threading::IsProcessCritical(h, &mut critical) }
+        .ok()
+        .map(|()| critical.as_bool());
+    if crate::ntinfo::refuse_as_critical(known) {
+        Err(Failure::Critical)
+    } else {
+        Ok(())
+    }
+}
+
+/// Result of [`enable_debug_privilege`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Privilege {
+    Enabled,
+    /// The token does not hold SeDebugPrivilege (the "Debug programs" policy excludes this account).
+    NotHeld,
+    Failed(String),
+}
+
+/// Enables SeDebugPrivilege in this process's token — **only for the one-action elevated helper**
+/// (`Thermo.exe --process-action`), after its refusal checks, so that an administrator's approval
+/// reaches another user's process whose DACL admits only that user and SYSTEM (review round 1,
+/// finding 6). Never called by the app itself or the service.
+pub fn enable_debug_privilege() -> Privilege {
+    use windows::Win32::Foundation::{GetLastError, ERROR_NOT_ALL_ASSIGNED, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_DEBUG_NAME,
+        SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+    };
+    unsafe {
+        let mut t = HANDLE::default();
+        if let Err(e) = OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut t,
+        ) {
+            return Privilege::Failed(e.message());
+        }
+        let t = OwnedHandle(t);
+        let mut luid = LUID::default();
+        if let Err(e) = LookupPrivilegeValueW(None, SE_DEBUG_NAME, &mut luid) {
+            return Privilege::Failed(e.message());
+        }
+        let tp = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        if let Err(e) = AdjustTokenPrivileges(
+            t.raw(),
+            false,
+            Some(&tp as *const TOKEN_PRIVILEGES),
+            0,
+            None,
+            None,
+        ) {
+            return Privilege::Failed(e.message());
+        }
+        // Success with ERROR_NOT_ALL_ASSIGNED = the token does not have the privilege at all.
+        if GetLastError() == ERROR_NOT_ALL_ASSIGNED {
+            Privilege::NotHeld
+        } else {
+            Privilege::Enabled
+        }
+    }
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -269,6 +343,7 @@ pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
         Op::Close => {
             // The handle pins the process (and its PID) while the windows are found and asked.
             let pinned = open_same(pid, birth, PROCESS_SYNCHRONIZE)?;
+            not_critical(pinned.raw())?;
             let windows = windows_of(pid);
             if windows.is_empty() {
                 return Err(Failure::NoWindow);
@@ -290,6 +365,7 @@ pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
         }
         Op::Terminate => {
             let h = open_same(pid, birth, PROCESS_TERMINATE)?;
+            not_critical(h.raw())?;
             unsafe { TerminateProcess(h.raw(), 1) }.map_err(|e| {
                 if hresult_is(&e, ERROR_ACCESS_DENIED) {
                     // TerminateProcess also answers "access denied" once the process has exited.
@@ -302,6 +378,10 @@ pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
         }
         Op::Suspend | Op::Resume => {
             let h = open_same(pid, birth, PROCESS_SUSPEND_RESUME)?;
+            // Resuming is always safe; stopping a critical process is not.
+            if op == Op::Suspend {
+                not_critical(h.raw())?;
+            }
             let status = unsafe {
                 if op == Op::Suspend {
                     NtSuspendProcess(h.raw())

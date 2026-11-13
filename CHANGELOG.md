@@ -81,6 +81,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   - The update center's round reserves this PC's updater: while it asks the other hosts, a scheduled
     automatic install or an update request from another computer cannot start this PC's install
     first (they wait or answer busy); at most one local install starts (finding 5).
+  - The UAC-approved helper enables the debug privilege (needed for another user's process) only
+    after its refusal checks, never in the app or the service, and says when the administrator lacks
+    it; every action except Resume refuses a process Windows marks critical (checked on its handle,
+    failing closed), and `LogonUI.exe` joins the refused list (finding 6 and the reviewer's notes).
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
   a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,

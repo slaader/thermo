@@ -37,6 +37,8 @@ pub mod exit {
     pub const NO_WINDOW: i32 = 5;
     pub const DENIED: i32 = 6;
     pub const FAILED: i32 = 7;
+    /// The approving administrator's token has no SeDebugPrivilege (review round 1, finding 6).
+    pub const NO_DEBUG_PRIVILEGE: i32 = 8;
 }
 
 /// How long the UAC prompt plus the helper may take.
@@ -210,6 +212,7 @@ fn act_local(pid: i64, birth: u64, a: ProcessAction) -> Value {
         Ok(_) => outcome("done", None),
         Err(Failure::Gone) => outcome("gone", None),
         Err(Failure::NoWindow) => outcome("noWindow", None),
+        Err(Failure::Critical) => outcome("refused", None),
         Err(Failure::Denied) => outcome("denied", None),
         Err(Failure::Other(m)) => outcome("failed", Some(m)),
     }
@@ -309,7 +312,11 @@ fn helper_outcome(code: i32) -> Value {
         exit::NO_WINDOW => outcome("noWindow", None),
         exit::DENIED => outcome(
             "failed",
-            Some("Windows refuses it even to an administrator (a protected process)".into()),
+            Some("Windows refuses it even with administrator rights and the debug privilege (a protected process, or its access rules)".into()),
+        ),
+        exit::NO_DEBUG_PRIVILEGE => outcome(
+            "failed",
+            Some("the approving administrator may not debug programs (SeDebugPrivilege is not granted by policy), which another user's process needs".into()),
         ),
         other => outcome("failed", Some(format!("exit {other}"))),
     }
@@ -345,17 +352,24 @@ pub fn elevated_helper(args: &[String]) -> Option<i32> {
 
 #[cfg(windows)]
 fn helper_act(pid: u32, birth: u64, a: ProcessAction) -> i32 {
-    use thermo_sys::windows::control::{self, Failure};
+    use thermo_sys::windows::control::{self, Failure, Privilege};
     if !control::alive(pid, birth) {
         return exit::GONE;
     }
+    // Every refusal before any privilege is used.
     if refused_now(pid, birth).is_some() {
         return exit::REFUSED;
     }
+    // Another user's process admits only that user and SYSTEM: an administrator reaches it through
+    // SeDebugPrivilege, enabled here only (review round 1, finding 6). Critical processes are still
+    // refused on the action's handle (`control::act`).
+    let privilege = control::enable_debug_privilege();
     match control::act(pid, birth, op(a)) {
         Ok(_) => exit::DONE,
         Err(Failure::Gone) => exit::GONE,
         Err(Failure::NoWindow) => exit::NO_WINDOW,
+        Err(Failure::Critical) => exit::REFUSED,
+        Err(Failure::Denied) if privilege != Privilege::Enabled => exit::NO_DEBUG_PRIVILEGE,
         Err(Failure::Denied) => exit::DENIED,
         Err(Failure::Other(_)) => exit::FAILED,
     }
@@ -396,6 +410,7 @@ fn front(pid: i64, birth: u64) -> Value {
         Ok(()) => outcome("done", None),
         Err(Failure::Gone) => outcome("gone", None),
         Err(Failure::NoWindow) => outcome("noWindow", None),
+        Err(Failure::Critical) => outcome("refused", None),
         Err(Failure::Denied) => outcome("denied", None),
         Err(Failure::Other(m)) => outcome("failed", Some(m)),
     }
@@ -573,6 +588,7 @@ fn answer(r: &SignalRequest, allowed: bool) -> (SignalReply, Option<String>) {
     let reply = match control::act(pid, r.birth, op) {
         Ok(_) => SignalReply::new(SignalState::Sent, name.clone(), None),
         Err(Failure::Gone) => SignalReply::of(SignalState::Gone),
+        Err(Failure::Critical) => SignalReply::of(SignalState::Refused),
         Err(Failure::NoWindow) => SignalReply::new(
             SignalState::NoWindow,
             name.clone(),
@@ -668,6 +684,27 @@ mod tests {
         ] {
             assert_eq!(elevated_helper(&args(bad)), Some(exit::USAGE), "{bad:?}");
         }
+    }
+
+    /// Review round 1, finding 6: the elevated helper's outcomes say what happened — a missing
+    /// debug privilege (policy) is not reported as a protected process, and neither is a refusal
+    /// with the privilege held reported as something the user could fix with another approval.
+    #[test]
+    fn elevated_helper_outcomes_are_distinct() {
+        let msg = |code| {
+            helper_outcome(code)["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let no_debug = msg(exit::NO_DEBUG_PRIVILEGE);
+        let denied = msg(exit::DENIED);
+        assert!(no_debug.contains("SeDebugPrivilege"), "{no_debug}");
+        assert!(!no_debug.contains("protected"), "{no_debug}");
+        assert!(denied.contains("protected"), "{denied}");
+        assert_ne!(no_debug, denied);
+        assert_eq!(helper_outcome(exit::REFUSED)["result"], "refused");
+        assert_eq!(helper_outcome(exit::GONE)["result"], "gone");
     }
 
     #[test]

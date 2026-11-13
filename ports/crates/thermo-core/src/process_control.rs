@@ -45,7 +45,7 @@ pub fn supported(platform: HostPlatform, build: Option<i64>) -> bool {
 /// Mac `ProcessControl.protectedNames`.
 pub const PROTECTED_MAC: [&str; 4] = ["kernel_task", "launchd", "WindowServer", "loginwindow"];
 /// See the module documentation.
-pub const PROTECTED_WINDOWS: [&str; 15] = [
+pub const PROTECTED_WINDOWS: [&str; 16] = [
     "System",
     "Idle",
     "System Idle Process",
@@ -61,6 +61,7 @@ pub const PROTECTED_WINDOWS: [&str; 15] = [
     "LsaIso.exe",
     "dwm.exe",
     "fontdrvhost.exe",
+    "LogonUI.exe",
 ];
 /// Thermo's own processes on Windows (refused like the Mac refuses Thermo itself), and the updater's
 /// protected recovery entry point (a copy of `thermo-service.exe`, `update::layout::RECOVER_EXE`).
@@ -438,6 +439,7 @@ mod tests {
         // What Windows needs, whoever owns it, and Thermo itself.
         for name in [
             "csrss.exe",
+            "LogonUI.exe",
             "LSASS.EXE",
             "dwm",
             "winlogon.exe",

@@ -141,6 +141,16 @@ a UAC prompt that starts **the installed `Thermo.exe` only** with exactly
 and it starts that path with the install directory as working directory. The ThermoCollector service
 is never used for these actions.
 
+The elevated helper checks that the process with that creation time still runs and is not on the
+refused list, and only then enables **SeDebugPrivilege** in its own token (the Windows rule for an
+administrator to open another user's process, whose access rules admit only that user and SYSTEM;
+review round 1, finding 6). Every action except Resume first asks Windows whether the process is
+**critical** (`IsProcessCritical` on the action's handle) and refuses when it is or when that cannot be
+answered — the name list alone does not cover, for example, the svchost instances of RPCSS and
+DcomLaunch. The outcome names the reason: "the approving administrator may not debug programs" when the
+account lacks the privilege by policy, "a protected process, or its access rules" when Windows still
+refuses.
+
 ## Uninstall
 
 *Settings → Apps → Thermo → Uninstall*, or `msiexec /x Thermo_<version>_x64.msi /qn` (add `PURGE=1` to

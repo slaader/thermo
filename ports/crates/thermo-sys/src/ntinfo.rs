@@ -24,6 +24,14 @@ pub fn i64_at(b: &[u8], o: usize) -> Option<i64> {
 /// FILETIME epoch (1601) to Unix epoch, in 100 ns units.
 pub const FILETIME_UNIX_DIFF: u64 = 116_444_736_000_000_000;
 
+/// Whether an action must be refused as touching a critical process, from `IsProcessCritical` on
+/// the action's handle: only a process known **not** to be critical may be ended, closed or
+/// suspended; a failed query refuses (review round 1: the name list alone does not cover every
+/// critical process, e.g. the svchost instances of RPCSS / DcomLaunch).
+pub fn refuse_as_critical(is_critical: Option<bool>) -> bool {
+    is_critical != Some(false)
+}
+
 /// `STILL_ACTIVE` (259): what `GetExitCodeProcess` reports for a running process.
 pub const STILL_ACTIVE: u32 = 259;
 
@@ -496,6 +504,15 @@ pub fn build_topology(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review round 1, finding 6: only a process known not to be critical may be ended or stopped;
+    /// a failed query refuses.
+    #[test]
+    fn critical_check_fails_closed() {
+        assert!(!refuse_as_critical(Some(false)));
+        assert!(refuse_as_critical(Some(true)));
+        assert!(refuse_as_critical(None));
+    }
 
     /// Review round 1, finding 4: exit code 259 alone is not "running".
     #[test]
