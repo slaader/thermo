@@ -735,21 +735,6 @@ pub enum Elevated {
 
 /// Starts `exe params` through the UAC prompt (`ShellExecuteExW` "runas", hidden window) and waits up
 /// to `timeout_ms` for it to exit. Blocks: call it off the UI thread.
-/// `HKLM\SOFTWARE\Thermo\InstallDir` (written by the MSI) and
-/// `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\ProgramFilesDir`: keys only administrators can
-/// write, never the caller's environment (review round 1, finding 1).
-pub fn installed_locations() -> (Option<String>, Option<String>) {
-    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-    (
-        super::util::reg_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Thermo", "InstallDir"),
-        super::util::reg_string(
-            HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion",
-            "ProgramFilesDir",
-        ),
-    )
-}
-
 /// `ShellExecuteExW` may hand the call to shell extensions, which expect COM on the calling thread.
 struct Com(bool);
 

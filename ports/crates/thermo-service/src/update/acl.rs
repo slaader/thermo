@@ -10,26 +10,31 @@
 //!   Administrators and TrustedInstaller ([`admin_only`]).
 
 use std::path::Path;
+use thermo_core::trust;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, LocalFree, ERROR_ALREADY_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SetSecurityInfo, SE_FILE_OBJECT,
+    SetSecurityInfo, SE_FILE_OBJECT, SE_OBJECT_TYPE, SE_REGISTRY_KEY,
 };
 use windows_sys::Win32::Security::{
     AclSizeInformation, AdjustTokenPrivileges, GetAce, GetAclInformation,
     GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, LookupPrivilegeValueW,
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
-    INHERIT_ONLY_ACE, LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
+};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE,
+    KEY_WOW64_64KEY, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -38,19 +43,8 @@ pub const STORE_SDDL: &str = "O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 /// `%ProgramData%\Thermo`: the service log directory's DACL (phase 3a `LOG_DIR_SDDL`).
 pub const DATA_SDDL: &str = "O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
 
-const SYSTEM: &str = "S-1-5-18";
-const ADMINS: &str = "S-1-5-32-544";
-const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
-/// Rights that let a principal change a file or a directory's entries.
-const WRITE_RIGHTS: u32 = 0x0002 // FILE_WRITE_DATA / ADD_FILE
-    | 0x0004 // FILE_APPEND_DATA / ADD_SUBDIRECTORY
-    | 0x0040 // FILE_DELETE_CHILD
-    | 0x0100 // FILE_WRITE_ATTRIBUTES
-    | 0x0001_0000 // DELETE
-    | 0x0004_0000 // WRITE_DAC
-    | 0x0008_0000 // WRITE_OWNER
-    | 0x1000_0000 // GENERIC_ALL
-    | 0x4000_0000; // GENERIC_WRITE
+use thermo_core::trust::{ADMINS, SYSTEM, TRUSTED_INSTALLER};
+// GENERIC_WRITE
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -313,12 +307,79 @@ fn sid_string(sid: PSID) -> Option<String> {
     }
 }
 
+/// Owner SID and DACL entries of the object behind `h` (`kind`: `SE_FILE_OBJECT` or
+/// `SE_REGISTRY_KEY`); a null DACL is `None`.
+fn security(
+    h: HANDLE,
+    kind: SE_OBJECT_TYPE,
+    what: &str,
+) -> Result<(String, Option<Vec<trust::Ace>>), String> {
+    unsafe {
+        let (mut owner, mut dacl, mut sd): (PSID, *mut ACL, PSECURITY_DESCRIPTOR) = (
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        let r = GetSecurityInfo(
+            h,
+            kind,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        );
+        if r != 0 {
+            return Err(format!("{what}: GetSecurityInfo error {r}"));
+        }
+        let _sd = Sd(sd);
+        let owner = sid_string(owner).unwrap_or_default();
+        if dacl.is_null() {
+            return Ok((owner, None));
+        }
+        let mut ai: ACL_SIZE_INFORMATION = std::mem::zeroed();
+        if GetAclInformation(
+            dacl,
+            (&mut ai as *mut ACL_SIZE_INFORMATION).cast(),
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        ) == 0
+        {
+            return Err(format!("{what}: GetAclInformation failed"));
+        }
+        let mut aces = Vec::with_capacity(ai.AceCount as usize);
+        for i in 0..ai.AceCount {
+            let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+            if GetAce(dacl, i, &mut ace) == 0 {
+                return Err(format!("{what}: GetAce failed"));
+            }
+            let header = *(ace as *const ACE_HEADER);
+            // ACCESS_ALLOWED_ACE and ACCESS_DENIED_ACE share this layout.
+            let (mask, sid) = if header.AceType <= 1 {
+                let a = ace as *const ACCESS_ALLOWED_ACE;
+                let sid = std::ptr::addr_of!((*a).SidStart) as PSID;
+                ((*a).Mask, sid_string(sid).unwrap_or_default())
+            } else {
+                (0, String::new())
+            };
+            aces.push(trust::Ace {
+                kind: header.AceType,
+                flags: header.AceFlags,
+                mask,
+                sid,
+            });
+        }
+        Ok((owner, Some(aces)))
+    }
+}
+
 /// `path` (a file or directory, not a reparse point) is owned by SYSTEM, Administrators or
-/// TrustedInstaller (or `extra`) and no allow entry gives anyone else a write right. Inherit-only
-/// entries (templates for children) are ignored.
+/// TrustedInstaller (or `extra`) and no allow entry gives anyone else a write right
+/// (`thermo_core::trust::verdict` with `FILE_WRITE`). Inherit-only entries are ignored.
 pub fn admin_only(path: &Path, extra: Option<&str>) -> Result<(), String> {
-    let trusted = |s: &str| [SYSTEM, ADMINS, TRUSTED_INSTALLER].contains(&s) || Some(s) == extra;
     let w = path_wide(path);
+    let what = path.display().to_string();
     unsafe {
         let h = CreateFileW(
             w.as_ptr(),
@@ -330,81 +391,118 @@ pub fn admin_only(path: &Path, extra: Option<&str>) -> Result<(), String> {
             std::ptr::null_mut(),
         );
         if h == INVALID_HANDLE_VALUE {
+            return Err(format!("{what}: {}", std::io::Error::last_os_error()));
+        }
+        let h = Handle(h);
+        if info(h.0)?.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(format!("{what} is a link"));
+        }
+        let (owner, dacl) = security(h.0, SE_FILE_OBJECT, &what)?;
+        trust::verdict(&what, &owner, dacl.as_deref(), trust::FILE_WRITE, extra)
+    }
+}
+
+/// Opens every object of `chain` (`thermo_core::trust::launch_chain`: the volume root down to the
+/// executable) without following a reparse point and **without `FILE_SHARE_DELETE`**, with a data
+/// right so that share mode binds: while the returned handles are open nothing in the chain can be
+/// renamed, deleted or replaced (and the executable not written). Each is checked on its own handle:
+/// not a link, a directory except the last, and owner/DACL by its rule (review round 2, finding 7).
+/// Hold the handles until the launched process has been created.
+pub fn pin_chain(chain: &[(String, u32)]) -> Result<Vec<Handle>, String> {
+    let mut pins = Vec::with_capacity(chain.len());
+    for (i, (path, mask)) in chain.iter().enumerate() {
+        let last = i + 1 == chain.len();
+        let w = wide(path);
+        let share = if last {
+            FILE_SHARE_READ
+        } else {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        };
+        let h = unsafe {
+            CreateFileW(
+                w.as_ptr(),
+                FILE_READ_DATA | READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                share,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
             return Err(format!(
-                "{}: {}",
-                path.display(),
+                "{path}: cannot hold it ({})",
                 std::io::Error::last_os_error()
             ));
         }
         let h = Handle(h);
-        if info(h.0)?.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(format!("{} is a link", path.display()));
+        let attributes = info(h.0)?.dwFileAttributes;
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(format!("{path} is a link"));
         }
-        let (mut owner, mut dacl, mut sd): (PSID, *mut ACL, PSECURITY_DESCRIPTOR) = (
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
-        let r = GetSecurityInfo(
-            h.0,
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
-            std::ptr::null_mut(),
-            &mut dacl,
-            std::ptr::null_mut(),
-            &mut sd,
+        if (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) == last {
+            return Err(format!("{path}: not the expected kind of object"));
+        }
+        let (owner, dacl) = security(h.0, SE_FILE_OBJECT, path)?;
+        trust::verdict(path, &owner, dacl.as_deref(), *mask, None)?;
+        pins.push(h);
+    }
+    Ok(pins)
+}
+
+struct Key(HKEY);
+impl Drop for Key {
+    fn drop(&mut self) {
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// A `REG_SZ` value of an `HKLM` key whose owner and DACL let only SYSTEM, Administrators and
+/// TrustedInstaller change it (`trust::KEY_WRITE`), read on the same verified handle.
+fn trusted_value(subkey: &str, value: &str) -> Result<String, String> {
+    let what = format!("HKLM\\{subkey}");
+    unsafe {
+        let mut k: HKEY = std::ptr::null_mut();
+        let r = RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            wide(subkey).as_ptr(),
+            0,
+            KEY_QUERY_VALUE | READ_CONTROL | KEY_WOW64_64KEY,
+            &mut k,
         );
         if r != 0 {
-            return Err(format!("{}: GetSecurityInfo error {r}", path.display()));
+            return Err(format!("{what}: cannot open it ({r})"));
         }
-        let sd = Sd(sd);
-        let owner_s = sid_string(owner).unwrap_or_default();
-        if !trusted(&owner_s) {
-            return Err(format!(
-                "{} is owned by {owner_s}, not SYSTEM or Administrators",
-                path.display()
-            ));
+        let key = Key(k);
+        let (owner, dacl) = security(key.0 as HANDLE, SE_REGISTRY_KEY, &what)?;
+        trust::verdict(&what, &owner, dacl.as_deref(), trust::KEY_WRITE, None)?;
+        let mut buf = vec![0u16; 1024];
+        let mut size = (buf.len() * 2) as u32;
+        let r = RegGetValueW(
+            key.0,
+            std::ptr::null(),
+            wide(value).as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        );
+        if r != 0 {
+            return Err(format!("{what}\\{value}: cannot read it ({r})"));
         }
-        if dacl.is_null() {
-            return Err(format!(
-                "{} has no DACL (everyone may write)",
-                path.display()
-            ));
-        }
-        let mut ai: ACL_SIZE_INFORMATION = std::mem::zeroed();
-        if GetAclInformation(
-            dacl,
-            (&mut ai as *mut ACL_SIZE_INFORMATION).cast(),
-            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
-            AclSizeInformation,
-        ) == 0
-        {
-            return Err(format!("{}: GetAclInformation failed", path.display()));
-        }
-        for i in 0..ai.AceCount {
-            let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
-            if GetAce(dacl, i, &mut ace) == 0 {
-                return Err(format!("{}: GetAce failed", path.display()));
-            }
-            let header = *(ace as *const ACE_HEADER);
-            if header.AceFlags as u32 & INHERIT_ONLY_ACE != 0 {
-                continue;
-            }
-            match header.AceType {
-                1 => {} // deny entries only take access away
-                0 => {
-                    let a = ace as *const ACCESS_ALLOWED_ACE;
-                    let sid = std::ptr::addr_of!((*a).SidStart) as PSID;
-                    let s = sid_string(sid).unwrap_or_default();
-                    if (*a).Mask & WRITE_RIGHTS != 0 && !trusted(&s) {
-                        return Err(format!("{} is writable by {s}", path.display()));
-                    }
-                }
-                t => return Err(format!("{}: unexpected ACE type {t}", path.display())),
-            }
-        }
-        drop(sd);
-        Ok(())
+        let n = (size as usize / 2).saturating_sub(1).min(buf.len());
+        Ok(String::from_utf16_lossy(&buf[..n]))
     }
+}
+
+/// `HKLM\SOFTWARE\Thermo\InstallDir` and `HKLM\…\CurrentVersion\ProgramFilesDir`, each from a key
+/// verified to be changeable by administrators only (review round 2, finding 7).
+pub fn trusted_install_locations() -> Result<(String, String), String> {
+    Ok((
+        trusted_value(r"SOFTWARE\Thermo", "InstallDir")?,
+        trusted_value(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+            "ProgramFilesDir",
+        )?,
+    ))
 }

@@ -289,23 +289,35 @@ pub async fn process_action_elevated(
     r
 }
 
-/// The executable a UAC prompt may start, or why none may (review round 1, finding 1): only the
-/// installed `<Program Files>\Thermo\Thermo.exe` (locations from admin-only registry keys), only
-/// when it is the copy that runs, and only if it, its directory and Program Files are owned by and
-/// writable only by SYSTEM, Administrators or TrustedInstaller and none is a link
-/// (`thermo_service::update::acl::admin_only`, the check the updater's trusted keys use).
+/// The executable a UAC prompt may start, or why none may (review round 1, finding 1; round 2,
+/// finding 7): only `<ProgramFilesDir>\Thermo\Thermo.exe`, both locations read from HKLM keys that
+/// are themselves verified admin-only, only when it is the copy that runs, and only while every
+/// object from the drive root down to the executable is **held open** without delete sharing after
+/// passing its rule (`thermo_core::trust::launch_chain`, `acl::pin_chain`): ancestors may give nobody
+/// else a right that renames or replaces an entry, Program Files, the install directory and the
+/// executable may be written by SYSTEM, Administrators and TrustedInstaller only, and none is a link.
+/// The returned handles must live until the elevated process has been created.
 #[cfg(windows)]
-fn elevation_exe() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+fn elevation_exe() -> Result<
+    (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        Vec<thermo_service::update::acl::Handle>,
+    ),
+    String,
+> {
     use pc::ElevationRefusal;
     use std::path::PathBuf;
+    use thermo_service::update::acl;
     let running = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| format!("cannot find Thermo.exe: {e}"))?;
-    let (install, program_files) = thermo_sys::windows::control::installed_locations();
+    let (install, program_files) = acl::trusted_install_locations()
+        .map_err(|e| format!("administrator actions need a protected Thermo installation: {e}"))?;
     let exe = pc::elevation_target(
         &running.to_string_lossy(),
-        install.as_deref(),
-        program_files.as_deref(),
+        Some(&install),
+        Some(&program_files),
     )
     .map_err(|r| match r {
         ElevationRefusal::NotInstalled | ElevationRefusal::NotInProgramFiles => {
@@ -315,17 +327,15 @@ fn elevation_exe() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
             "administrator actions are only offered by the installed Thermo, not by a development or copied build".to_string()
         }
     })?;
+    let chain = thermo_core::trust::launch_chain(&exe, &program_files)?;
+    let pins = acl::pin_chain(&chain)
+        .map_err(|e| format!("the installed Thermo is not protected: {e}"))?;
     let exe = PathBuf::from(exe);
     let dir = exe
         .parent()
         .map(PathBuf::from)
         .ok_or("no install directory")?;
-    let pf = PathBuf::from(program_files.unwrap_or_default());
-    for p in [&exe, &dir, &pf] {
-        thermo_service::update::acl::admin_only(p, None)
-            .map_err(|e| format!("the installed Thermo is not protected: {e}"))?;
-    }
-    Ok((exe, dir))
+    Ok((exe, dir, pins))
 }
 
 #[cfg(windows)]
@@ -334,7 +344,8 @@ fn act_elevated(pid: i64, birth: u64, a: ProcessAction) -> Value {
     if !(2..=u32::MAX as i64).contains(&pid) || birth == 0 || birth >> 63 != 0 {
         return outcome("refused", None);
     }
-    let (exe, dir) = match elevation_exe() {
+    // `_pins` keeps the whole checked chain open (no rename, no replacement) through the launch.
+    let (exe, dir, _pins) = match elevation_exe() {
         Ok(x) => x,
         Err(m) => return outcome("failed", Some(m)),
     };

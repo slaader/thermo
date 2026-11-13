@@ -8,6 +8,7 @@
 //! | [`remote_update`] | `ThermoCore/RemoteUpdate.swift` |
 //! | [`process_control`] | `ThermoCore/ProcessControl.swift`, `ThermoCore/RemoteProcessControl.swift` (process menu, "signal") |
 //! | [`update_plan`] | `ThermoCore/UpdatePlan.swift` (update center) |
+//! | [`trust`] | Windows only in practice: who may change a trusted file, directory or registry key (OS-neutral rules) |
 //! | [`readings`] | `ThermoCore/Readings.swift`, `TrendRing`, `ThermoApp/History.swift` (`MinuteStore`, `HistoryEngine`) |
 //! | [`rolling`] | `ThermoApp/Rolling.swift`, `ThermoCore/CounterWindow.swift`, `ThermoCore/TraceDemand.swift` |
 //! | [`history`] | `HistoryBin` (`ThermoApp/Models.swift`) and the bin + snapshot logic of `ThermoApp/Telemetry.swift` |
@@ -34,6 +35,7 @@ pub mod process_control;
 pub mod readings;
 pub mod remote_update;
 pub mod rolling;
+pub mod trust;
 pub mod update;
 pub mod update_plan;
 

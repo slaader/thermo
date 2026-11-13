@@ -93,6 +93,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     it; every action except Resume refuses a process Windows marks critical (checked on its handle,
     failing closed), and `LogonUI.exe` joins the refused list (finding 6 and the reviewer's notes).
 - **Review round 2 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round2-sol.md`):
+  - The UAC launch path is trusted end to end: the registry keys it comes from are checked, every
+    directory from the drive root down is checked (an ancestor someone else could rename refuses), and
+    the whole chain is held open — nothing in it can be renamed or replaced — until the elevated
+    process exists (finding 7, P1; completes round-1 finding 1).
   - A process whose name cannot be read is never acted on: the process list is checked before any
     privilege (unreadable = refused, exit 9) and the name is checked again on the action's own handle,
     for the menu, the elevated helper and remote quit (finding 10). A failed privilege call is reported

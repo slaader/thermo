@@ -130,16 +130,23 @@ a UAC prompt that starts **the installed `Thermo.exe` only** with exactly
 `--process-action <action> --pid <n> --birth <µs>`; it re-checks the process and acts once, then exits
 (review round 1, finding 1). Before it asks for approval the app requires that:
 
-* `HKLM\SOFTWARE\Thermo\InstallDir` is `<ProgramFilesDir>\Thermo` (both values from `HKLM`, which only
-  administrators can write; never from environment variables),
+* `HKLM\SOFTWARE\Thermo\InstallDir` is `<ProgramFilesDir>\Thermo`, both values read from keys whose
+  owner and DACL let only SYSTEM, Administrators and TrustedInstaller change them (checked on the open
+  key, the value read on that same handle; never from environment variables),
 * the running app **is** that `Thermo.exe` (a development, portable or copied build is never elevated
   and says so: "administrator actions are only offered by the installed Thermo"),
-* `Thermo.exe`, `%ProgramFiles%\Thermo` and `%ProgramFiles%` are owned by SYSTEM, Administrators or
-  TrustedInstaller, give no one else a write right and are not links (the updater's `admin_only`
-  check of its trusted keys),
+* **every object from the drive root down to `Thermo.exe`** passes its rule on its own handle and stays
+  **open without delete sharing until the elevated process exists** (review round 2, finding 7):
+  `Thermo.exe`, `%ProgramFiles%\Thermo` and `%ProgramFiles%` may be written only by SYSTEM,
+  Administrators or TrustedInstaller; every directory above them, up to `C:\`, may give nobody else a
+  right that renames, deletes or re-permissions an entry (ordinary users may still create folders in
+  `C:\`); none may be a link. While those handles are open nothing in the chain can be renamed or
+  replaced, so the path the UAC prompt starts is the one that was checked,
 
 and it starts that path with the install directory as working directory. The ThermoCollector service
-is never used for these actions.
+is never used for these actions. (The rules themselves are `thermo_core::trust`; the elevated process
+does not see the user's own drive-letter mappings, and the user cannot make a substitute tree that is
+owned by Administrators, so a per-user mapping can only make the check fail.)
 
 The elevated helper checks that the process with that creation time still runs and is not on the
 refused list — an unreadable process list or name refuses (exit 9, review round 2, finding 10) — and
