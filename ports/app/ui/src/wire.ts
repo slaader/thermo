@@ -90,6 +90,8 @@ export interface PortStatus {
   source: string;
   traceStatus?: string; traceStatusEn?: string;
   cpuTemperatureReason?: string;
+  /** The reason is a missing PawnIO driver (this PC only): the CPU card links to pawnio.eu. */
+  cpuTemperatureNeedsPawnIO?: boolean;
   remoteAge?: number; connected?: boolean; state?: string; stateEn?: string;
   appVersion?: string | null; appBuild?: number | null;
 }

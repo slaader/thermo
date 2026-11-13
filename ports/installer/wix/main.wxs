@@ -73,15 +73,19 @@
         <!-- Launch the app at the end of an interactive install (checkbox, on by default). It runs
              in the user's UI process, so it starts as that user. -->
         <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchApp)"/>
+        <!-- Exit page: CPU temperature needs the PawnIO driver, which Thermo neither ships nor
+             installs (since build 121); the user gets it from its author's site. -->
+        <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="!(loc.PawnIOHint)"/>
         <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
         <CustomAction Id="LaunchApplication" Impersonate="yes" FileKey="Path" ExeCommand="" Return="asyncNoWait"/>
 
         <UI>
             <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed</Publish>
-            <!-- Welcome → features (Thermo, and the optional PawnIO driver, off) → Ready to install. No
-                 licence page (private software, LICENSE.txt is installed); no folder choice (fixed). -->
-            <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="CustomizeDlg" Order="2">NOT Installed</Publish>
-            <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">NOT Installed</Publish>
+            <!-- Welcome → Ready to install. One feature (Thermo, required), so no feature page; no licence
+                 page (private software, LICENSE.txt is installed); no folder choice (fixed). The later
+                 Publish of the same control wins over WixUI_FeatureTree's own (Order 1). -->
+            <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="3">NOT Installed</Publish>
+            <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="3">NOT Installed</Publish>
         </UI>
         <UIRef Id="WixUI_FeatureTree"/>
 

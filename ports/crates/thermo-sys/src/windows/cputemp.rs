@@ -93,8 +93,26 @@ pub fn detect() -> CpuTempDetection {
     }
 }
 
+/// Starts with [`crate::pawnio_proto::NEEDS_PAWNIO_DRIVER`] (the app links to pawnio.eu for it).
 const NOT_INSTALLED: &str =
     "needs the PawnIO driver (not installed or not running): this CPU's temperature has no driver-free source on Windows";
+const _: () = assert!(starts_with(
+    NOT_INSTALLED.as_bytes(),
+    crate::pawnio_proto::NEEDS_PAWNIO_DRIVER.as_bytes()
+));
+const fn starts_with(s: &[u8], prefix: &[u8]) -> bool {
+    if s.len() < prefix.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < prefix.len() {
+        if s[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 const NEEDS_SERVICE: &str =
     "unavailable (needs the Thermo service and PawnIO): the PawnIO device is restricted to Administrators and SYSTEM";
 

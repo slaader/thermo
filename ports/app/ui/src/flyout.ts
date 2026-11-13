@@ -108,7 +108,9 @@ function draw(): void {
   p.label(tr("TEPLOTA", "TEMPERATURE"), 14, y + 10, 11, t.muted, 600, 120);
   p.label(temp(v.hottest), 14, y + 26, 24, finite(v.hottest) ? t.ink : t.muted, 600, 100);
   const detail = [`GPU ${temp(v.gpuTemp)}` + (finite(v.hotspot) ? ` · hotspot ${temp(v.hotspot)}` : ""),
-    finite(v.cpuTemp) ? `CPU ${temp(v.cpuTemp)}` : tr("CPU: čidlo nedostupné", "CPU: sensor unavailable")];
+    finite(v.cpuTemp) ? `CPU ${temp(v.cpuTemp)}`
+      : v.s.portStatus?.source !== "remote" && v.s.portStatus?.cpuTemperatureNeedsPawnIO ? tr("CPU: potřebuje ovladač PawnIO (pawnio.eu)", "CPU: needs the PawnIO driver (pawnio.eu)")
+      : tr("CPU: čidlo nedostupné", "CPU: sensor unavailable")];
   p.label(detail[0], 112, y + 28, 11, t.ink, 400, W - 126, true);
   p.label(detail[1], 112, y + 44, 11, t.muted, 400, W - 126, true);
   const graph = rect(30, y + 66, W - 44, 56);

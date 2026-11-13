@@ -980,6 +980,10 @@ impl HostModel {
             v["localPower"] = json!({"cpu": watts(&last.power.cpu), "gpu": watts(&last.power.gpu)});
             v["portStatus"] = status.clone();
             if let Some(r) = cpu_gap {
+                // A missing PawnIO driver gets a link to its site in the CPU card (since build 121).
+                if thermo_sys::pawnio_proto::reason_needs_pawnio_driver(&r) {
+                    v["portStatus"]["cpuTemperatureNeedsPawnIO"] = json!(true);
+                }
                 v["portStatus"]["cpuTemperatureReason"] = json!(r);
             }
         }
@@ -1172,7 +1176,7 @@ pub(crate) mod tests {
             sensor_gaps: vec![SensorGap {
                 kind: SensorKind::Cpu,
                 label: "CPU".into(),
-                reason: "needs PawnIO driver".into(),
+                reason: "needs the PawnIO driver (not installed or not running)".into(),
             }],
             fans: vec![],
             power: Power {
@@ -1345,8 +1349,10 @@ pub(crate) mod tests {
         assert_eq!(json["gpuHotspotTemperature"], json!(74.0));
         assert_eq!(
             json["portStatus"]["cpuTemperatureReason"],
-            json!("needs PawnIO driver")
+            json!("needs the PawnIO driver (not installed or not running)")
         );
+        // Only a missing driver gets the pawnio.eu link in the CPU card.
+        assert_eq!(json["portStatus"]["cpuTemperatureNeedsPawnIO"], json!(true));
         let _ = std::fs::remove_dir_all(dir);
     }
 

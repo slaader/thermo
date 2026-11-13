@@ -53,43 +53,12 @@ pub const LOG_DIR_SDDL: &str = "O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;
 pub const RESTART_DELAYS_S: [u64; 3] = [5, 30, 120];
 pub const FAILURE_RESET_S: u64 = 86_400;
 
-/// Optional feature "Teploty CPU a ventilátory (nainstaluje ovladač PawnIO)", default off: the MSI
-/// carries the official, unmodified `PawnIO_setup.exe` (its own text: "This installer can be
-/// redistributed unmodified") and, on opt-in, the install hook runs it only after checking this
-/// exact SHA-256 and a valid Authenticode signature. Thermo never uninstalls PawnIO (other
-/// monitoring tools share the driver). Source: <https://github.com/namazso/PawnIO.Setup>.
-pub const PAWNIO_SETUP_FILE: &str = "PawnIO_setup.exe";
-pub const PAWNIO_SETUP_VERSION: &str = "2.2.0";
-pub const PAWNIO_SETUP_SHA256: &str =
-    "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032";
-pub const PAWNIO_SETUP_URL: &str =
-    "https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe";
-/// The setup's own silent install switches; exit 0 or 3010 (reboot recommended) = success.
-pub const PAWNIO_SETUP_ARGS: [&str; 2] = ["-install", "-silent"];
-/// `HKLM\…\Uninstall\PawnIO` `DisplayVersion` (e.g. `2.2.0.0`) of an installed PawnIO.
-pub const PAWNIO_UNINSTALL_KEY: &str =
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO";
+// The PawnIO driver is neither shipped nor installed (since build 121): builds 114-120 had an optional
+// MSI feature that ran the bundled PawnIO_setup.exe through `msi-hook pawnio`. The user installs PawnIO
+// from https://pawnio.eu; the service finds it by itself (thermo-sys cputemp retries every 30 s).
 /// Where the pinned PawnIO modules are installed (`<service exe dir>\pawnio`, the first location
 /// `thermo_sys::windows::pawnio::module_dirs` looks in after explicit overrides).
 pub const PAWNIO_MODULE_SUBDIR: &str = "pawnio";
-
-/// Whether an installed PawnIO `DisplayVersion` is at least `wanted` (numeric dotted compare;
-/// missing fields count as 0, garbage as "not installed").
-pub fn version_at_least(installed: &str, wanted: &str) -> bool {
-    let parse = |v: &str| -> Option<Vec<u64>> {
-        let mut out: Vec<u64> = v
-            .trim()
-            .split('.')
-            .map(|p| p.parse().ok())
-            .collect::<Option<_>>()?;
-        out.resize(4, 0);
-        Some(out)
-    };
-    match (parse(installed), parse(wanted)) {
-        (Some(a), Some(b)) => a >= b,
-        _ => false,
-    }
-}
 
 /// The SID of a real person's account that may be added to [`GROUP_NAME`]: a local or domain
 /// account (`S-1-5-21-…`) or an Entra ID account (`S-1-12-1-…`). Never SYSTEM, LocalService,
@@ -172,9 +141,6 @@ pub enum Hook {
     Rollback,
     /// `PURGE=1` uninstall, impersonated as the uninstalling user: [`user_data_dirs`].
     PurgeUserData { roaming: PathBuf, local: PathBuf },
-    /// The PawnIO feature is selected (as SYSTEM): verify the bundled setup ([`PAWNIO_SETUP_SHA256`]
-    /// and Authenticode), then run it unless PawnIO >= [`PAWNIO_SETUP_VERSION`] is installed already.
-    PawnIo { setup: PathBuf },
 }
 
 /// Parses the arguments after `msi-hook`.
@@ -232,16 +198,8 @@ pub fn parse_hook(args: &[String]) -> Result<Hook, String> {
             }
             Ok(Hook::PurgeUserData { roaming, local })
         }
-        Some("pawnio") => {
-            known(&["--setup"])?;
-            let setup = PathBuf::from(value("--setup").ok_or("pawnio needs --setup")?);
-            if !setup.is_absolute() {
-                return Err("pawnio needs an absolute --setup path".into());
-            }
-            Ok(Hook::PawnIo { setup })
-        }
         other => Err(format!(
-            "msi-hook: expected install, uninstall, rollback, purge-user-data or pawnio, got {other:?}"
+            "msi-hook: expected install, uninstall, rollback or purge-user-data, got {other:?}"
         )),
     }
 }
@@ -360,32 +318,14 @@ mod tests {
         ]))
         .is_err());
         assert!(parse_hook(&s(&["frobnicate"])).is_err());
-        let setup = if cfg!(windows) {
+        // The PawnIO setup hook of builds 114-120 is gone: an old command line is refused.
+        assert!(parse_hook(&s(&[
+            "pawnio",
+            "--setup",
             r"C:\P\Thermo\pawnio\PawnIO_setup.exe"
-        } else {
-            "/P/Thermo/pawnio/PawnIO_setup.exe"
-        };
-        assert_eq!(
-            parse_hook(&s(&["pawnio", "--setup", setup])).unwrap(),
-            Hook::PawnIo {
-                setup: PathBuf::from(setup)
-            }
-        );
-        assert!(parse_hook(&s(&["pawnio"])).is_err());
-        assert!(parse_hook(&s(&["pawnio", "--setup", "rel.exe"])).is_err());
+        ]))
+        .is_err());
         assert!(parse_hook(&[]).is_err());
-    }
-
-    #[test]
-    fn pawnio_versions_compare_numerically() {
-        assert!(version_at_least("2.2.0.0", "2.2.0"));
-        assert!(version_at_least("2.10.0", "2.2.0"));
-        assert!(version_at_least("3", "2.2.0"));
-        assert!(!version_at_least("2.1.9.9", "2.2.0"));
-        assert!(!version_at_least("", "2.2.0"));
-        assert!(!version_at_least("2.x", "2.2.0"));
-        assert_eq!(PAWNIO_SETUP_SHA256.len(), 64);
-        assert!(PAWNIO_SETUP_URL.contains(PAWNIO_SETUP_VERSION));
     }
 
     #[test]

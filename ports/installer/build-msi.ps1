@@ -135,33 +135,12 @@ Copy-Item (Join-Path $cliRelease 'thermo-service.exe') $payload
 Copy-Item (Join-Path $cliRelease 'thermo.exe') (Join-Path $payload 'bin')
 Copy-Item (Join-Path $repo 'Config\UpdatePublicKeys.txt') (Join-Path $payload 'keys')
 Copy-Item (Join-Path $PSScriptRoot 'LICENSE.txt') $payload
-# PawnIO modules (pinned and signed; thermo-sys checks the same SHA-256 before loading them).
+# PawnIO modules (pinned and signed; thermo-sys checks the same SHA-256 before loading them). They are
+# not a driver: the PawnIO driver itself is neither shipped nor installed (the user gets it from
+# https://pawnio.eu, see Docs/WINDOWS-INSTALL.md).
 foreach ($f in 'AMDFamily17.bin', 'IntelMSR.bin', 'COPYING', 'README.md') {
     Copy-Item (Join-Path $ports "third_party\pawnio-modules\$f") (Join-Path $payload 'pawnio')
 }
-# PawnIO setup for the optional feature: the official unmodified release, pinned in
-# thermo-service/src/install.rs (the hook checks the same hash and Authenticode before running it).
-$installRs = Get-Content -Raw (Join-Path $ports 'crates\thermo-service\src\install.rs')
-$pin = { param($name) if ($installRs -match ('pub const ' + $name + ': &str =\s*"([^"]+)"')) { $Matches[1] } else { throw "$name not found in install.rs" } }
-$pawnSha = & $pin 'PAWNIO_SETUP_SHA256'
-$pawnUrl = & $pin 'PAWNIO_SETUP_URL'
-$pawnVer = & $pin 'PAWNIO_SETUP_VERSION'
-$cache = Join-Path $out "download\PawnIO_setup-$pawnVer.exe"
-if (-not (Test-Path $cache) -or (Get-FileHash -Algorithm SHA256 $cache).Hash -ne $pawnSha) {
-    New-Item -ItemType Directory -Force -Path (Split-Path $cache) | Out-Null
-    Write-Host "downloading $pawnUrl"
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -UseBasicParsing -Uri $pawnUrl -OutFile "$cache.part"
-    Move-Item -Force "$cache.part" $cache
-}
-$got = (Get-FileHash -Algorithm SHA256 $cache).Hash.ToLowerInvariant()
-if ($got -ne $pawnSha) { Remove-Item -Force $cache; throw "PawnIO_setup.exe SHA-256 $got, pinned $pawnSha" }
-$sig = Get-AuthenticodeSignature $cache
-if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=namazso\.eu') {
-    throw "PawnIO_setup.exe signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
-}
-Copy-Item $cache (Join-Path $payload 'pawnio\PawnIO_setup.exe')
-Write-Host "PawnIO setup $pawnVer verified (SHA-256 $got, signer $($sig.SignerCertificate.Subject))"
 $keys = @(Get-Content (Join-Path $payload 'keys\UpdatePublicKeys.txt') | Where-Object { $_ -match '^[A-Za-z0-9+/]{43}=$' })
 if ($keys.Count -lt 1) { throw 'Config/UpdatePublicKeys.txt holds no Ed25519 public key' }
 
@@ -204,7 +183,6 @@ foreach ($k in ($crates.Keys | Sort-Object)) {
 [void]$notices.AppendLine('JavaScript bundled into the app UI: @tauri-apps/api - Apache-2.0 OR MIT - https://github.com/tauri-apps/tauri')
 [void]$notices.AppendLine('Installer runtime: WiX Toolset 3.14 custom actions (WixCA) - MS-RL - https://github.com/wixtoolset/wix3')
 [void]$notices.AppendLine('PawnIO modules (pawnio\AMDFamily17.bin, IntelMSR.bin) - LGPL-2.1-or-later, see pawnio\COPYING - https://github.com/namazso/PawnIO.Modules')
-[void]$notices.AppendLine("PawnIO setup $pawnVer (optional feature, pawnio\PawnIO_setup.exe) - redistributed unmodified, as its installer permits - https://github.com/namazso/PawnIO.Setup")
 [void]$notices.AppendLine('')
 [void]$notices.AppendLine('Licence texts (each followed by the components it was found in):')
 foreach ($t in $texts.Keys) {

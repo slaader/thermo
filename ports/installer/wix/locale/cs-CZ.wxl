@@ -11,6 +11,6 @@
     <String Id="Requires64Bit">Thermo vyžaduje 64bitový Windows.</String>
     <String Id="ShortcutDescription">Teploty, zátěž CPU a GPU po jádrech a procesech</String>
     <String Id="ServiceDescription">Sbírá zátěž CPU po jádrech a procesech (ETW), GPU a teploty pro aplikaci Thermo. Rouru \\.\pipe\thermo-collector smí číst SYSTEM, Administrators a členové skupiny Thermo Users.</String>
-    <String Id="PawnIOFeature">Teploty CPU a ventilátory (nainstaluje ovladač PawnIO)</String>
-    <String Id="PawnIOFeatureDescription">Nainstaluje podepsaný ovladač PawnIO 2.2.0 (namazso), přes který služba čte teplotu CPU. Ovladač sdílí i jiné nástroje, proto se s Thermo neodinstaluje.</String>
+    <!-- Exit page (WIXUI_EXITDIALOGOPTIONALTEXT, a 220 × 80 DLU text): both languages, one per paragraph. -->
+    <String Id="PawnIOHint">Teplota CPU a ventilátory potřebují bezplatný, open-source a podepsaný ovladač PawnIO, který Thermo neinstaluje. Stáhni ho z https://pawnio.eu – Thermo ho pak samo najde do 30 s, bez restartu.&#13;&#10;&#13;&#10;CPU temperature and fans need the free, open-source, signed PawnIO driver, which Thermo does not install. Get it from https://pawnio.eu – Thermo then picks it up within 30 s, no restart.</String>
 </WixLocalization>

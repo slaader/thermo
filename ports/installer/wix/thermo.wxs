@@ -14,14 +14,15 @@
     user-data purge is deferred and impersonated (the uninstalling user).
 
   * pawnio\: the pinned, signed PawnIO modules (AMDFamily17.bin, IntelMSR.bin; LGPL-2.1, COPYING)
-    that the service loads (thermo-sys module_dirs looks in <service dir>\pawnio first). Always
-    installed; without the PawnIO driver they are unused.
-  * Optional feature PawnIO (default off): the official, unmodified PawnIO_setup.exe; the install
-    hook checks its pinned SHA-256 and Authenticode signature and runs it (-install -silent) unless
-    that PawnIO version or newer is installed. Thermo never uninstalls PawnIO.
+    that the service loads into the PawnIO driver (thermo-sys module_dirs looks in
+    <service dir>\pawnio first). They are not a driver. Always installed; without the PawnIO driver
+    they are unused.
+  * The PawnIO driver itself is neither shipped nor installed (since build 121; builds 114-120 had
+    an optional "PawnIO" feature that ran PawnIO_setup.exe). The exit page points to
+    https://pawnio.eu instead. An upgrade from such a build removes only the old copy of the setup;
+    it never uninstalls PawnIO (it was never Thermo's to remove).
 
   Properties:
-    INSTALLPAWNIO=1  select the PawnIO feature (same as ADDLOCAL=MainProgram,PawnIO); default off.
     THERMO_UPDATE=1 / THERMO_KEEP_GROUP=1   set by the updater's msiexec: an uninstall keeps the group,
               its members, the firewall rule, login items and logs (the downgrade fallback reinstalls
               right after); a failed install during an update does not delete them in rollback.
@@ -84,11 +85,6 @@
         <Property Id="PURGE" Secure="yes"/>
         <Property Id="THERMO_UPDATE" Secure="yes"/>
         <Property Id="THERMO_KEEP_GROUP" Secure="yes"/>
-        <Property Id="INSTALLPAWNIO" Secure="yes"/>
-        <!-- INSTALLPAWNIO=1 on an upgrade or an installed product: feature-state migration would keep
-             PawnIO absent (the feature Condition only applies to a first install), so a silent run
-             asks for it explicitly. Interactive runs pass their own ADDLOCAL from the feature page. -->
-        <SetProperty Id="ADDLOCAL" Value="PawnIO" Before="CostInitialize" Sequence="execute">INSTALLPAWNIO="1" AND NOT ADDLOCAL AND NOT REMOVE AND (Installed OR WIX_UPGRADE_DETECTED)</SetProperty>
 
         <!-- install: after InstallServices (recovery needs the service), before StartServices (the
              service refuses to start without the group). The installing user ([UserSID]) is added on
@@ -127,39 +123,12 @@
                      Value="&quot;[#ServiceExe]&quot; msi-hook purge-user-data --roaming &quot;[AppDataFolder].&quot; --local &quot;[LocalAppDataFolder].&quot;"/>
         <CustomAction Id="ThermoHookPurgeUser" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="yes" Return="ignore"/>
 
-        <!-- PawnIO feature selected: after the install hook, before StartServices, so the service
-             finds the driver at its first start. Failure is logged, not fatal (the feature only adds
-             CPU temperatures). -->
-        <SetProperty Id="ThermoHookPawnIO" Sequence="execute" Before="ThermoHookPawnIO"
-                     Value="&quot;[#ServiceExe]&quot; msi-hook pawnio --setup &quot;[#PawnIOSetup]&quot;"/>
-        <CustomAction Id="ThermoHookPawnIO" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore"/>
-
         <InstallExecuteSequence>
             <Custom Action="ThermoHookRollback" After="InstallServices">NOT (REMOVE="ALL") AND NOT WIX_UPGRADE_DETECTED AND NOT Installed AND NOT THERMO_UPDATE</Custom>
             <Custom Action="ThermoHookInstall" After="ThermoHookRollback">NOT (REMOVE="ALL")</Custom>
-            <Custom Action="ThermoHookPawnIO" After="ThermoHookInstall">(&amp;PawnIO=3) AND NOT (REMOVE="ALL")</Custom>
             <Custom Action="ThermoHookUninstall" After="DeleteServices">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
             <Custom Action="ThermoHookPurgeUser" After="ThermoHookUninstall">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE AND PURGE="1" AND NOT THERMO_UPDATE AND NOT THERMO_KEEP_GROUP</Custom>
         </InstallExecuteSequence>
     </Fragment>
 
-    <Fragment>
-        <!-- "Teploty CPU a ventilátory (nainstaluje ovladač PawnIO)": off by default (Level 2 > INSTALLLEVEL
-             1), selectable in the feature page, or INSTALLPAWNIO=1 / ADDLOCAL=…,PawnIO on the command line.
-             The bundled setup is the official unmodified PawnIO_setup.exe 2.2.0 ("This installer can be
-             redistributed unmodified"); removing the feature or Thermo removes only this copy of the
-             setup, never PawnIO itself (other monitoring tools share the driver). -->
-        <Feature Id="PawnIO"
-                 Title="!(loc.PawnIOFeature)"
-                 Description="!(loc.PawnIOFeatureDescription)"
-                 Level="2"
-                 Display="expand"
-                 AllowAdvertise="no"
-                 Absent="allow">
-            <Condition Level="1">INSTALLPAWNIO="1"</Condition>
-            <Component Id="PawnIOSetup" Directory="PAWNIODIR" Guid="1E6A2C47-3B58-4D0F-A6C9-8B2E7F51D093">
-                <File Id="PawnIOSetup" Name="PawnIO_setup.exe" Source="$(var.Payload)\pawnio\PawnIO_setup.exe" KeyPath="yes"/>
-            </Component>
-        </Feature>
-    </Fragment>
 </Wix>

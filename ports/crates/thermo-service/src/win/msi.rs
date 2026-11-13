@@ -92,7 +92,6 @@ pub fn run(args: &[String]) -> i32 {
             step("firewall", with_com(remove_firewall_rules));
             step("group", remove_group_if_created());
         }
-        Hook::PawnIo { setup } => step("PawnIO", pawnio(&setup)),
         Hook::PurgeUserData { roaming, local } => {
             for dir in install::user_data_dirs(&roaming, &local) {
                 let name = dir.display().to_string();
@@ -512,101 +511,4 @@ fn purge_logs_dir() -> Result<String, String> {
         let _ = std::fs::remove_dir(parent); // only when empty
     }
     Ok(format!("{}: {r}", dir.display()))
-}
-
-// MARK: PawnIO (optional feature)
-
-/// `WinVerifyTrust` (Authenticode, whole chain to a trusted root; revocation from the cache only,
-/// so an offline install still works — the pinned SHA-256 already fixes the exact bytes).
-fn authenticode_valid(path: &Path) -> Result<(), String> {
-    use windows::Win32::Security::WinTrust::{
-        WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
-        WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE,
-        WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
-    };
-    let w = wide(&path.display().to_string());
-    let mut file = WINTRUST_FILE_INFO {
-        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
-        pcwszFilePath: PCWSTR(w.as_ptr()),
-        ..Default::default()
-    };
-    let mut data = WINTRUST_DATA {
-        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
-        dwUIChoice: WTD_UI_NONE,
-        fdwRevocationChecks: WTD_REVOKE_NONE,
-        dwUnionChoice: WTD_CHOICE_FILE,
-        Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
-        dwStateAction: WTD_STATEACTION_VERIFY,
-        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
-        ..Default::default()
-    };
-    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    let r = unsafe {
-        WinVerifyTrust(
-            windows::Win32::Foundation::HWND(-1isize as *mut _), // INVALID_HANDLE_VALUE: no UI
-            &mut action,
-            &mut data as *mut _ as *mut _,
-        )
-    };
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    unsafe {
-        let _ = WinVerifyTrust(
-            windows::Win32::Foundation::HWND(-1isize as *mut _),
-            &mut action,
-            &mut data as *mut _ as *mut _,
-        );
-    }
-    if r == 0 {
-        Ok(())
-    } else {
-        Err(format!("Authenticode check failed (0x{:08x})", r as u32))
-    }
-}
-
-fn installed_pawnio() -> Option<String> {
-    open(
-        HKEY_LOCAL_MACHINE,
-        install::PAWNIO_UNINSTALL_KEY,
-        KEY_QUERY_VALUE,
-    )
-    .and_then(|k| read_string(&k, "DisplayVersion"))
-}
-
-/// Verifies the bundled setup (pinned SHA-256, then Authenticode), then installs PawnIO unless a
-/// version at least as new is installed. The setup runs from `%ProgramFiles%\Thermo\pawnio`
-/// (administrators only). PawnIO is never uninstalled by Thermo.
-fn pawnio(setup: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(setup).map_err(|e| format!("{}: {e}", setup.display()))?;
-    let hash = thermo_sys::windows::pawnio::sha256(&bytes)?;
-    if !hash.eq_ignore_ascii_case(install::PAWNIO_SETUP_SHA256) {
-        return Err(format!(
-            "{} has SHA-256 {hash}, expected the pinned {} (PawnIO {}); not run",
-            setup.display(),
-            install::PAWNIO_SETUP_SHA256,
-            install::PAWNIO_SETUP_VERSION
-        ));
-    }
-    authenticode_valid(setup)?;
-    if let Some(v) = installed_pawnio() {
-        if install::version_at_least(&v, install::PAWNIO_SETUP_VERSION) {
-            return Ok(format!(
-                "setup verified (SHA-256, Authenticode); PawnIO {v} is already installed, not run"
-            ));
-        }
-    }
-    let status = std::process::Command::new(setup)
-        .args(install::PAWNIO_SETUP_ARGS)
-        .status()
-        .map_err(|e| format!("start {}: {e}", setup.display()))?;
-    match status.code() {
-        Some(0) => Ok(format!(
-            "installed PawnIO {} (verified setup, exit 0)",
-            install::PAWNIO_SETUP_VERSION
-        )),
-        Some(3010) => Ok(format!(
-            "installed PawnIO {} (exit 3010: restart Windows to finish)",
-            install::PAWNIO_SETUP_VERSION
-        )),
-        other => Err(format!("PawnIO setup failed (exit {other:?})")),
-    }
 }

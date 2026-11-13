@@ -125,6 +125,21 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Where to get the PawnIO driver: its author asks that users be sent to its own site (the PawnIO
+/// driver is neither shipped nor installed by Thermo since build 121).
+pub const PAWNIO_URL: &str = "https://pawnio.eu";
+
+/// Every CPU-temperature reason that means "the PawnIO driver is not installed (or not running)"
+/// starts with this (`windows::cputemp`); other reasons (an unsupported CPU, no service, a refused
+/// module) do not.
+pub const NEEDS_PAWNIO_DRIVER: &str = "needs the PawnIO driver";
+
+/// Whether a CPU-temperature gap reason is a missing PawnIO driver (the app then links to
+/// [`PAWNIO_URL`]).
+pub fn reason_needs_pawnio_driver(reason: &str) -> bool {
+    reason.starts_with(NEEDS_PAWNIO_DRIVER)
+}
+
 /// Win32 error → the reason class the UI and CLI show. Values are the documented Win32 codes the
 /// I/O manager produces from the driver's NTSTATUS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -252,5 +267,24 @@ mod tests {
             assert_eq!(b.len() as u64, m.size, "{}", m.file);
             check_module_layout(&b).unwrap();
         }
+    }
+
+    #[test]
+    fn only_a_missing_driver_links_to_pawnio() {
+        assert!(reason_needs_pawnio_driver(
+            "needs the PawnIO driver (not installed or not running): this CPU's temperature has no driver-free source on Windows (open: 2)"
+        ));
+        assert!(reason_needs_pawnio_driver(
+            "needs the PawnIO driver (a LibreHardwareMonitor/OpenHardwareMonitor WMI namespace is present, but Thermo does not read it)"
+        ));
+        for other in [
+            "unavailable (needs the Thermo service and PawnIO): the PawnIO device is restricted to Administrators and SYSTEM",
+            "PawnIO: this CPU is not supported by the module",
+            "PawnIO CPU temperature: not an x86-64 CPU",
+            "disabled by configuration (PawnIO not used)",
+        ] {
+            assert!(!reason_needs_pawnio_driver(other), "{other}");
+        }
+        assert_eq!(PAWNIO_URL, "https://pawnio.eu");
     }
 }
