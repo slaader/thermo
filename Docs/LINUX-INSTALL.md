@@ -69,6 +69,10 @@ Options (`systemctl edit thermo.service`, then an `ExecStart=` override): `--hz 
 default 4), `--idle-hz 1|2|4` (default 1), `--no-share`, `--bind <addr:port>`, `--extended-sources`
 (power/extended source names for Macs ≥ 0.15).
 
+Power: CPU-package power comes from RAPL `package-N` zones only, and only where the counter is
+readable (root-only since Linux 5.10, so normally not for the daemon); the platform zone `psys` and
+the child zones are shown separately and never added to it.
+
 Logs: `journalctl -u thermo.service`. Overhead measured on the test host (Ryzen 9 7900, 4 vCPU
 container): 0.22 % of one core idle (1 Hz), 0.78 % with a live 4 Hz viewer, 5.3 MB RSS.
 

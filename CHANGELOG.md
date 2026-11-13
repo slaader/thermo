@@ -27,6 +27,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   all" reaches a root install only through `thermo-update.path` → `thermo-update.service`, which uses
   the system feed and keys and nothing from the daemon. `Tools/publish-linux-release.sh` (+ test) and
   `Tools/test-update-sim-linux.sh` (12 cases incl. a crash after every step).
+- **Linux review round 1** (`Reports/ports/review-phase4-linux-sol.md`; fixes, tests and commits in
+  `Reports/ports/phase4-linux-headless.md`, "Round 1 fixes"):
+  - RAPL: only `package-N` zones are CPU-package power; the `psys` platform zone and child zones
+    (core, uncore, dram) are separate readings instead of being added to it (finding 7).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

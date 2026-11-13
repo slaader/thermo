@@ -1,7 +1,9 @@
 //! Power, only where a measured source is readable, with an honest label:
 //!
-//! * **CPU package: RAPL** (`/sys/class/powercap/intel-rapl:N/energy_uj`, Intel and AMD Zen),
-//!   a cumulative µJ counter → watts over the real interval (wrap at `max_energy_range_uj`). Since
+//! * **CPU package: RAPL** (`/sys/class/powercap/intel-rapl:N/energy_uj` named `package-N`, Intel
+//!   and AMD Zen), a cumulative µJ counter → watts over the real interval (wrap at
+//!   `max_energy_range_uj`), summed over packages. `psys` (platform) and the child zones (core,
+//!   uncore, dram) are extra readings, never added to it. Since
 //!   Linux 5.10 the counter is root-only (0400, the PLATYPUS side-channel mitigation,
 //!   CVE-2020-8694); the daemon does not run as root and does not loosen that, so on current
 //!   kernels CPU power is "unavailable" with exactly that reason.
@@ -20,7 +22,10 @@ struct Domain {
     energy: PathBuf,
     name: String,
     range: u64,
-    top: bool,
+    /// A CPU package zone: top level (`intel-rapl:N`) **and** named `package-N`. The top-level
+    /// `psys` (platform) zone and the child zones (core, uncore, dram) overlap with it and are
+    /// separate readings (review round 1, finding 7).
+    package: bool,
 }
 
 #[derive(Debug, Default)]
@@ -46,11 +51,12 @@ impl Rapl {
             .iter()
             .map(|n| {
                 let d = base.join(n);
+                let name = super::read_trim(&d.join("name")).unwrap_or_else(|| n.clone());
                 Domain {
                     energy: d.join("energy_uj"),
-                    name: super::read_trim(&d.join("name")).unwrap_or_else(|| n.clone()),
+                    package: n.matches(':').count() == 1 && name.starts_with("package-"),
+                    name,
                     range: read_u64(&d.join("max_energy_range_uj")).unwrap_or(0),
-                    top: n.matches(':').count() == 1,
                 }
             })
             .collect();
@@ -115,13 +121,17 @@ impl Rapl {
             if !(0.0..=2000.0).contains(&w) {
                 continue;
             }
-            if d.top {
+            if d.package {
                 total += w;
                 any_top = true;
             } else {
                 extra.push(PowerReading {
                     watts: w,
-                    label: format!("RAPL {}", d.name),
+                    label: if d.name == "psys" {
+                        "RAPL psys (platform)".to_string()
+                    } else {
+                        format!("RAPL {}", d.name)
+                    },
                     source: "rapl".into(),
                 });
             }
@@ -229,6 +239,52 @@ mod tests {
             let (p, _) = r.read(5_000_000_000);
             assert!(p.reason().unwrap().contains("root only"), "{p:?}");
         }
+        drop(dir);
+    }
+
+    /// Review round 1, finding 7: only `package-N` zones are CPU-package energy; the top-level
+    /// `psys` platform zone and child zones are separate readings, never summed into it.
+    #[test]
+    fn psys_and_children_are_not_cpu_package_power() {
+        let (dir, roots) = fixture("rapl-psys");
+        let base = roots.sys.join("class/powercap");
+        let zone = |n: &str, name: &str| {
+            let z = base.join(n);
+            std::fs::create_dir_all(&z).unwrap();
+            std::fs::write(z.join("name"), format!("{name}\n")).unwrap();
+            std::fs::write(z.join("max_energy_range_uj"), "1000000000\n").unwrap();
+            std::fs::write(z.join("energy_uj"), "0\n").unwrap();
+            z
+        };
+        // The fixture already has intel-rapl:0 = package-0.
+        let p0 = base.join("intel-rapl:0");
+        let p1 = zone("intel-rapl:1", "package-1");
+        let psys = zone("intel-rapl:2", "psys");
+        let core = zone("intel-rapl:0:0", "core");
+        let mut r = Rapl::discover(&roots.sys);
+        assert!(r
+            .read(1_000_000_000)
+            .0
+            .reason()
+            .unwrap()
+            .contains("baseline"));
+        for (z, uj) in [
+            (&p0, 50_000_000),
+            (&p1, 30_000_000),
+            (&psys, 75_000_000),
+            (&core, 10_000_000),
+        ] {
+            std::fs::write(z.join("energy_uj"), format!("{uj}\n")).unwrap();
+        }
+        let (cpu, extra) = r.read(2_000_000_000);
+        let cpu = cpu.ok().expect("package power");
+        assert!(
+            (cpu.watts - 80.0).abs() < 1e-9,
+            "package-0 + package-1 only: {cpu:?}"
+        );
+        let find = |l: &str| extra.iter().find(|x| x.label.contains(l)).map(|x| x.watts);
+        assert_eq!(find("psys").map(|w| w.round()), Some(75.0), "{extra:?}");
+        assert_eq!(find("core").map(|w| w.round()), Some(10.0), "{extra:?}");
         drop(dir);
     }
 
