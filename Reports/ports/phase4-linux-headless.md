@@ -9,7 +9,7 @@ build are unchanged (no release in this phase).
 | --- | --- |
 | Mac: `cargo test --no-fail-fast --workspace` (incl. the Tauri app), `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | **287 pass**, clean, clean |
 | Debian 13 container (native): same, workspace minus `thermo-app` (Tauri needs webkit2gtk) | **264 pass**, clean, clean |
-| Linux update simulation `Tools/test-update-sim-linux.sh` (container, normal user) | **12/12** cases (8 crash points inside one) |
+| Linux update simulation `Tools/test-update-sim-linux.sh` (container, normal user) | **12/12** cases (8 crash points inside one), ~100 s, no process left behind |
 | Publisher test `Tools/test-publish-linux-release.sh` (Mac) | **20/20** |
 | Swift `ThermoCore` decodes + validates what the Linux daemon sent (`Tools/gen-wire-fixtures.sh --verify`) | **5/5** (SharedSnapshot, 3 Readings, MinuteRow) |
 | lintian on the `.deb` | clean (one documented override) |
@@ -165,9 +165,12 @@ on a real host the unit applies as written (not verified on bare metal).
 
 1. **Ignored signals survive `exec`** (found by the simulation): the transaction ignores
    SIGHUP/SIGINT/SIGTERM so a dropped SSH session cannot kill dpkg; a daemon the simulated "systemd"
-   started inherited that and could not be stopped by the next restart. The simulated daemon now gets
-   default dispositions; the real daemon is started by systemd and never inherits them. dpkg and its
-   maintainer scripts do inherit the ignored SIGHUP/SIGINT/SIGTERM — intended.
+   started inherited that and could not be stopped by the next restart (an early simulation run left
+   such daemons behind in the container; they were killed with SIGKILL by their exact command line).
+   Simulated daemons now get default dispositions, are killed if they ignore SIGTERM, and a recorded
+   pid is signalled only while its command line still names its simulation root. The real daemon is
+   started by systemd and never inherits them. dpkg and its maintainer scripts do inherit the ignored
+   SIGHUP/SIGINT/SIGTERM — intended.
 2. **lxcfs**: `/proc/stat`, `/proc/meminfo`, `/proc/uptime` and `/sys/devices/system/cpu` are
    virtualized in the container (4 CPUs, 4 GiB) while sysfs topology, hwmon and DMI are the host's. The
    collector measures what `/proc/stat` lists and groups those CPUs by their own L3 lists. `btime` was

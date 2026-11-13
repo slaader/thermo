@@ -254,7 +254,13 @@ impl Case {
         if let Ok(b) = std::fs::read(l.sim_service()) {
             if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b) {
                 if let Some(pid) = v["pid"].as_i64() {
-                    unsafe { libc_kill(pid as i32) };
+                    // Only our own simulated daemon (the pid may have been recycled).
+                    let ours = std::fs::read(format!("/proc/{pid}/cmdline"))
+                        .map(|c| String::from_utf8_lossy(&c).contains(&*l.root.to_string_lossy()))
+                        .unwrap_or(false);
+                    if ours {
+                        unsafe { libc_kill(pid as i32) };
+                    }
                 }
             }
         }
@@ -267,6 +273,8 @@ extern "C" {
 unsafe fn libc_kill(pid: i32) {
     if pid > 0 {
         kill(pid, 15);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        kill(pid, 9);
     }
 }
 
@@ -283,6 +291,12 @@ fn start_daemon(l: &Layout) {
         c.pre_exec(|| {
             extern "C" {
                 fn setsid() -> i32;
+                fn signal(sig: i32, handler: usize) -> usize;
+            }
+            // Earlier cases ran a transaction in this process, which ignores SIGHUP/SIGINT/
+            // SIGTERM; a daemon must not inherit that (SIG_DFL = 0).
+            for sig in [1, 2, 13, 15] {
+                signal(sig, 0);
             }
             setsid();
             Ok(())

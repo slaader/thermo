@@ -1171,8 +1171,10 @@ user (11, nothing changed).
 
 Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
 `exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now
-started with default dispositions (`effects::start_sim_daemon`). The real daemon is started by
-systemd and never inherits them.
+started with default dispositions (`effects::start_sim_daemon` and the driver's initial install),
+a daemon that ignores SIGTERM is killed, and a recorded pid is signalled only while its command line
+still names that simulation root (pids are recycled). The real daemon is started by systemd and
+never inherits them.
 
 Verified for real on the Debian 13 test container (2026-11-13, throwaway keys, `file://` feed under
 `/srv/thermo-feed`): a remote `update` from the Mac installed 0.17.1 (120) → 0.18.0 (121) through

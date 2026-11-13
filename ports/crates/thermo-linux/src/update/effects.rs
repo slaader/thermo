@@ -191,6 +191,17 @@ fn alive(pid: u32) -> bool {
     pid > 0 && unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
 }
 
+/// The process is a simulated daemon of exactly this root (`--simulate-root <root>` on its command
+/// line): a recorded pid is never signalled after it was recycled by an unrelated process.
+fn is_sim_daemon(pid: u32, root: &Path) -> bool {
+    let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let args: Vec<&[u8]> = cmd.split(|b| *b == 0).collect();
+    args.windows(2)
+        .any(|w| w[0] == b"--simulate-root" && w[1] == root.as_os_str().as_encoded_bytes())
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct SimService {
     pid: u32,
@@ -283,13 +294,16 @@ impl LinuxEffects<'_> {
     fn start_sim_daemon(&self) -> Result<(), String> {
         let l = &self.s.layout;
         if let Some(old) = read_json::<SimService>(&l.sim_service(), 4096) {
-            if alive(old.pid) {
+            if alive(old.pid) && is_sim_daemon(old.pid, &l.root) {
                 unsafe { libc::kill(old.pid as libc::pid_t, libc::SIGTERM) };
                 for _ in 0..50 {
                     if !alive(old.pid) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(100));
+                }
+                if alive(old.pid) {
+                    unsafe { libc::kill(old.pid as libc::pid_t, libc::SIGKILL) };
                 }
             }
         }
