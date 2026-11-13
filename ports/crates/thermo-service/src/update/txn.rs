@@ -163,6 +163,13 @@ pub trait Effects {
     fn installer_busy(&self) -> bool {
         false
     }
+    /// Linux: the package is no longer exactly what this run last saw or installed — removed, or
+    /// replaced by another package operation (dpkg state and the updater's own record). The run is
+    /// then cancelled and acts on the package no more: no undo, no commit, nothing installed over
+    /// it (review round 4, finding 17). Windows: never.
+    fn superseded(&self, _j: &Journal) -> Option<String> {
+        None
+    }
     /// The app instances connected now (nothing is told yet). The transaction journals them
     /// durably before any of them is asked to quit (review phase 3, finding 5).
     fn list_apps(&self, j: &Journal) -> Vec<AppSession>;
@@ -364,6 +371,9 @@ impl<'a> Transaction<'a> {
             problem = Some("failure injected (test)".into());
         }
         self.after("health")?;
+        if let Some(j) = self.superseded() {
+            return Ok(j);
+        }
         if let Some(p) = problem {
             return self
                 .undo(
@@ -380,6 +390,9 @@ impl<'a> Transaction<'a> {
     pub fn recover(&mut self) -> Result<Journal, SimulatedCrash> {
         if !self.journal.pending() {
             return Ok(self.journal.clone());
+        }
+        if let Some(j) = self.superseded() {
+            return Ok(j);
         }
         self.journal.attempts += 1;
         self.effects.log(&format!(
@@ -422,6 +435,9 @@ impl<'a> Transaction<'a> {
     }
 
     fn commit(&mut self) -> Result<Journal, SimulatedCrash> {
+        if let Some(j) = self.superseded() {
+            return Ok(j);
+        }
         // No cleanup without a durable commit record: if it cannot be written, undo instead.
         if let Err(e) = self.persist_phase(Phase::Committing) {
             return self.undo(
@@ -460,6 +476,17 @@ impl<'a> Transaction<'a> {
         Ok(self.finish(result, msg))
     }
 
+    /// A run whose package is no longer its own stops here: terminal `cancelled`, without undo,
+    /// commit or any further install (review round 4, finding 17).
+    fn superseded(&mut self) -> Option<Journal> {
+        let why = self.effects.superseded(&self.journal)?;
+        let msg = format!(
+            "{:?} {} → {} cancelled: {why}; nothing is installed, rolled back or committed over it",
+            self.journal.mode, self.journal.from.build, self.journal.to.build
+        );
+        Some(self.finish("cancelled", msg))
+    }
+
     fn done_result(&self) -> &'static str {
         match self.journal.mode {
             Mode::Install => "installed",
@@ -468,6 +495,9 @@ impl<'a> Transaction<'a> {
     }
 
     fn undo(&mut self, reason: &str, health_failed: bool) -> Result<Journal, SimulatedCrash> {
+        if let Some(j) = self.superseded() {
+            return Ok(j);
+        }
         if !self.journal.phase.is_undo() {
             self.journal.undo_reason = Some(reason.into());
             self.journal.health_failed = health_failed;
@@ -492,6 +522,9 @@ impl<'a> Transaction<'a> {
                 Ok(()) => {}
                 Err(Step::Crash(c)) => return Err(c),
                 Err(Step::Failed(why)) => {
+                    if let Some(j) = self.superseded() {
+                        return Ok(j);
+                    }
                     let _ = self.effects.start_service(&self.journal);
                     return Ok(self.incomplete(&format!(
                         "could not put build {} back ({why}; installed: {}); retry with 'thermo update status' ({reason})",
@@ -516,6 +549,9 @@ impl<'a> Transaction<'a> {
         self.after("undo-start")?;
         let keys = self.journal.from_keys.clone();
         if let Some(problem) = self.effects.health(&from, &keys, &self.journal) {
+            if let Some(j) = self.superseded() {
+                return Ok(j);
+            }
             return Ok(self.incomplete(&format!(
                 "restored build {} is not healthy either: {problem} ({reason})",
                 from.build
@@ -822,6 +858,11 @@ impl<'a> Transaction<'a> {
 ///   health-checked build);
 /// - a finished install releases the build from quarantine and raises the stale-feed floor.
 pub fn apply_policy(p: &mut UpdatePolicy, j: &Journal) {
+    // A cancelled run (its package removed or replaced by someone else) proves nothing about a
+    // build: no quarantine, no release.
+    if j.result.as_deref() == Some("cancelled") {
+        return;
+    }
     match j.mode {
         Mode::Install => {
             if j.health_failed {
@@ -892,6 +933,10 @@ mod tests {
         told: RefCell<Vec<AppSession>>,
         violations: RefCell<Vec<String>>,
         restarted_sessions: RefCell<Vec<u32>>,
+        /// The package is removed during the next health check (an administrator), and from
+        /// then on `superseded` reports it.
+        remove_in_health: RefCell<bool>,
+        superseded: RefCell<Option<String>>,
     }
 
     fn v(b: i64) -> InstalledVersion {
@@ -1025,6 +1070,10 @@ mod tests {
             Ok(())
         }
         fn health(&self, want: &InstalledVersion, keys: &[String], _j: &Journal) -> Option<String> {
+            if self.remove_in_health.replace(false) {
+                *self.installed.borrow_mut() = None;
+                *self.superseded.borrow_mut() = Some("the package was removed".into());
+            }
             if self.installed().as_ref() != Some(want) {
                 return Some("wrong build".into());
             }
@@ -1045,6 +1094,9 @@ mod tests {
         }
         fn active_build(&self) -> Option<i64> {
             *self.active.borrow()
+        }
+        fn superseded(&self, _j: &Journal) -> Option<String> {
+            self.superseded.borrow().clone()
         }
     }
 
@@ -1104,6 +1156,42 @@ mod tests {
         }
         assert!(*m.service_running.borrow(), "service running: {j:?}");
         assert_eq!(*m.apps_running.borrow(), 1, "app restarted: {j:?}");
+    }
+
+    /// Review round 4, finding 17: a run whose package is removed (or replaced) by someone else
+    /// during its health check is cancelled — no undo install, no commit, no policy change — and
+    /// the recovery of such a pending journal is cancelled without installing anything.
+    #[test]
+    fn a_superseded_run_is_cancelled_without_undo_commit_or_policy() {
+        let m = machine();
+        *m.remove_in_health.borrow_mut() = true;
+        let d = dir();
+        let mut t = Transaction::new(&d.join("state.json"), &m, journal(Mode::Install));
+        let j = t.run().unwrap();
+        assert_eq!(j.result.as_deref(), Some("cancelled"), "{j:?}");
+        assert!(!j.pending());
+        assert_eq!(
+            *m.installs.borrow(),
+            1,
+            "the forward install only, no undo install"
+        );
+        assert_eq!(m.installed(), None, "the removal stands");
+        assert_eq!(m.active_build(), Some(116), "nothing committed");
+        let mut p = UpdatePolicy::default();
+        apply_policy(&mut p, &j);
+        assert!(
+            !p.is_quarantined(117),
+            "a cancelled run quarantines nothing"
+        );
+
+        let m = machine();
+        *m.superseded.borrow_mut() = Some("the package was replaced".into());
+        let mut pending = journal(Mode::Install);
+        pending.phase = Phase::Installed;
+        let mut t = Transaction::new(&d.join("state2.json"), &m, pending);
+        let j = t.recover().unwrap();
+        assert_eq!(j.result.as_deref(), Some("cancelled"), "{j:?}");
+        assert_eq!(*m.installs.borrow(), 0, "recovery installs nothing over it");
     }
 
     #[test]

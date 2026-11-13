@@ -22,7 +22,7 @@ TCP 49286; on the host itself there is the `thermo` command line. Debian 12+/Ubu
 | `/etc/thermo/update.conf` | conffile: `feed =` override, `remote-updates = yes/no` |
 | `/var/lib/thermo/` (thermo, 0750) | `Sharing/` (accounts, device tokens, TLS identity; 0700), `History/` (minute files, 8 UTC days), `update-request` |
 | `/run/thermo/status.json` (0644) | the daemon's status, read by `thermo status` and the update health check |
-| `/var/lib/thermo-update/` (root) | the updater: journal, policy, last check/run, log (0644), `store/`, `incoming/`, `bin/thermo-recover` (0700; the recovery runner, a copy of the CLI from before the last update), `recovery-needed` (only while an update is unfinished) |
+| `/var/lib/thermo-update/` (root) | the updater: journal, policy, last check/run, log (0644), `store/`, `incoming/`, `bin/thermo-recover` (0700; the recovery runner, a copy of the CLI from before the last update), `recovery-needed` and `ownership.json` (only while an update is unfinished; the latter records what its last `dpkg -i` left installed) |
 
 Dependencies: `libc6 (>= 2.34)` (the highest non-weak glibc symbol version of the binaries), `systemd`,
 `curl` (https feeds).
@@ -125,7 +125,9 @@ sudo apt purge thermo      # also removes /var/lib/thermo, /var/lib/thermo-updat
 
 A removal is always deliberate (the updater itself never removes the package): if an update was
 unfinished, its recovery sees dpkg's "removed" state and cancels instead of reinstalling. The same
-holds for an update or recovery that is running at that moment: it ends `cancelled`.
+holds for an update or recovery that is running at that moment: it ends `cancelled` — also when you
+install a package again right away (another build or the same one): the old run never rolls back,
+claims or later "recovers" your install.
 
 **Pre-release builds:** Thermo for Linux has not been released yet. Development packages built
 before the first public release (up to round 3 of the phase-4 review) used other recovery-unit

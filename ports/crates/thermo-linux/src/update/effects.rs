@@ -163,6 +163,72 @@ pub fn classify(abbrev: &str, version: &str) -> PackageState {
 
 /// The Thermo package's state per `dpkg-query`.
 pub fn dpkg_state() -> PackageState {
+    match dpkg_snapshot() {
+        Ok(s) => state_of(&s),
+        Err(e) => PackageState::Unknown(e),
+    }
+}
+
+/// dpkg's list of the package's files: written anew on every unpack — also of the very same
+/// package — and deleted on removal (verified on Debian 13; `--configure` leaves it alone).
+pub const DPKG_LIST: &str = "/var/lib/dpkg/info/thermo.list";
+
+/// What dpkg has installed, with the identity of that installation: the inode, modification time
+/// and size of its file list ([`DPKG_LIST`]; simulation: the simulated dpkg record), which change
+/// with every install by anyone and vanish with a removal. Empty status = no record at all.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Snapshot {
+    pub status: String,
+    pub version: String,
+    pub identity: String,
+}
+
+impl Snapshot {
+    fn absent() -> Snapshot {
+        Snapshot {
+            status: String::new(),
+            version: String::new(),
+            identity: "-".into(),
+        }
+    }
+}
+
+/// The updater's own record of a run's package operation (`ownership.json`): written under dpkg's
+/// frontend lock just before its `dpkg -i` (`after` empty) and again as soon as dpkg has exited.
+/// A run acts on the package only while dpkg still shows exactly what it left there (review round
+/// 4, finding 17).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Ownership {
+    pub run: String,
+    pub target: InstalledVersion,
+    pub before: Snapshot,
+    pub after: Option<Snapshot>,
+}
+
+/// [`Snapshot`] → [`PackageState`].
+pub fn state_of(s: &Snapshot) -> PackageState {
+    if s.status.is_empty() {
+        return PackageState::Removed("not installed (purged)".into());
+    }
+    classify(&s.status, &s.version)
+}
+
+fn file_identity(p: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => format!(
+            "{}:{}.{:09}:{}",
+            m.ino(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.len()
+        ),
+        Err(_) => "-".into(),
+    }
+}
+
+/// `dpkg-query` for the Thermo package, with the identity of its file list.
+pub fn dpkg_snapshot() -> Result<Snapshot, String> {
     let mut c = command(DPKG_QUERY);
     c.args([
         "-W",
@@ -171,14 +237,16 @@ pub fn dpkg_state() -> PackageState {
     ]);
     match run(c, Duration::from_secs(30)) {
         Ok((true, out, _)) => match out.split_once('\t') {
-            Some((abbrev, version)) => classify(abbrev, version),
-            None => PackageState::Unknown(format!("dpkg-query: {out}")),
+            Some((abbrev, version)) => Ok(Snapshot {
+                status: abbrev.trim().into(),
+                version: version.trim().into(),
+                identity: file_identity(Path::new(DPKG_LIST)),
+            }),
+            None => Err(format!("dpkg-query: {out}")),
         },
-        Ok((false, _, err)) if err.contains("no packages found") => {
-            PackageState::Removed("not installed (purged)".into())
-        }
-        Ok((false, _, err)) => PackageState::Unknown(format!("dpkg-query: {}", err.trim())),
-        Err(e) => PackageState::Unknown(e),
+        Ok((false, _, err)) if err.contains("no packages found") => Ok(Snapshot::absent()),
+        Ok((false, _, err)) => Err(format!("dpkg-query: {}", err.trim())),
+        Err(e) => Err(e),
     }
 }
 
@@ -373,8 +441,16 @@ impl LinuxEffects<'_> {
     /// dpkg's state of the package (simulation: the simulated record, `status` like
     /// `${db:Status-Abbrev}`, default `ii`; no record = not installed).
     pub fn package_state(&self) -> PackageState {
+        match self.snapshot() {
+            Ok(s) => state_of(&s),
+            Err(e) => PackageState::Unknown(e),
+        }
+    }
+
+    /// What dpkg has installed now, with the identity of that installation ([`Snapshot`]).
+    pub fn snapshot(&self) -> Result<Snapshot, String> {
         if !self.simulate() {
-            return dpkg_state();
+            return dpkg_snapshot();
         }
         #[derive(serde::Deserialize)]
         struct Record {
@@ -383,15 +459,92 @@ impl LinuxEffects<'_> {
             #[serde(default)]
             status: Option<String>,
         }
-        match read_json::<Record>(&self.s.layout.sim_installed(), 64 * 1024) {
-            Some(r) => classify(
-                r.status.as_deref().unwrap_or("ii"),
-                &linux_feed::deb_version(&r.version, r.build),
-            ),
-            None if self.s.layout.sim_installed().exists() => {
-                PackageState::Unknown("unreadable simulated dpkg record".into())
+        let path = self.s.layout.sim_installed();
+        match read_json::<Record>(&path, 64 * 1024) {
+            Some(r) => Ok(Snapshot {
+                status: r.status.unwrap_or_else(|| "ii".into()).trim().into(),
+                version: linux_feed::deb_version(&r.version, r.build),
+                identity: file_identity(&path),
+            }),
+            None if path.exists() => Err("unreadable simulated dpkg record".into()),
+            None => Ok(Snapshot::absent()),
+        }
+    }
+
+    /// Whether the package is still exactly what run `j` started from or left there itself
+    /// (review round 4, finding 17): the build it started from while it has not run dpkg yet;
+    /// exactly the state its last `dpkg -i` left (status, version, file-list identity) after that;
+    /// and while that dpkg was interrupted together with the run, an unfinished state or the build
+    /// from before or the one being installed. A removal never is, nor is an install by anyone
+    /// else (a new file list).
+    fn owns(&self, j: &Journal, now: &Snapshot) -> Result<(), String> {
+        let state = state_of(now);
+        if let PackageState::Removed(why) = &state {
+            return Err(format!("the package was removed ({why})"));
+        }
+        let record =
+            read_json::<Ownership>(&self.s.layout.ownership(), 64 * 1024).filter(|r| r.run == j.id);
+        let ours = match (&record, &state) {
+            (None, PackageState::Installed(v)) => *v == j.from,
+            (None, _) => false,
+            (Some(Ownership { after: Some(a), .. }), _) => a == now,
+            (Some(_), PackageState::Unfinished(_)) => true,
+            (Some(r), PackageState::Installed(_)) => {
+                now.version == r.before.version
+                    || now.version == linux_feed::deb_version(&r.target.version, r.target.build)
             }
-            None => PackageState::Removed("not installed".into()),
+            (Some(_), _) => false,
+        };
+        if ours {
+            Ok(())
+        } else {
+            Err(format!(
+                "the package was changed by another package operation (dpkg: {} {})",
+                now.status, now.version
+            ))
+        }
+    }
+
+    /// The install itself, under dpkg's frontend lock held by the caller: `dpkg -i`, or in the
+    /// simulation `dpkg-deb -x` and the simulated dpkg record.
+    fn run_dpkg(
+        &self,
+        package: &Path,
+        target: &InstalledVersion,
+        step: &str,
+    ) -> Result<(), String> {
+        if self.simulate() {
+            let root = &self.s.layout.root;
+            let mut c = command(DPKG_DEB);
+            c.arg("-x").arg(package).arg(root);
+            let (ok, out, err) = run(c, Duration::from_secs(300))?;
+            self.log_output(&format!("{step}: dpkg-deb -x (simulation)"), ok, &out, &err);
+            if !ok {
+                return Err(format!("dpkg-deb -x failed: {}", err.trim()));
+            }
+            if let Some(d) = self.s.layout.sim_installed().parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            return write_json(&self.s.layout.sim_installed(), target).map_err(|e| e.to_string());
+        }
+        let mut c = command(DPKG);
+        // This process holds dpkg's frontend lock: dpkg must not try to take it again.
+        c.env("DPKG_FRONTEND_LOCKED", "1");
+        c.args(["-i", "--force-confold"]).arg(package);
+        let (ok, out, err) = run(c, Duration::from_secs(900))?;
+        self.log_output(
+            &format!("{step}: dpkg -i {}", package.display()),
+            ok,
+            &out,
+            &err,
+        );
+        if ok {
+            Ok(())
+        } else {
+            Err(format!(
+                "dpkg -i failed: {}",
+                err.lines().last().unwrap_or("").trim()
+            ))
         }
     }
 
@@ -583,12 +736,19 @@ impl Effects for LinuxEffects<'_> {
         Ok(())
     }
 
+    /// Not this run's package any more (removed, or replaced by another package operation).
+    /// dpkg that cannot be asked decides nothing here; an install refuses then (under the lock).
+    fn superseded(&self, j: &Journal) -> Option<String> {
+        let now = self.snapshot().ok()?;
+        self.owns(j, &now).err()
+    }
+
     /// dpkg installs a lower version directly; the updater never removes the package.
     fn uninstall_fallback(&self) -> bool {
         false
     }
 
-    fn install(&self, package: &Path, _j: &Journal, step: &str) -> Result<(), String> {
+    fn install(&self, package: &Path, j: &Journal, step: &str) -> Result<(), String> {
         // dpkg's frontend lock from the state check through dpkg (review round 4, finding 16):
         // a removal either finished before (seen below) or waits until this install is done.
         let _frontend = FrontendLock::acquire(
@@ -597,59 +757,45 @@ impl Effects for LinuxEffects<'_> {
             &|m: &str| self.log(m),
         )
         .map_err(|e| format!("{step}: {e}"))?;
+        let now = self
+            .snapshot()
+            .map_err(|e| format!("{step}: dpkg cannot be asked ({e})"))?;
         // Never undo a deliberate removal, also not one made while this run was between steps.
-        match self.package_state() {
-            PackageState::Removed(why) => {
-                return Err(format!(
-                    "{step}: the package was removed ({why}); a deliberate removal is never undone"
-                ))
-            }
-            PackageState::Unknown(why) => {
-                return Err(format!("{step}: dpkg cannot be asked ({why})"))
-            }
-            _ => {}
+        if let PackageState::Removed(why) = state_of(&now) {
+            return Err(format!(
+                "{step}: the package was removed ({why}); a deliberate removal is never undone"
+            ));
         }
+        // Only over exactly what this run started from or left there itself (finding 17).
+        self.owns(j, &now)
+            .map_err(|why| format!("{step}: {why}; nothing is installed over it"))?;
+        let (_, v, _) = deb_fields(package)?;
+        let (version, build) = linux_feed::parse_deb_version(&v)
+            .ok_or_else(|| format!("unparsable package version {v}"))?;
+        let mut record = Ownership {
+            run: j.id.clone(),
+            target: InstalledVersion { version, build },
+            before: now,
+            after: None,
+        };
+        write_json(&self.s.layout.ownership(), &record)
+            .map_err(|e| format!("{step}: cannot record the install ({e}); dpkg was not run"))?;
         self.sim_barrier();
-        if self.simulate() {
-            let root = &self.s.layout.root;
-            let mut c = command(DPKG_DEB);
-            c.arg("-x").arg(package).arg(root);
-            let (ok, out, err) = run(c, Duration::from_secs(300))?;
-            self.log_output(&format!("{step}: dpkg-deb -x (simulation)"), ok, &out, &err);
-            if !ok {
-                return Err(format!("dpkg-deb -x failed: {}", err.trim()));
+        let result = self.run_dpkg(package, &record.target, step);
+        // Still under the lock: exactly what this dpkg left, the reference for every later step.
+        match self.snapshot() {
+            Ok(after) => {
+                record.after = Some(after);
+                if let Err(e) = write_json(&self.s.layout.ownership(), &record) {
+                    self.s
+                        .log(&format!("{step}: cannot record the installed state: {e}"));
+                }
             }
-            let (_, v, _) = deb_fields(package)?;
-            let (version, build) = linux_feed::parse_deb_version(&v)
-                .ok_or_else(|| format!("unparsable package version {v}"))?;
-            if let Some(d) = self.s.layout.sim_installed().parent() {
-                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-            }
-            return write_json(
-                &self.s.layout.sim_installed(),
-                &InstalledVersion { version, build },
-            )
-            .map_err(|e| e.to_string());
+            Err(e) => self
+                .s
+                .log(&format!("{step}: dpkg cannot be asked after dpkg -i: {e}")),
         }
-        let mut c = command(DPKG);
-        // This process holds dpkg's frontend lock: dpkg must not try to take it again.
-        c.env("DPKG_FRONTEND_LOCKED", "1");
-        c.args(["-i", "--force-confold"]).arg(package);
-        let (ok, out, err) = run(c, Duration::from_secs(900))?;
-        self.log_output(
-            &format!("{step}: dpkg -i {}", package.display()),
-            ok,
-            &out,
-            &err,
-        );
-        if ok {
-            Ok(())
-        } else {
-            Err(format!(
-                "dpkg -i failed: {}",
-                err.lines().last().unwrap_or("").trim()
-            ))
-        }
+        result
     }
 
     /// Not used on Linux: the updater never removes the package (`uninstall_fallback` is false),
@@ -681,10 +827,15 @@ impl Effects for LinuxEffects<'_> {
 
     /// Polls until `want` is installed, the service runs it and its status file is fresh, then
     /// checks once more after 3 s (a crash loop must not pass).
-    fn health(&self, want: &InstalledVersion, keys: &[String], _j: &Journal) -> Option<String> {
+    fn health(&self, want: &InstalledVersion, keys: &[String], j: &Journal) -> Option<String> {
         let deadline = Instant::now() + Duration::from_secs(self.timeout.max(5));
         let mut last = String::from("not checked");
         while Instant::now() < deadline {
+            // Removed or replaced by someone else: nothing left to wait for (finding 17).
+            if let Some(why) = self.superseded(j) {
+                self.s.log(&format!("health: stopped: {why}"));
+                return Some(why);
+            }
             match self.health_once(want, keys) {
                 Ok(pid) => {
                     std::thread::sleep(Duration::from_secs(3));

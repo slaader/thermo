@@ -604,6 +604,7 @@ fn unregister_recovery(s: &Settings) {
 /// goes first, so a timer firing meanwhile finds nothing to do.
 fn clear_recovery(s: &Settings) {
     let _ = std::fs::remove_file(s.layout.recovery_marker());
+    let _ = std::fs::remove_file(s.layout.ownership());
     unregister_recovery(s);
 }
 
@@ -683,23 +684,18 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
         j.mode, j.from.build, j.to.build
     ));
     let e = effects(s, timeout.max(j.timeout), say);
-    // The dpkg state decides (review round 3). The updater never removes the package, so a
-    // package that is not installed, has only its configuration left, or whose removal was
-    // requested was removed deliberately: cancel, never reinstall. Unfinished dpkg states and a
-    // wrong installed version are this updater's own unfinished work: restore.
-    match e.package_state() {
-        super::effects::PackageState::Removed(why) => {
-            return Some(cancel_after_removal(s, &j, &why, say));
-        }
-        super::effects::PackageState::Unknown(why) => {
-            let msg = format!("dpkg cannot be asked ({why}); the interrupted update stays pending");
-            say(&msg);
-            s.log(&msg);
-            let mut r = plain("recovery", "recovery_failed", msg, s);
-            r.pending = true;
-            return Some(r);
-        }
-        _ => {}
+    // The dpkg state decides (review rounds 3 and 4). The updater never removes the package, so a
+    // removal is deliberate, and an install it did not make is someone else's: the transaction
+    // is then cancelled (`Effects::superseded`), never completed or undone over it. Unfinished
+    // dpkg states left by its own interrupted dpkg are restored. A dpkg that cannot be asked
+    // leaves it pending.
+    if let super::effects::PackageState::Unknown(why) = e.package_state() {
+        let msg = format!("dpkg cannot be asked ({why}); the interrupted update stays pending");
+        say(&msg);
+        s.log(&msg);
+        let mut r = plain("recovery", "recovery_failed", msg, s);
+        r.pending = true;
+        return Some(r);
     }
     let mut t = Transaction::new(&s.layout.journal(), &e, j);
     let j = match t.recover() {
@@ -713,7 +709,7 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
             ))
         }
     };
-    if let Some(r) = cancel_if_removed(s, &e, &j, say) {
+    if let Some(r) = cancelled(s, &e, &j, say) {
         return Some(r);
     }
     let saved = finish(s, &j, false);
@@ -732,16 +728,12 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
     Some(r)
 }
 
-/// A deliberate removal while an update was unfinished: the update is cancelled, not completed —
-/// the journal is set aside as `journal.cancelled.json` (kept for the record), the marker and the
-/// recovery units are removed, and the package stays removed.
-fn cancel_after_removal(s: &Settings, j: &Journal, why: &str, say: &dyn Fn(&str)) -> RunResult {
-    let msg = format!(
-        "the package was removed ({why}) while the {:?} {} → {} was unfinished: that update is cancelled and nothing is reinstalled",
-        j.mode, j.from.build, j.to.build
-    );
-    say(&msg);
-    s.log(&msg);
+/// A cancelled run: the journal is set aside as `journal.cancelled.json` (kept for the record),
+/// the marker, the recovery units and the ownership record are removed, no policy changes, and
+/// the package is left exactly as someone else left it.
+fn set_aside(s: &Settings, j: &Journal, msg: &str, say: &dyn Fn(&str)) -> RunResult {
+    say(msg);
+    s.log(msg);
     let journal = s.layout.journal();
     let aside = s.layout.update_dir().join("journal.cancelled.json");
     // Absent: already set aside (the removal's prerm, best effort) and not written again.
@@ -764,23 +756,22 @@ fn cancel_after_removal(s: &Settings, j: &Journal, why: &str, say: &dyn Fn(&str)
     r
 }
 
-/// The same rule once more after a transaction or its recovery returns: a run left pending
-/// because the package was removed while it ran (`apt remove` during its health check) is
-/// cancelled now. Otherwise its journal would be written back after the removal's prerm set it
-/// aside, and would "recover" a later reinstall (review round 3, finding 15: an active recovery).
-fn cancel_if_removed(
-    s: &Settings,
-    e: &LinuxEffects,
-    j: &Journal,
-    say: &dyn Fn(&str),
-) -> Option<RunResult> {
+/// After an update, a rollback or a recovery returns: a run the transaction cancelled (its
+/// package removed or replaced by someone else, review round 4), or one left unfinished while the
+/// package is no longer its own (review round 3: `apt remove` while it ran), is set aside now —
+/// otherwise its journal would be written back after the removal's prerm set it aside and would
+/// later "recover" someone else's install.
+fn cancelled(s: &Settings, e: &LinuxEffects, j: &Journal, say: &dyn Fn(&str)) -> Option<RunResult> {
     if !j.pending() {
-        return None;
+        return (j.result.as_deref() == Some("cancelled"))
+            .then(|| set_aside(s, j, &j.message, say));
     }
-    match e.package_state() {
-        super::effects::PackageState::Removed(why) => Some(cancel_after_removal(s, j, &why, say)),
-        _ => None,
-    }
+    let why = thermo_service::update::txn::Effects::superseded(e, j)?;
+    let msg = format!(
+        "{:?} {} → {} cancelled: {why}; nothing is installed, rolled back or committed over it",
+        j.mode, j.from.build, j.to.build
+    );
+    Some(set_aside(s, j, &msg, say))
 }
 
 /// `thermo update status`: recovers first when root.
@@ -957,7 +948,7 @@ pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
                 s,
             ));
         }
-        if let Some(r) = cancel_if_removed(s, &e, &j, say) {
+        if let Some(r) = cancelled(s, &e, &j, say) {
             return Ok(r);
         }
         let saved = finish(s, &j, o.fail_policy_write);
@@ -1098,7 +1089,7 @@ pub fn rollback(s: &Settings, to: Option<i64>, o: &ApplyOptions, say: &dyn Fn(&s
                 s,
             ));
         }
-        if let Some(r) = cancel_if_removed(s, &e, &j, say) {
+        if let Some(r) = cancelled(s, &e, &j, say) {
             return Ok(r);
         }
         let saved = finish(s, &j, o.fail_policy_write);

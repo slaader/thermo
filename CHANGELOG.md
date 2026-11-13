@@ -103,6 +103,12 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     the lock apt takes), taken before the package's state is checked and held until dpkg exits
     (`DPKG_FRONTEND_LOCKED=1`): a removal can no longer finish between the check and the install
     and be undone (finding 16).
+  - A run acts only on its own package: dpkg's status, version and the identity of
+    `/var/lib/dpkg/info/thermo.list` (new on every unpack) are recorded under that lock before and
+    after each `dpkg -i` (`ownership.json`). A removal or any install by someone else since then
+    cancels the run — at every health-check poll (no more waiting out the deadline), before an
+    undo, a commit, a recovery and every install — instead of rolling back over, committing, or
+    later "recovering" the administrator's package; a cancelled run changes no policy (finding 17).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

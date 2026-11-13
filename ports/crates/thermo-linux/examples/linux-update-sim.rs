@@ -1352,6 +1352,157 @@ fn removal_racing_an_install_is_serialized() -> Result<(), String> {
     Ok(())
 }
 
+fn wait_phase(c: &Case, phase: &str, secs: u64) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        if thermo_service::update::txn::Journal::load(&c.layout().journal())
+            .is_some_and(|j| j.phase.name() == phase)
+        {
+            return Ok(());
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(format!("the run never reached phase {phase}"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The administrator's own install is left exactly as it is: no journal written back, nothing
+/// armed, and neither a later root status nor the recovery entry point "recovers" it.
+fn admins_install_stays(c: &Case, label: &str, build: i64) -> Result<(), String> {
+    let l = c.layout();
+    check(
+        c.installed() == Some(build),
+        &format!(
+            "{label}: the administrator's build {build} stays (installed: {:?})",
+            c.installed()
+        ),
+    )?;
+    check(
+        !l.journal().exists(),
+        &format!("{label}: no journal written back"),
+    )?;
+    check(
+        !l.recovery_marker().exists() && !l.p("/etc/systemd/system/thermo-recover.timer").exists(),
+        &format!("{label}: nothing armed"),
+    )?;
+    let r = run::recover(&c.settings(), &quiet).map_err(|e| e.message)?;
+    check(
+        r.is_none() && c.installed() == Some(build),
+        &format!("{label}: a later status recovers nothing: {r:?}"),
+    )?;
+    let out = Command::new(l.recovery_runner())
+        .args(["update", "_recover", "--simulate", "--prefix"])
+        .arg(&c.prefix)
+        .output()
+        .map_err(|e| e.to_string())?;
+    check(
+        out.status.success() && c.installed() == Some(build),
+        &format!("{label}: a later timer run changes nothing"),
+    )
+}
+
+/// Review round 4, finding 17: a removal during a health check followed by a prompt reinstall by
+/// the administrator — of another build, or of the very same build before the next poll — cancels
+/// the run. It never rolls back over, commits on behalf of, or later "recovers" the
+/// administrator's install. Variants: the update's health check with another build seen by a poll
+/// (the reviewer's reproduction: before, rolled back to 100 over 102), the same build reinstalled
+/// before the next poll (before: committed as this run's install), and the recovery's health check
+/// with another build (before: a pending journal written back).
+fn removal_and_reinstall_during_a_health_check_cancel_the_run() -> Result<(), String> {
+    for (label, recovery, same_build) in [
+        ("update, another build", false, false),
+        ("update, the same build before the next poll", false, true),
+        ("recovery, another build", true, false),
+    ] {
+        let c = Case::new(&format!(
+            "reinstalled-{}{}",
+            recovery as u8, same_build as u8
+        ));
+        c.install_initial(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.17.1", 100));
+        c.publish(&Pkg {
+            daemon: if recovery {
+                Daemon::Healthy
+            } else {
+                Daemon::WrongBuild
+            },
+            ..pkg("0.18.0", 101)
+        });
+        let s = c.settings();
+        let admins = if same_build {
+            pkg("0.18.0", 101)
+        } else {
+            pkg("0.19.0", 102)
+        };
+        let mut child = None;
+        let mut update = None;
+        if recovery {
+            let o = ApplyOptions {
+                faults: Faults::parse("crash-after:install").unwrap(),
+                ..opts()
+            };
+            run::apply(&s, &o, &quiet);
+            child = Some(spawn_run(&c, true)?);
+            wait_phase(&c, "undo_started", 60)?;
+        } else {
+            let s2 = c.settings();
+            let o = ApplyOptions {
+                timeout: 15,
+                ..opts()
+            };
+            update = Some(std::thread::spawn(move || run::apply(&s2, &o, &quiet)));
+            wait_phase(&c, "started", 60)?;
+        }
+        remove_deliberately(&c, false);
+        prerm_cleanup(&c);
+        if !same_build {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        c.install_initial(&admins);
+        let result = if let Some(mut ch) = child {
+            ch.wait().map_err(|e| e.to_string())?;
+            serde_json::from_slice::<serde_json::Value>(
+                &std::fs::read(c.layout().last_run()).unwrap_or_default(),
+            )
+            .ok()
+            .and_then(|v| v["result"].as_str().map(String::from))
+            .unwrap_or_default()
+        } else {
+            let r = update
+                .unwrap()
+                .join()
+                .map_err(|_| "update thread panicked")?;
+            r.result
+        };
+        check(
+            result == "cancelled",
+            &format!("{label}: the run is cancelled (result {result})"),
+        )?;
+        admins_install_stays(&c, label, admins.build)?;
+    }
+    Ok(())
+}
+
+/// What a `dpkg -i` killed together with its run leaves behind: dpkg's record in an unfinished
+/// `status`, and the updater's ownership record without the state after dpkg (dpkg never
+/// returned). The simulation cannot kill its in-process "dpkg" half-way, so it writes exactly that.
+fn killed_inside_dpkg(c: &Case, status: &str, version: &str, build: i64) {
+    let l = c.layout();
+    std::fs::write(
+        l.sim_installed(),
+        serde_json::to_vec(
+            &serde_json::json!({"version": version, "build": build, "status": status}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut o: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(l.ownership()).unwrap()).unwrap();
+    o["after"] = serde_json::Value::Null;
+    std::fs::write(l.ownership(), serde_json::to_vec(&o).unwrap()).unwrap();
+}
+
 /// Review round 3: partial dpkg states and a wrong installed version are the updater's own
 /// unfinished work: recovery restores them.
 fn partial_dpkg_states_are_restored() -> Result<(), String> {
@@ -1365,14 +1516,7 @@ fn partial_dpkg_states_are_restored() -> Result<(), String> {
             ..opts()
         };
         run::apply(&c.settings(), &o, &quiet);
-        std::fs::write(
-            c.layout().sim_installed(),
-            serde_json::to_vec(
-                &serde_json::json!({"version": "0.18.0", "build": 101, "status": status}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        killed_inside_dpkg(&c, status, "0.18.0", 101);
         boot(&c, status)?;
         check(
             c.installed() == Some(100),
@@ -1773,6 +1917,10 @@ fn main() {
         (
             "removal racing an install: serialized by dpkg's frontend lock, never reinstalled",
             removal_racing_an_install_is_serialized,
+        ),
+        (
+            "removal and a prompt reinstall during a health check cancel the run",
+            removal_and_reinstall_during_a_health_check_cancel_the_run,
         ),
         (
             "partial dpkg states (iU, iF, iH) are restored",

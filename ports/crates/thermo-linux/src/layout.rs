@@ -150,6 +150,10 @@ impl Layout {
     pub fn recovery_marker(&self) -> PathBuf {
         self.update_dir().join("recovery-needed")
     }
+    /// The updater's record of what its run's last `dpkg -i` left installed (review round 4).
+    pub fn ownership(&self) -> PathBuf {
+        self.update_dir().join("ownership.json")
+    }
     /// dpkg's frontend lock (`/var/lib/dpkg/lock-frontend`; simulation: inside the root).
     pub fn dpkg_frontend_lock(&self) -> PathBuf {
         self.p("/var/lib/dpkg/lock-frontend")

@@ -1176,6 +1176,31 @@ removal that finished in between — a preempted or delayed `dpkg` child — was
 updater waits up to 300 s for the lock while another package operation runs. It is a classic POSIX
 record lock, like apt's, held only in the updater's own process.
 
+**Only this run's own package** (review round 4, finding 17). Under that lock, right before its
+`dpkg -i` and again as soon as dpkg has exited, the updater records in
+`/var/lib/thermo-update/ownership.json` what the package is: dpkg's status and version and the
+identity (inode, modification time, size) of dpkg's file list `/var/lib/dpkg/info/thermo.list`.
+dpkg writes that file anew on every unpack, even of the identical package, and deletes it on
+removal (`--configure` leaves it alone; verified on Debian 13). So any removal and any install by
+someone else change it, also a reinstall of the very same build. A run acts on the package only
+while it is exactly what the run started from (before its first `dpkg -i`) or what its last
+`dpkg -i` left. If that dpkg was interrupted together with the run, the package may also be in an
+unfinished state, or at the build from before or the one being installed. This is checked:
+* under the lock before every `dpkg -i` (forward, undo, recovery);
+* at every poll of a health check, which stops at once instead of waiting out its deadline;
+* before the undo, and before the commit;
+* when a recovery starts.
+
+If the package is not the run's own any more, the run is **cancelled**: no undo, no commit,
+nothing installed or rolled back over the administrator's package, and no policy change (no
+quarantine). Its journal is set aside as `journal.cancelled.json`, and the marker, the units and
+the ownership record are removed. Before this, a removal during a health check followed by a
+prompt reinstall was forgotten. The run rolled back over the administrator's build, committed
+their reinstall as its own, or wrote a pending journal back that "recovered" it later. One narrow
+window remains: if a run is killed between its dpkg finishing and the record being written, and
+someone then installs exactly the build it was installing before the recovery runs, the recovery
+takes that build for its own.
+
 `prerm remove` needs no flag and no lock for this. As a documented best-effort courtesy it disarms
 a pending recovery at once (sets an unfinished journal aside, removes the marker and units, stops
 the timer); if it does not get to (an older package's script, a failure), the recovery cancels at
@@ -1304,7 +1329,12 @@ unfinished dpkg states `iU`, `iF`, `iH` restored. Round 4: a removal racing an i
 recovery, remove and purge) with a test barrier right before the run's "dpkg" (after its state
 check; simulation only: `<root>/.thermo-sim-hold-dpkg`) and the harness taking the root's
 `lock-frontend` as apt does — install first: the removal must wait, then stays; removal first: the
-run waits, then is cancelled without installing.
+run waits, then is cancelled without installing. A removal during the update's health check
+followed by a reinstall of another build (polled), or of the same build before the next poll, and
+during a recovery's health check with another build: each run `cancelled`, the administrator's
+build left alone, no journal written back, and nothing on a later status or timer run. (The
+simulation's partial-state cases write what a dpkg killed with its run leaves: the unfinished
+status and an ownership record without the state after dpkg.)
 
 Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
 `exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now
