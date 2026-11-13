@@ -42,6 +42,11 @@ pub struct ApplyOptions {
     pub reason: String,
     /// `thermo-update.service` on behalf of another computer (`--unattended`).
     pub unattended: bool,
+    /// Test hooks (simulation only): stop right after the terminal journal write, before the
+    /// update policy is written (`--test-inject crash-after:policy`); make the policy write fail
+    /// (`--test-inject fail:policy-write`).
+    pub crash_before_policy: bool,
+    pub fail_policy_write: bool,
 }
 
 /// A verified, evaluated offer.
@@ -206,9 +211,15 @@ fn evaluate(
     let m = open_linux(&envelope, &s.keys).map_err(|e| ClientError::new(12, e.to_string()))?;
     let installed = installed(s);
     let os = glibc();
+    // The last transaction's terminal policy (quarantine, release, floor) counts before any offer
+    // is evaluated, also when it was never written (review round 1, finding 3).
+    let journal = Journal::load(&s.layout.journal());
     let d = if record {
         ensure_update_dir(s)?;
         thermo_service::update::policy::update(&s.layout.policy(), &s.layout.policy_lock(), |p| {
+            if let Some(j) = &journal {
+                apply_policy(p, j);
+            }
             let d = m.evaluate(&installed, p, os, allow_q);
             if !matches!(d, UpdateDecision::StaleFeed(_)) {
                 p.see(m.build);
@@ -218,7 +229,11 @@ fn evaluate(
         .map_err(|e| ClientError::new(1, format!("the update policy cannot be updated: {e}")))?
         .0
     } else {
-        m.evaluate(&installed, &load_policy(s), os, allow_q)
+        let mut p = load_policy(s);
+        if let Some(j) = &journal {
+            apply_policy(&mut p, j);
+        }
+        m.evaluate(&installed, &p, os, allow_q)
     };
     let floor = match d {
         UpdateDecision::StaleFeed(b) => Some(b),
@@ -387,11 +402,44 @@ fn plain(run_id: &str, result: &str, message: impl Into<String>, s: &Settings) -
     }
 }
 
-fn finish(s: &Settings, j: &Journal) {
-    let _ =
-        thermo_service::update::policy::update(&s.layout.policy(), &s.layout.policy_lock(), |p| {
-            apply_policy(p, j)
-        });
+/// Applies the terminal policy of `j` (idempotent). An error is reported, never ignored: the
+/// journal stays the evidence and every later run applies it again before it does anything else.
+fn finish(s: &Settings, j: &Journal, fail: bool) -> Result<(), String> {
+    if fail {
+        return Err("policy write failed (injected)".into());
+    }
+    thermo_service::update::policy::update(&s.layout.policy(), &s.layout.policy_lock(), |p| {
+        apply_policy(p, j)
+    })
+    .map(|_| ())
+}
+
+/// Applies the last journal's terminal policy (`finish` again) before a new transaction or a
+/// recovery may replace that journal. Err = the policy cannot be saved: nothing else may run.
+fn reapply_journal_policy(s: &Settings) -> Result<(), ClientError> {
+    let Some(j) = Journal::load(&s.layout.journal()) else {
+        return Ok(());
+    };
+    finish(s, &j, false).map_err(|e| {
+        ClientError::new(
+            1,
+            format!(
+                "the update policy of the last transaction ({}) cannot be saved ({e}); nothing else runs until it can",
+                j.id
+            ),
+        )
+    })
+}
+
+/// A run result whose policy write failed says so.
+fn note_policy(mut r: RunResult, saved: Result<(), String>) -> RunResult {
+    if let Err(e) = saved {
+        r.message = format!(
+            "{}; the update policy could not be saved ({e}): the next update run applies it again",
+            r.message
+        );
+    }
+    r
 }
 
 /// SIGHUP/SIGINT/SIGTERM/SIGPIPE ignored for the rest of this process (a root transaction must not
@@ -416,6 +464,11 @@ fn lock(s: &Settings) -> Result<Lock, ClientError> {
 fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunResult> {
     let j = Journal::load(&s.layout.journal())?;
     if !j.pending() {
+        // A finished journal whose policy was never written (crash, full disk) is finalized now.
+        if let Err(e) = reapply_journal_policy(s) {
+            say(&e.message);
+            s.log(&e.message);
+        }
         return None;
     }
     say(&format!(
@@ -435,8 +488,8 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
             ))
         }
     };
-    finish(s, &j);
-    let mut r = result_of(&j, &j.id);
+    let saved = finish(s, &j, false);
+    let mut r = note_policy(result_of(&j, &j.id), saved);
     if r.result == "installed"
         || r.result == "restored"
         || r.result == "aborted"
@@ -470,6 +523,9 @@ pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
                 return Ok(r);
             }
         }
+        // The last transaction's policy is on disk before a new transaction may replace its
+        // journal (review round 1, finding 3).
+        reapply_journal_policy(s)?;
         // The root side of a remote request enforces the opt-out itself (review round 1,
         // finding 4): it reads update.conf as root, after recovering any interrupted run.
         if o.unattended && !s.remote_updates {
@@ -553,8 +609,16 @@ pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
                 ))
             }
         };
-        finish(s, &j);
-        Ok(result_of(&j, &run_id))
+        if o.crash_before_policy {
+            return Ok(plain(
+                &run_id,
+                "failed",
+                "simulated crash after the terminal journal, before the policy",
+                s,
+            ));
+        }
+        let saved = finish(s, &j, o.fail_policy_write);
+        Ok(note_policy(result_of(&j, &run_id), saved))
     })();
     let r = r.unwrap_or_else(|e| RunResult {
         run_id: run_id.clone(),
@@ -595,6 +659,9 @@ pub fn rollback(s: &Settings, to: Option<i64>, o: &ApplyOptions, say: &dyn Fn(&s
                 return Ok(r);
             }
         }
+        // The last transaction's policy is on disk before a new transaction may replace its
+        // journal (review round 1, finding 3).
+        reapply_journal_policy(s)?;
         let store = Store::new(s.layout.store());
         let inst = installed(s);
         let target = match to {
@@ -675,8 +742,16 @@ pub fn rollback(s: &Settings, to: Option<i64>, o: &ApplyOptions, say: &dyn Fn(&s
                 ))
             }
         };
-        finish(s, &j);
-        Ok(result_of(&j, &run_id))
+        if o.crash_before_policy {
+            return Ok(plain(
+                &run_id,
+                "failed",
+                "simulated crash after the terminal journal, before the policy",
+                s,
+            ));
+        }
+        let saved = finish(s, &j, o.fail_policy_write);
+        Ok(note_policy(result_of(&j, &run_id), saved))
     })();
     let r = r.unwrap_or_else(|e| RunResult {
         run_id: run_id.clone(),

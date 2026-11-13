@@ -45,6 +45,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   - Rollback package repair: a damaged retained package of the installed build is replaced by the
     feed's verified copy instead of being kept because its metadata matched, and the retained bytes
     are re-verified before an update counts as rollback-safe (finding 1).
+  - Quarantine survives a crash: the last journal's terminal policy (quarantine of a build that
+    failed its health check or was rolled back) is applied again before any offer is evaluated, at
+    recovery and before a rollback; a failed policy write is reported and blocks a new transaction
+    instead of being ignored (finding 3).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

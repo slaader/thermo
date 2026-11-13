@@ -544,10 +544,14 @@ fn load(a: &Args) -> Result<Settings, CliError> {
 
 fn apply_options(a: &Args, reason: &str) -> Result<ApplyOptions, CliError> {
     let timeout = a.integer("--timeout", 60, 5, 600)? as u64;
-    let mut faults = match a.opt("--test-inject") {
+    // Linux-only hooks around the policy write (review round 1, finding 3), then the shared ones.
+    let inject = a.opt("--test-inject");
+    let crash_before_policy = inject == Some("crash-after:policy");
+    let fail_policy_write = inject == Some("fail:policy-write");
+    let mut faults = match inject.filter(|_| !crash_before_policy && !fail_policy_write) {
         Some(i) => Faults::parse(i).ok_or_else(|| {
             CliError::Usage(format!(
-                "--test-inject: crash-after:<step> or fail:<step>; steps: {}",
+                "--test-inject: crash-after:<step> or fail:<step>; steps: {}, policy; fail:policy-write",
                 Faults::CRASH_POINTS.join(", ")
             ))
         })?,
@@ -563,6 +567,8 @@ fn apply_options(a: &Args, reason: &str) -> Result<ApplyOptions, CliError> {
         faults,
         reason: reason.into(),
         unattended: a.flag("--unattended"),
+        crash_before_policy,
+        fail_policy_write,
     })
 }
 

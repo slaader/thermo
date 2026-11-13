@@ -1127,6 +1127,15 @@ The Windows transaction and journal (`txn::Transaction`, `journal.json` in
 (apt running). Every phase is durable before the next step; recovery inspects what dpkg reports as
 installed, so every step is idempotent.
 
+**Terminal policy.** The journal's terminal record is durable before the policy (quarantine, release,
+stale-feed floor) is written. Every later `check`, `apply`, `rollback` and recovery first applies the
+last journal's policy again under the policy lock (idempotent; an unprivileged check or the daemon
+applies it in memory), so a crash between the two writes or a failed policy write never lets a
+failed or rolled-back build be offered again. A policy that cannot be saved is reported in the run
+result, and no new transaction starts (exit 1) until it can, so the journal is never replaced while
+it is the only evidence (review round 1, finding 3). Simulation hooks: `--test-inject
+crash-after:policy`, `--test-inject fail:policy-write`.
+
 **Health check** (default 60 s, `--timeout`): dpkg reports exactly the new `<version>-<build>` as
 installed (`ii`); `thermo.service` is `active/running`; `/run/thermo/status.json` comes from the
 service's `MainPID`, names the new version and build and is at most 10 s old; the installed keys

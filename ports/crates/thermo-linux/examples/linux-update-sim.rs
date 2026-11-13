@@ -615,6 +615,87 @@ fn remote_request() -> Result<(), String> {
     Ok(())
 }
 
+/// Review round 1, finding 3: the terminal journal is durable before the policy is written. A
+/// crash in between (failed-health undo, manual rollback) or a failed policy write must not lose
+/// the quarantine: the next run repairs the policy before it evaluates an offer.
+fn terminal_journal_keeps_its_quarantine() -> Result<(), String> {
+    // (a) failed health check, crash before the policy.
+    let c = Case::new("policy-undo");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&Pkg {
+        daemon: Daemon::WrongBuild,
+        ..pkg("0.18.0", 101)
+    });
+    let s = c.settings();
+    let o = ApplyOptions {
+        crash_before_policy: true,
+        ..opts()
+    };
+    let r = run::apply(&s, &o, &quiet);
+    check(
+        r.message.contains("simulated crash"),
+        &format!("crash injected: {r:?}"),
+    )?;
+    check(c.installed() == Some(100), "100 restored before the crash")?;
+    let k = run::check(&s, false, true).map_err(|e| e.message)?;
+    check(
+        k.status == "quarantined",
+        &format!("101 quarantined after the crash: {}", k.status),
+    )?;
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.result == "nothing_to_do" && c.installed() == Some(100),
+        &format!("not retried: {r:?}"),
+    )?;
+    c.stop();
+    // (b) manual rollback, crash before the policy.
+    let c = Case::new("policy-rollback");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101));
+    let s = c.settings();
+    let r = run::apply(&s, &opts(), &quiet);
+    check(r.result == "installed", &format!("101 installed: {r:?}"))?;
+    let o = ApplyOptions {
+        crash_before_policy: true,
+        ..opts()
+    };
+    run::rollback(&s, None, &o, &quiet);
+    check(c.installed() == Some(100), "rolled back to 100")?;
+    let k = run::check(&s, false, true).map_err(|e| e.message)?;
+    check(
+        k.status == "quarantined",
+        &format!("101 quarantined after a manual rollback: {}", k.status),
+    )?;
+    c.stop();
+    // (c) the policy write fails; the next run repairs it before evaluating the offer.
+    let c = Case::new("policy-write");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&Pkg {
+        daemon: Daemon::WrongBuild,
+        ..pkg("0.18.0", 101)
+    });
+    let s = c.settings();
+    let o = ApplyOptions {
+        fail_policy_write: true,
+        ..opts()
+    };
+    let r = run::apply(&s, &o, &quiet);
+    check(
+        r.exit_code == 13 && !c.policy().is_quarantined(101),
+        &format!("policy not written: {r:?}"),
+    )?;
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.result == "nothing_to_do" && c.installed() == Some(100) && c.policy().is_quarantined(101),
+        &format!("repaired before the offer was evaluated: {r:?}"),
+    )?;
+    c.stop();
+    Ok(())
+}
+
 /// Review round 1, finding 1: a damaged retained package of the installed build is replaced by
 /// the feed's verified copy (not kept because its metadata matches), so a failed update can still
 /// roll back to it.
@@ -850,6 +931,10 @@ fn main() {
         (
             "remote request: upToDate, started + trigger file, disabled",
             remote_request,
+        ),
+        (
+            "terminal journal keeps its quarantine (crash or failed policy write)",
+            terminal_journal_keeps_its_quarantine,
         ),
         (
             "damaged rollback cache is repaired before an update",
