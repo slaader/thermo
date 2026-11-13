@@ -403,51 +403,58 @@ pub fn admin_only(path: &Path, extra: Option<&str>) -> Result<(), String> {
 }
 
 /// Opens every object of `chain` (`thermo_core::trust::launch_chain`: the volume root down to the
-/// executable) without following a reparse point and **without `FILE_SHARE_DELETE`**, with a data
-/// right so that share mode binds: while the returned handles are open nothing in the chain can be
-/// renamed, deleted or replaced (and the executable not written). Each is checked on its own handle:
-/// not a link, a directory except the last, and owner/DACL by its rule (review round 2, finding 7).
-/// Hold the handles until the launched process has been created.
+/// executable) with [`hold`] and checks each on its own handle: owner/DACL by its rule (review
+/// round 2, finding 7). While the returned handles are open nothing in the chain can be renamed,
+/// deleted or replaced (and the executable not written). Hold them until the launched process has
+/// been created.
 pub fn pin_chain(chain: &[(String, u32)]) -> Result<Vec<Handle>, String> {
     let mut pins = Vec::with_capacity(chain.len());
     for (i, (path, mask)) in chain.iter().enumerate() {
-        let last = i + 1 == chain.len();
-        let w = wide(path);
-        let share = if last {
-            FILE_SHARE_READ
-        } else {
-            FILE_SHARE_READ | FILE_SHARE_WRITE
-        };
-        let h = unsafe {
-            CreateFileW(
-                w.as_ptr(),
-                FILE_READ_DATA | READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                share,
-                std::ptr::null(),
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                std::ptr::null_mut(),
-            )
-        };
-        if h == INVALID_HANDLE_VALUE {
-            return Err(format!(
-                "{path}: cannot hold it ({})",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let h = Handle(h);
-        let attributes = info(h.0)?.dwFileAttributes;
-        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(format!("{path} is a link"));
-        }
-        if (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) == last {
-            return Err(format!("{path}: not the expected kind of object"));
-        }
+        let h = hold(path, i + 1 == chain.len())?;
         let (owner, dacl) = security(h.0, SE_FILE_OBJECT, path)?;
         trust::verdict(path, &owner, dacl.as_deref(), *mask, None)?;
         pins.push(h);
     }
     Ok(pins)
+}
+
+/// Opens `path` without following a reparse point and **without `FILE_SHARE_DELETE`**, with a data
+/// right so that share mode binds (the executable, `file`, also without `FILE_SHARE_WRITE`): while
+/// the handle is open the object cannot be renamed, deleted or replaced. Refuses a link and the
+/// wrong kind of object (a directory unless `file`).
+pub fn hold(path: &str, file: bool) -> Result<Handle, String> {
+    let w = wide(path);
+    let share = if file {
+        FILE_SHARE_READ
+    } else {
+        FILE_SHARE_READ | FILE_SHARE_WRITE
+    };
+    let h = unsafe {
+        CreateFileW(
+            w.as_ptr(),
+            FILE_READ_DATA | READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            share,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "{path}: cannot hold it ({})",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let h = Handle(h);
+    let attributes = info(h.0)?.dwFileAttributes;
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(format!("{path} is a link"));
+    }
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY != 0) == file {
+        return Err(format!("{path}: not the expected kind of object"));
+    }
+    Ok(h)
 }
 
 struct Key(HKEY);
