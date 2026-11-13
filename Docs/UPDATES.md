@@ -957,15 +957,24 @@ answered `busy`. The guard is never held after its owner returned and never outl
 nothing in the app can stay "busy": restarting Thermo changes nothing either, because nothing is
 assumed at start.
 
-A round starts only when the service **answers** that nothing is running or pending here (a build
-without a local updater has nothing to wait for). Otherwise the panel says why and does not start:
-another operation of Thermo is running; an update, rollback or recovery is running or pending (try
-again when it has finished); or the service cannot be asked — then a running update cannot be ruled
-out, and the text says how to get out of it (below). So this PC never installs before the asked hosts
-answered, a round never starts while an update of this PC is under way, and at most one local install
-runs. Not covered, deliberately: an install that someone else starts *during* a round (`thermo update`
-in a terminal, Thermo in another user's session) — the service runs it and its runner may quit this
-app as for any install; the round's own ordering is unaffected, and the asked hosts update anyway.
+A round **that includes this PC** starts only when the service **answers** that nothing is running or
+pending here (a build without a local updater has nothing to wait for). Otherwise the panel says why
+and does not start: another operation of Thermo is running; an update, rollback or recovery is
+running or pending (try again when it has finished); or the service cannot be asked — then a running
+update cannot be ruled out, and the text says how to get out of it (below). A round **without this PC**
+needs no such answer when the service cannot be asked: nothing is to be installed here, so it runs and
+the panel shows one line, "This PC's update service is not answering; this PC is not part of this
+round." It still does not start while the service answers that an update of this PC is running or
+pending (that update quits Thermo when it installs). So this PC never installs before the asked hosts
+answered, a round with this PC never starts while an update of this PC is under way, and at most one
+local install runs.
+
+**Known limitation:** an install that someone else starts *during* a round — `thermo update` in a
+terminal, Thermo in another user's session — is not prevented. The service runs it like any other,
+and its runner quits this Thermo before `msiexec` as for every install, which ends the round's panel.
+The round's own order is unaffected (it installs this PC last, through the service, which refuses a
+second install while one runs), and the hosts already asked update on their own. Preventing it would
+need a lease on the service for the length of a round; there is none, deliberately.
 
 The displayed state ("Updating to …", the result) is only display. A started run's result is shown when
 it arrives (`thermo update status` shows it otherwise); a lost answer to the install request (the

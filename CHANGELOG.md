@@ -96,12 +96,15 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   `-round4-sol.md`): whether an update runs on this PC is now only the ThermoCollector service's answer.
   Its status counts a runner it started as busy until the runner published its result or its process
   ended — also before the runner holds the update lock — and an interrupted transaction as pending.
-  The update center starts a round only when the service answers that nothing runs or is pending
-  here, and otherwise says why and what to do; the app's own guard only keeps its own operations from
+  The update center starts a round that includes this PC only when the service answers that nothing
+  runs or is pending here, and otherwise says why and what to do (a round without this PC also runs
+  when the service is not answering, with a note); the app's own guard only keeps its own operations from
   overlapping and is never held after they returned, so Thermo can no longer stay "busy" by itself,
   and a restart changes nothing. `thermo update status` shows "Running now"; as administrator it
   recovers a pending transaction (Docs/UPDATES.md, "When this PC stays busy"). A lost answer to the
   install request says that the run may have started (findings 11–13; completes round-1 finding 5).
+  Known limitation: an install started elsewhere during a round (`thermo update`, another user's
+  Thermo) is not prevented.
 - **Review round 2 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round2-sol.md`):
   - The UAC launch path is trusted end to end: the registry keys it comes from are checked, every
     directory from the drive root down is checked (an ancestor someone else could rename refuses), and

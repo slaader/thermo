@@ -108,8 +108,9 @@ installs through the existing Windows updater (`updates::install`, exactly the b
 own check found); the service then quits and restarts the app. Since round 4 the ThermoCollector
 service is the only authority on "an update is running or pending here": its status counts its lock,
 a runner it started that has not published its result while its process lives (also before it took
-the lock) and its journal. A round starts only when the service answers that nothing runs or is
-pending; the app's guard (`updates::reserve`) only keeps the app's own round, scheduled check, inbound
+the lock) and its journal. A round that includes this PC starts only when the service answers that
+nothing runs or is pending; a round without this PC also runs when the service cannot be asked, with
+a one-line note (coordinator decision); the app's guard (`updates::reserve`) only keeps the app's own round, scheduled check, inbound
 request and center check from overlapping and is held no longer than the round, or the check/`apply`
 call. So nothing installs on this PC before the asked hosts answered, nothing in the app can stay
 "busy", and a restart changes nothing (rounds 1–3 built up app-side ownership of runs instead; round 4
@@ -309,8 +310,12 @@ Native checks owed for review round 2 (`Reports/ports/review-phase4-windows-roun
     …" instead of a check. (c) An inbound `update` whose download fails (feed SHA-256 changed after the
     check) and one whose feed no longer offers the build: the PC answers `started`, then shows the
     error / idles, and a second request or a round is accepted at once. (d) Stop the simulation service
-    (which this test started): a round is refused with the "cannot be asked" text naming the reason;
-    start it again: the next round starts — without restarting the app.
+    (which this test started): a round **with** this PC ticked is refused with the "cannot be asked"
+    text naming the reason; a round **without** this PC runs, asks the ticked hosts and shows the one
+    line "This PC's update service is not answering; this PC is not part of this round." (Czech:
+    "Aktualizační služba tohoto PC neodpovídá; tento počítač se tohoto kola neúčastní."). Start the
+    service again: the next round with this PC starts — without restarting the app. With the service
+    answering busy (step 24), both kinds of round are refused.
 21. **Diagnostics of the helper.** A failed `AdjustTokenPrivileges` (not `ERROR_NOT_ALL_ASSIGNED`)
     followed by `denied` is exit 7, not 8 (fault-injected dev build); exit codes 2–9 match
     `Docs/CLI.md`.
@@ -473,10 +478,11 @@ had a hole, a runner between commit and lock (11.1).
    handed this PC's install to the service. The scheduled check, an inbound request and the center
    check hold it until their check/`apply` call returned. It is never held longer, and it does not
    survive a restart.
-3. **A round starts only on the service's answer** "nothing running or pending" (`begin_round`). The
-   center keeps its behaviour: others first, this PC last. Otherwise the panel says why: another
-   operation of this app, the service busy, or the service cannot be asked with the reason and what to
-   do. A build without a local updater (code 15) has nothing to wait for.
+3. **A round that includes this PC starts only on the service's answer** "nothing running or
+   pending" (`begin_round`). The center keeps its behaviour: others first, this PC last. Otherwise the
+   panel says why: another operation of this app, the service busy, or the service cannot be asked
+   with the reason and what to do. A build without a local updater (code 15) has nothing to wait for.
+   A round without this PC also runs when the service cannot be asked (see the decision below).
 4. **Scheduled and inbound updates** ask the service through `apply`/`status` and get busy from it.
    The displayed state ("Updating", results) is display only.
 5. **Way out (13).** No app state can latch. "When this PC stays busy" in Docs/UPDATES.md is the
@@ -514,15 +520,27 @@ The lifecycle is what got simpler: nothing in the app outlives a call.
 | 13 | an indefinite reservation with no documented way out | **Removed:** no app latch exists. A refusal names its cause and remedy; Docs/UPDATES.md "When this PC stays busy" | `a_round_starts_only_when_the_service_answers_idle` (`Refusal::text` for every case), `what_a_status_answer_proves`; runbook 20 (d), 24–26 | 17a25bc, d370f74 |
 | 5 | competing local update during a round | this app's own: guard; any other: the service refuses a round while it runs or is pending, and refuses a second install | `a_center_round_reserves_the_updater` (adapted), the two tests above | 17a25bc |
 
-**Deliberately not covered, and why that is acceptable.** An install that *someone else* starts during
-a round (`thermo update` in a terminal, another user's Thermo) runs in the service, and its runner may
-quit this app like any install. No app-side mechanism ever covered those actors. Preventing it would
-need a service-side round lease, a protocol change. The round's own order is unaffected (it installs
-this PC last, through the service, which refuses while busy), and the asked hosts update on their own.
+**Known limitation (coordinator decision: accepted, no service lease).** An install that *someone
+else* starts during a round (`thermo update` in a terminal, another user's Thermo) runs in the
+service, and its runner quits this app like any install. No app-side mechanism ever covered those
+actors; preventing it would need a service-side round lease, a protocol change, which was decided
+against. The round's own order is unaffected (it installs this PC last, through the service, which
+refuses while busy), and the asked hosts update on their own. Documented in Docs/UPDATES.md, "Who
+decides that an update is running".
 
-**Behaviour change.** A remote-only round is now refused while this PC's service cannot be asked. In
-rounds 1–3 it ran, with this PC's line "Failed". This is the fail-closed reading of "unknown is not
-idle" from rounds 3–4. The panel says how to fix the service.
+**Decision on a round without this PC (coordinator, after round 4).** First version of round 4: every
+round was refused while this PC's service could not be asked. Decided instead, implemented in
+a follow-up commit: a round in which this PC is **not** ticked runs when the service cannot be asked —
+nothing is to be installed here, and refusing buys no safety, since an install started elsewhere is
+not covered either way — and the panel shows one line, "This PC's update service is not answering;
+this PC is not part of this round." A round that **includes** this PC is still refused unless the
+service answers idle. Both kinds are refused while the service answers busy or pending: an update of
+this PC is then under way and quits Thermo when it installs (unchanged; not part of the decision).
+Test: `updates::a_round_without_this_pc_runs_when_the_service_cannot_be_asked` (settings unusable,
+service unreachable, not asked: with this PC refused, without it runs with the note and holds the
+guard; idle: no note; busy: both refused; did not compile first — `begin_round` had no "this PC"
+input); `a_round_starts_only_when_the_service_answers_idle` keeps the with-this-PC cases. Runbook
+20 (d).
 
 Tests adapted to the new contract (same names, new assertions): `a_center_round_reserves_the_updater`
 (uses `begin_round`; the scheduled check does not even check during a round),
@@ -541,3 +559,8 @@ change); UI `tsc --noEmit` clean, `npm test` 5 passed. Windows: still not compil
 This round's `cfg(windows)` changes are checked by hand only: the runner marker and start counter in
 `service.rs`, the `busy` expression in `status_info`, and the "Running now" row in the Windows
 `thermo update status`. Runbook steps 20, 23 and 24–26 cover them.
+
+After the coordinator's decision (round without this PC), on the Mac: `THERMO_REQUIRE_SWIFT=1 cargo test
+--workspace` **333 passed, 0 failed** (+1); clippy, `cargo fmt --check`, `git diff --check` clean;
+Swift filter 22 passed; UI `tsc --noEmit` clean, `npm test` 5 passed. Windows still not compiled or run.
+This change has no `cfg(windows)` code.

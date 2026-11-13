@@ -154,14 +154,49 @@ impl Refusal {
     }
 }
 
-/// Starts an update-center round: takes this app's guard, then asks the service — only its answer
-/// "nothing running or pending" (or a build without a local updater) lets the round start. In a
-/// fresh process the same: nothing is assumed (review round 4, findings 11–13).
-pub fn begin_round() -> Result<Reservation, Refusal> {
+/// A started update-center round: this app's guard, held until the round ends or handed this PC's
+/// install to the service.
+#[derive(Debug)]
+pub struct Round {
+    pub guard: Reservation,
+    /// This PC's update service could not be asked; the round runs because this PC is not part of
+    /// it (coordinator decision after review round 4).
+    unanswered: bool,
+}
+
+impl Round {
+    /// The one-line note the panel shows, if any.
+    pub fn note(&self, en: bool) -> Option<String> {
+        self.unanswered.then(|| {
+            if en {
+                "This PC's update service is not answering; this PC is not part of this round."
+                    .into()
+            } else {
+                "Aktualizační služba tohoto PC neodpovídá; tento počítač se tohoto kola neúčastní."
+                    .into()
+            }
+        })
+    }
+}
+
+/// Starts an update-center round: takes this app's guard, then asks the service. A round that
+/// includes this PC starts only on its answer "nothing running or pending" (or a build without a
+/// local updater); in a fresh process the same — nothing is assumed (review round 4, findings
+/// 11–13). A round **without** this PC also runs when the service cannot be asked: nothing is to be
+/// installed here, and refusing would not make an install started elsewhere safer (coordinator
+/// decision); it still does not start while the service answers that an update runs here.
+pub fn begin_round(includes_this_pc: bool) -> Result<Round, Refusal> {
     let guard = reserve("update center").ok_or(Refusal::InProgress)?;
     match backend().service().activity() {
-        Activity::Idle => Ok(guard),
+        Activity::Idle => Ok(Round {
+            guard,
+            unanswered: false,
+        }),
         Activity::Active => Err(Refusal::ServiceBusy),
+        Activity::Unknown(_) if !includes_this_pc => Ok(Round {
+            guard,
+            unanswered: true,
+        }),
         Activity::Unknown(why) => Err(Refusal::ServiceUnknown(why)),
     }
 }
@@ -886,7 +921,7 @@ mod tests {
     fn a_center_round_reserves_the_updater() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let fake = setup(Fake::default());
-        let round = begin_round().expect("the service answers idle");
+        let round = begin_round(true).expect("the service answers idle");
         assert!(busy());
         periodic();
         assert_eq!(fake.checks.load(Ordering::SeqCst), 0, "no scheduled check");
@@ -895,11 +930,11 @@ mod tests {
             Some(UpdateState::Busy),
             "inbound request: busy"
         );
-        assert_eq!(begin_round().err(), Some(Refusal::InProgress));
+        assert_eq!(begin_round(true).err(), Some(Refusal::InProgress));
         drop(round);
         let scheduled = reserve("scheduled").expect("free again after the round");
         assert_eq!(
-            begin_round().err(),
+            begin_round(true).err(),
             Some(Refusal::InProgress),
             "and the other way round"
         );
@@ -934,7 +969,7 @@ mod tests {
             let fake = Fake::default();
             fake.services.lock().unwrap().push_back(st.clone());
             setup(fake);
-            let got = begin_round().err();
+            let got = begin_round(true).err();
             assert_eq!(
                 std::mem::discriminant(got.as_ref().unwrap()),
                 std::mem::discriminant(&want),
@@ -954,7 +989,7 @@ mod tests {
             let fake = Fake::default();
             fake.services.lock().unwrap().push_back(st.clone());
             setup(fake);
-            assert!(begin_round().is_ok(), "{st:?}");
+            assert!(begin_round(true).is_ok(), "{st:?}");
         }
         teardown();
     }
@@ -994,7 +1029,7 @@ mod tests {
             fake.wait_calls.load(Ordering::SeqCst) == 1
         });
         // The run is the service's business: it says busy, so a round does not start.
-        assert_eq!(begin_round().err(), Some(Refusal::ServiceBusy));
+        assert_eq!(begin_round(true).err(), Some(Refusal::ServiceBusy));
         wait_go.send(()).unwrap();
         eventually("the result is shown", || state() == UiState::Idle);
         // A lost answer: an error here, nothing held; the service still says busy.
@@ -1003,9 +1038,9 @@ mod tests {
         drop(g);
         assert!(e.contains("may have started"), "{e}");
         assert!(matches!(state(), UiState::Error(_)));
-        assert_eq!(begin_round().err(), Some(Refusal::ServiceBusy));
+        assert_eq!(begin_round(true).err(), Some(Refusal::ServiceBusy));
         // Later the service answers idle: the next round starts, no restart needed.
-        assert!(begin_round().is_ok());
+        assert!(begin_round(true).is_ok());
         teardown();
     }
 
@@ -1027,7 +1062,7 @@ mod tests {
         });
         assert!(check().is_ok());
         assert!(matches!(state(), UiState::Updating(_)), "{:?}", state());
-        assert_eq!(begin_round().err(), Some(Refusal::InProgress));
+        assert_eq!(begin_round(true).err(), Some(Refusal::InProgress));
         assert_eq!(remote().known(), Some(UpdateState::Busy));
         apply_go.send(()).unwrap();
         assert!(installer.join().unwrap().is_ok(), "apply: Started");
@@ -1118,5 +1153,56 @@ mod tests {
             Activity::Idle,
             "no local updater in this build"
         );
+    }
+
+    /// Coordinator decision after round 4: a round in which this PC is not ticked runs when this
+    /// PC's update service cannot be asked — nothing is to be installed here — with a one-line note;
+    /// a round that includes this PC still needs the service's answer "idle". A service that answers
+    /// busy (an update of this PC is under way) refuses both.
+    #[test]
+    fn a_round_without_this_pc_runs_when_the_service_cannot_be_asked() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let down = ServiceState {
+            settings: true,
+            error: Some("collector service connection: no pipe".into()),
+            ..Default::default()
+        };
+        let mut unasked = ok_service();
+        unasked.answered = false;
+        for st in [ServiceState::default(), down, unasked] {
+            let fake = Fake::default();
+            fake.services.lock().unwrap().push_back(st.clone());
+            setup(fake);
+            assert!(
+                matches!(begin_round(true), Err(Refusal::ServiceUnknown(_))),
+                "{st:?}: a round with this PC"
+            );
+            assert!(!busy());
+            let round = begin_round(false).expect("a round without this PC runs");
+            assert_eq!(
+                round.note(true).as_deref(),
+                Some(
+                    "This PC's update service is not answering; this PC is not part of this round."
+                )
+            );
+            assert!(round.note(false).is_some());
+            assert!(busy(), "the round still holds this app's guard");
+            assert_eq!(remote().known(), Some(UpdateState::Busy));
+            drop(round);
+            assert!(!busy());
+        }
+        setup(Fake::default());
+        assert!(
+            begin_round(false).unwrap().note(true).is_none(),
+            "an idle service: no note"
+        );
+        let fake = Fake::default();
+        let mut busy_now = ok_service();
+        busy_now.busy = true;
+        fake.services.lock().unwrap().push_back(busy_now);
+        setup(fake);
+        assert_eq!(begin_round(false).err(), Some(Refusal::ServiceBusy));
+        assert_eq!(begin_round(true).err(), Some(Refusal::ServiceBusy));
+        teardown();
     }
 }

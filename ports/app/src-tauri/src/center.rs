@@ -316,13 +316,19 @@ pub async fn update_center_run(app: AppHandle) -> Value {
         return state_value(&app);
     };
     // The whole round holds this app's guard (review round 1, finding 5: no scheduled install and
-    // no inbound "update" request of this app before the asked hosts answered), and it starts only
-    // when the service answers that nothing runs or is pending on this PC (review round 4).
-    let begun = tauri::async_runtime::spawn_blocking(crate::updates::begin_round)
-        .await
-        .unwrap_or(Err(crate::updates::Refusal::InProgress));
-    let reservation = match begun {
-        Ok(r) => r,
+    // no inbound "update" request of this app before the asked hosts answered). With this PC it
+    // starts only when the service answers that nothing runs or is pending here (review round 4);
+    // without it, also when the service cannot be asked, with a note (coordinator decision).
+    let includes_this_pc = local.is_some();
+    let begun =
+        tauri::async_runtime::spawn_blocking(move || crate::updates::begin_round(includes_this_pc))
+            .await
+            .unwrap_or(Err(crate::updates::Refusal::InProgress));
+    let (reservation, note) = match begun {
+        Ok(r) => {
+            let note = r.note(en);
+            (r.guard, note)
+        }
         Err(refusal) => {
             with(|c| {
                 c.running = false;
@@ -332,7 +338,7 @@ pub async fn update_center_run(app: AppHandle) -> Value {
         }
     };
     with(|c| {
-        c.notice = None;
+        c.notice = note;
         for l in &chosen {
             c.progress.remove(&l.id);
         }
