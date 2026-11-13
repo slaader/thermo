@@ -21,6 +21,9 @@ pub struct Settings {
     pub feed: Option<String>,
     /// Where the feed came from (`--feed`, the conffile, the package default).
     pub feed_source: String,
+    /// The configured feed is not a usable URL (`feed` is then None): check and apply refuse with
+    /// this reason (exit 2); recovery does not need a feed.
+    pub feed_problem: Option<String>,
     pub keys: Vec<String>,
     pub keys_problem: Option<String>,
     /// `update.conf` exists but cannot be read or parsed (permissions, size, UTF-8, a value that is
@@ -127,13 +130,23 @@ impl Settings {
             (None, None, Some(d)) => (Some(d), layout.default_feed_file().display().to_string()),
             (None, None, None) => (None, "none".into()),
         };
-        if let Some(f) = &raw {
-            if !feed_url_ok(f) {
-                return Err(format!(
+        // A bad `--feed` argument is a usage error at once. A bad feed from a file only disables
+        // what needs a feed (check, apply, remote requests): recovery uses the journal and the
+        // retained packages and must not depend on it (review round 2, finding 11).
+        let mut feed_problem = None;
+        let raw = match raw {
+            Some(f) if !feed_url_ok(&f) => {
+                let why = format!(
                     "the update feed must be an https:// or file:// URL (got {f}, from {source})"
-                ));
+                );
+                if feed_override.is_some() {
+                    return Err(why);
+                }
+                feed_problem = Some(why);
+                None
             }
-        }
+            other => other,
+        };
         let (keys, keys_problem) = match keys_file_ok(&layout.keys_file(), layout.simulate())
             .and_then(|_| read_keys(&layout.keys_file()))
         {
@@ -177,6 +190,7 @@ impl Settings {
         Ok(Settings {
             feed: raw.map(|f| normalize_feed(&f)),
             feed_source: source,
+            feed_problem,
             keys,
             keys_problem,
             config_problem,
@@ -254,6 +268,15 @@ mod tests {
         assert_eq!(s.feed.as_deref(), Some("file:///srv/f/linux/"));
         assert!(!s.remote_updates);
         assert!(Settings::load(l.clone(), Some("ftp://x")).is_err());
+        // Review round 2, finding 11: a bad feed from a file is recorded, not a load error.
+        std::fs::write(l.config_file(), "feed = http://x/linux/\n").unwrap();
+        let s = Settings::load(l.clone(), None).unwrap();
+        assert!(s.feed.is_none() && s.feed_problem.is_some() && !s.configured());
+        std::fs::write(
+            l.config_file(),
+            "feed = file:///srv/f/linux\nremote-updates = no\n",
+        )
+        .unwrap();
         // Review round 1, finding 4: absent = defaults; present but unparsable = refused.
         std::fs::remove_file(l.config_file()).unwrap();
         let s = Settings::load(l.clone(), None).unwrap();

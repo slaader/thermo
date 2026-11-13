@@ -133,6 +133,9 @@ fn effects<'a>(s: &'a Settings, timeout: u64, say: &'a dyn Fn(&str)) -> LinuxEff
 }
 
 fn not_configured(s: &Settings) -> ClientError {
+    if let Some(p) = &s.feed_problem {
+        return ClientError::new(2, p.clone());
+    }
     if s.feed.is_none() {
         ClientError::new(
             15,
@@ -944,6 +947,7 @@ pub fn status_value(s: &Settings) -> Value {
         "binary": format!("{} (build {})", thermo_version::VERSION, thermo_version::BUILD),
         "feed": s.envelope_url(),
         "feedSource": s.feed_source,
+        "feedProblem": s.feed_problem,
         "configured": s.configured(),
         "trustedKeys": s.keys.len(),
         "keysFile": s.layout.keys_file(),

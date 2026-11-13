@@ -66,6 +66,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     starts a new session and per-core history too; the daemon resets the model on every change of
     the measured CPU set (`HostModel::replace_topology`), not only on a changed count or groups
     (finding 10).
+  - Recovery no longer depends on the feed setting: an invalid feed in the package default or
+    `update.conf` is recorded (check/apply refuse with exit 2 and the reason, `thermo doctor`
+    fails it) instead of stopping every update command, so `update _recover` restores an
+    interrupted update with any feed configuration (finding 11).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

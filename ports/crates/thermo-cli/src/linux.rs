@@ -387,10 +387,19 @@ pub fn doctor(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         Some(s) => {
             c.add(
                 "update feed and keys",
-                if s.configured() { Some(true) } else { None },
+                if s.feed_problem.is_some() {
+                    Some(false)
+                } else if s.configured() {
+                    Some(true)
+                } else {
+                    None
+                },
                 format!(
                     "{} ({}) · {} key(s){}",
-                    s.envelope_url().unwrap_or_else(|| "no feed".into()),
+                    s.feed_problem
+                        .clone()
+                        .or_else(|| s.envelope_url())
+                        .unwrap_or_else(|| "no feed".into()),
                     s.feed_source,
                     s.keys.len(),
                     s.keys_problem

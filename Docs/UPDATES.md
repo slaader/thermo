@@ -1063,6 +1063,10 @@ Default feed: `Config/UpdateFeedURL.txt` + `/linux/` (today
 `https://mini-server.home.sgdovin.xyz/thermo/updates/linux/`), installed as
 `/usr/share/thermo/update-feed.txt`; `feed = <url>` in `/etc/thermo/update.conf` (a conffile, kept
 across upgrades) overrides it, `--feed` overrides both for one command. `https://` or `file://`.
+An invalid `--feed` is a usage error (2) at once; an invalid feed from either file only disables
+what needs a feed — `check`, `apply` and remote requests refuse with exit 2 and the reason, `thermo
+doctor` fails it — and never recovery, which uses only the journal and the retained packages
+(review round 2, finding 11).
 
 ```
 <feed>/linux/stable.json                                  signed envelope (the only mutable file)

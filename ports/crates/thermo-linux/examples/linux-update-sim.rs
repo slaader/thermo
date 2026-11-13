@@ -639,6 +639,70 @@ fn remote_request() -> Result<(), String> {
     Ok(())
 }
 
+/// Review round 2, finding 11: recovery needs only the journal and the retained packages; an
+/// invalid feed (package default or `feed=` in update.conf) must not block it, while an ordinary
+/// check keeps rejecting that feed.
+fn recovery_does_not_need_a_valid_feed() -> Result<(), String> {
+    std::env::var_os("THERMO_SIM_CLI")
+        .ok_or("THERMO_SIM_CLI is not set (run Tools/test-update-sim-linux.sh)")?;
+    for what in ["default feed", "update.conf feed"] {
+        let c = Case::new(&format!("badfeed-{}", what.split(' ').next().unwrap()));
+        c.install_initial(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.17.1", 100));
+        c.publish(&Pkg {
+            daemon: Daemon::Crash,
+            broken_cli: true,
+            ..pkg("0.18.0", 101)
+        });
+        let r = run::apply(
+            &c.settings(),
+            &ApplyOptions {
+                faults: Faults::parse("crash-after:install").unwrap(),
+                ..opts()
+            },
+            &quiet,
+        );
+        check(
+            r.message.contains("simulated crash"),
+            &format!("{what}: crash: {r:?}"),
+        )?;
+        let l = c.layout();
+        if what == "default feed" {
+            std::fs::write(l.default_feed_file(), "http://invalid-feed/linux/\n").unwrap();
+        } else {
+            std::fs::create_dir_all(l.config_file().parent().unwrap()).unwrap();
+            std::fs::write(l.config_file(), "feed = http://invalid-feed/linux/\n").unwrap();
+        }
+        let out = Command::new(l.recovery_runner())
+            .args(["update", "_recover", "--simulate", "--prefix"])
+            .arg(&c.prefix)
+            .output()
+            .map_err(|e| e.to_string())?;
+        check(
+            out.status.success(),
+            &format!(
+                "{what}: recovery with an invalid feed, exit {:?}: {}{}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )?;
+        check(
+            c.installed() == Some(100) && !c.pending(),
+            &format!("{what}: 100 restored"),
+        )?;
+        let rejected = match Settings::load(l.clone(), None) {
+            Err(_) => true,
+            Ok(s) => run::check(&s, false, false).is_err(),
+        };
+        check(
+            rejected,
+            &format!("{what}: an ordinary check still rejects the feed"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Review round 1, finding 2: an update interrupted after dpkg changed the system — with the new
 /// daemon and the new CLI unable to run — is recovered by the registered entry point alone
 /// (`thermo-update-recover.service`, started at boot, by its timer and on the runner's failure),
@@ -1077,6 +1141,10 @@ fn main() {
         (
             "remote request: upToDate, started + trigger file, disabled",
             remote_request,
+        ),
+        (
+            "recovery does not need a valid feed (default or update.conf)",
+            recovery_does_not_need_a_valid_feed,
         ),
         (
             "interrupted update recovered by the boot/failure entry point, not a manual call",
