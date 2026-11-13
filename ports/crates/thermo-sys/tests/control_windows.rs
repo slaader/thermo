@@ -149,11 +149,22 @@ fn close_suspend_resume_and_identity_on_own_children() {
     assert_eq!(d.sid, control::own_sid());
     assert!(d.user.is_some());
     assert_eq!(control::owner_sid(pid, b), control::own_sid());
-    // Suspend and resume, seen in the thread states.
+    // Suspend and resume, seen in the thread states (a waiting thread takes the suspend APC a moment
+    // later, so poll briefly).
+    let shows = |want: bool| {
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            let now = control::details(pid, b).unwrap().suspended;
+            if now == want || Instant::now() > until {
+                return now;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
     assert_eq!(control::act(pid, b, Op::Suspend), Ok(1));
-    assert!(control::details(pid, b).unwrap().suspended, "suspended");
+    assert!(shows(true), "suspended");
     assert_eq!(control::act(pid, b, Op::Resume), Ok(1));
-    assert!(!control::details(pid, b).unwrap().suspended, "resumed");
+    assert!(!shows(false), "resumed");
     // The polite close: WM_CLOSE to its window, the helper exits by itself with 42.
     assert_eq!(control::act(pid, b, Op::Close), Ok(1));
     assert_eq!(wait_exit(&mut child, 10), Some(42));

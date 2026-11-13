@@ -87,6 +87,13 @@ function render(c: CenterState): void {
 
 export function centerIsOpen(): boolean { return !!panel; }
 
+let anchorButton: HTMLElement | undefined;
+// Transient like the Mac's popover: a click elsewhere closes it (a round keeps running).
+addEventListener("mousedown", (e) => {
+  const target = e.target as Node;
+  if (panel && !panel.contains(target) && !anchorButton?.contains(target) && !document.querySelector(".shade")?.contains(target)) closeCenter();
+}, true);
+
 export function closeCenter(): void {
   panel?.remove();
   panel = undefined;
@@ -97,6 +104,7 @@ export function closeCenter(): void {
 /** Opens the panel under `anchor` (the title bar's update icon) and checks the feed. */
 export async function openCenter(anchor: HTMLElement, thisPlatform: string): Promise<void> {
   platform = thisPlatform === "macos" ? "mac" : thisPlatform === "linux" ? "linux" : "windows";
+  anchorButton = anchor;
   if (!panel) {
     panel = el("div", { className: "center-panel" });
     const r = anchor.getBoundingClientRect();

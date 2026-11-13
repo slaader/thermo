@@ -170,7 +170,7 @@ with a message pointing here; `npx tauri build --no-bundle` builds the app alone
 | anything | `thermo doctor` (exit 1 on a failing check, each with a fix) and `thermo status` |
 | `Thermo Users group` fails | not a member: `net localgroup "Thermo Users" %USERNAME% /add`, then sign out and in; "after it signed in": just sign out and in |
 | collector not running | `%ProgramData%\Thermo\Logs\thermo-service.log`; `sc query ThermoCollector`; "refusing to start: local group … not found" = reinstall |
-| no CPU temperature | the service log's `CPU temperature …` line at start says why (PawnIO missing, unsupported CPU, …). PawnIO missing (the CPU card links to it): install it from <https://pawnio.eu>; Thermo finds it within 30 s, no restart. `thermo doctor` shows the same reason |
+| no CPU temperature | the service log's `CPU temperature …` line at start says why (PawnIO missing, unsupported CPU, …). PawnIO missing (the CPU card links to it): install it from <https://pawnio.eu>; Thermo finds it within 30 s, no restart. `thermo sensors` prints the same reason |
 | `thermo` not found | open a new terminal/SSH session (PATH changes reach new sessions only) |
 | other PCs cannot connect | `thermo doctor` firewall check; sharing must be on in the app |
 | install fails | `msiexec /i … /l*v install.log`; the custom actions log their steps as `WixQuietExec64:` lines |

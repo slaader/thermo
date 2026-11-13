@@ -104,13 +104,15 @@ export class Dashboard {
     const f = this.focus;
     const mac = hostIsMac(v.s.host.os);
     const note = activeNote(this.note, performance.now());
-    if (f) {
+    // A banner line (process ended, process menu results) wins over the focus line for its 8–10 s.
+    if (note) p.label(note, 20, 56, 12, t.ink, 600, 820);
+    else if (f) {
       const textValue = tr("Zobrazen jen proces ", "Showing only process ") + f.name + ` · PID ${f.pid} · ` +
         (mac ? tr("klik na řádek znovu nebo „Všechny procesy“ = celý Mac", "click the row again or “All processes” = whole Mac")
           : tr("klik na řádek znovu nebo „Všechny procesy“ = celé PC", "click the row again or “All processes” = whole PC"));
       p.box(rect(20, 57, 10, 10), rgba(processPalette[f.color]), 5);
       p.label(textValue, 36, 55, 12, t.ink, 600, 800);
-    } else if (note) p.label(note, 20, 56, 12, t.ink, 600, 820);
+    }
     else p.label(parts.join(" · "), 20, 58, 11, t.muted, 400, 820);
     if (v.selected && !v.selectedReady) p.label(tr("Načítání vybraného procesu…", "Loading selected process…"), 850, 58, 11, t.muted, 400, 330, true);
     else {
