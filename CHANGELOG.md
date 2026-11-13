@@ -31,6 +31,9 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   `Reports/ports/phase4-linux-headless.md`, "Round 1 fixes"):
   - RAPL: only `package-N` zones are CPU-package power; the `psys` platform zone and child zones
     (core, uncore, dram) are separate readings instead of being added to it (finding 7).
+  - Processes: after `exec()` (same pid and start time) the name and executable follow the new
+    program instead of keeping the launcher's; the user is the current effective uid; details
+    enabled later are fetched then (finding 6).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

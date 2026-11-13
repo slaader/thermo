@@ -38,9 +38,16 @@ fn mark(name: &str, t: Instant, timing: &mut BTreeMap<String, f64>) {
 
 #[derive(Debug, Clone, Default)]
 struct Details {
+    /// The `comm` the name and executable were read for: `exec()` keeps (pid, starttime) — the
+    /// identity — but changes it, so a new `comm` refreshes them (review round 1, finding 6).
+    comm: String,
     name: String,
     exe: Option<String>,
+    /// Owner of `/proc/<pid>` = the process's effective uid (what `ps` shows as USER).
+    uid: Option<u32>,
     user: Option<String>,
+    /// Executable and user were read (details were enabled).
+    detailed: bool,
 }
 
 /// Per-process CPU from `utime + stime` over the real interval between two scans.
@@ -123,8 +130,19 @@ impl ProcessTracker {
                     .then(|| (ticks - pticks) as f64 * tick_ns as f64 / dt as f64 * 100.0)
             });
             seen.insert(key, (t_ns, ticks));
-            if !self.details.contains_key(&key) {
+            let uid = if details {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(&base).ok().map(|m| m.uid())
+            } else {
+                None
+            };
+            let stale = self
+                .details
+                .get(&key)
+                .is_none_or(|d| d.comm != st.comm || (details && !d.detailed));
+            if stale {
                 let mut d = Details {
+                    comm: st.comm.clone(),
                     name: self.full_name(pid, &st.comm),
                     ..Default::default()
                 };
@@ -132,9 +150,14 @@ impl ProcessTracker {
                     d.exe = std::fs::read_link(base.join("exe"))
                         .ok()
                         .map(|p| p.to_string_lossy().into_owned());
-                    let uid = std::fs::read_to_string(base.join("status"))
-                        .ok()
-                        .and_then(|t| parse::status_uid(&t));
+                    d.detailed = true;
+                }
+                self.details.insert(key, d);
+            }
+            if details {
+                let d = self.details.get_mut(&key).expect("inserted above");
+                if d.uid != uid || d.user.is_none() {
+                    d.uid = uid;
                     d.user = uid.and_then(|u| {
                         self.users
                             .entry(u)
@@ -143,7 +166,6 @@ impl ProcessTracker {
                             .or_else(|| Some(u.to_string()))
                     });
                 }
-                self.details.insert(key, d);
             }
             let d = &self.details[&key];
             let private = resident.saturating_sub(shared) * self.page;
@@ -923,6 +945,65 @@ pub(crate) mod tests {
         assert_eq!(d[0].mount, "/");
         assert_eq!(d[0].label, "HDDs/.ix-virt/containers/thermo-debian");
         assert!(c.diagnostics()["hwmon"].as_array().unwrap().len() >= 5);
+        drop(dir);
+    }
+
+    /// Review round 1, finding 6: `exec()` keeps (pid, starttime) — the identity and the CPU
+    /// baseline survive — but replaces the command name and executable; the scan must show the
+    /// current ones. Details first disabled, then enabled, are fetched once enabled.
+    #[test]
+    fn exec_refreshes_name_and_details_but_keeps_identity() {
+        let (dir, roots) = fixture("exec");
+        let p = roots.proc_.join("4242");
+        let stat = |comm: &str, utime: u32| {
+            format!("4242 ({comm}) R 1 4242 4242 0 -1 0 0 0 0 0 {utime} 20 0 0 20 0 3 0 9300000 1000 300 0")
+        };
+        std::fs::write(p.join("stat"), stat("sh", 100)).unwrap();
+        std::fs::remove_file(p.join("cmdline")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", p.join("exe")).unwrap();
+        let mut c = LinuxCollector::with_roots(roots.clone());
+        c.set_options(SampleOptions {
+            processes_every_ms: 0,
+            process_details: false,
+            ..SampleOptions::default()
+        });
+        let find = |s: &Sample| {
+            s.processes
+                .ok()
+                .unwrap()
+                .iter()
+                .find(|p| p.pid == 4242)
+                .cloned()
+                .unwrap()
+        };
+        let a = find(&c.sample());
+        assert_eq!(
+            (a.name.as_str(), a.exe.as_deref()),
+            ("sh", None),
+            "details off"
+        );
+        c.set_options(SampleOptions {
+            processes_every_ms: 0,
+            ..SampleOptions::default()
+        });
+        let b = find(&c.sample());
+        assert_eq!(
+            b.exe.as_deref(),
+            Some("/bin/sh"),
+            "details fetched once enabled"
+        );
+        // exec: same pid and starttime, new comm, new executable, CPU keeps counting.
+        std::fs::write(p.join("stat"), stat("database", 160)).unwrap();
+        std::fs::remove_file(p.join("exe")).unwrap();
+        std::os::unix::fs::symlink("/usr/lib/db/database", p.join("exe")).unwrap();
+        let x = find(&c.sample());
+        assert_eq!(x.name, "database");
+        assert_eq!(x.exe.as_deref(), Some("/usr/lib/db/database"));
+        assert_eq!(x.birth, a.birth, "same identity across exec");
+        assert!(
+            x.cpu_percent.is_some_and(|p| p > 0.0),
+            "CPU baseline kept: {x:?}"
+        );
         drop(dir);
     }
 
