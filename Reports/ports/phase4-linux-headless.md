@@ -1,7 +1,7 @@
 # Phase 4 — Thermo for Linux, headless v1
 
-Status: **implemented and verified on the test container, committed; review rounds 1–3 fixed** (see
-"Round 1 fixes", "Round 2 fixes" and "Round 3 fixes" at the end; the table below is the original
+Status: **implemented and verified on the test container, committed; review rounds 1–4 fixed** (see
+"Round 1 fixes" … "Round 4 fixes" at the end; the table below is the original
 phase result, each round's section has its own numbers) on the worktree branch
 `t3/linux-headless-deb` (base `main` at `cb8c47f`, Release 0.17.1 build 120). Not pushed, not tagged,
 nothing published or uploaded; the real feed and the production keys were never used. Version and
@@ -433,3 +433,100 @@ recovery with the `prerm`'s cleanup lost, which is the worst case for any flag v
   starting **and** finishing inside that gap of milliseconds. Closing even that would mean holding
   `/var/lib/dpkg/lock-frontend` around both, with `DPKG_FRONTEND_LOCKED=1` for the child, as apt
   does. That is not done, to keep the simplification simple.
+
+## Round 4 fixes
+
+Review: `Reports/ports/review-phase4-linux-round4-sol.md` (final round, cherry-picked as `dcc040e`):
+0 P1, 2 P2. Findings 2, 8, 13, 14 and 15 closed; 12 closed by first-release scope. New: 16 and 17.
+Both were accepted and fixed in the standard, minimal way that was asked for:
+* dpkg's frontend lock is taken before the state check and held through `dpkg -i`;
+* every later decision that could reinstall, roll back or commit acts only while the installed
+  package is still exactly what this run installed.
+
+| # | Finding | Test (observed failing first) | Fix | Commit |
+| --- | --- | --- | --- | --- |
+| 16 P2 | A removal between the state check and dpkg's lock acquisition is reinstalled | New sim case **"removal racing an install: serialized by dpkg's frontend lock, never reinstalled"**. A sim-only test barrier holds the run right before its "dpkg" (after its state check), and the harness takes the root's `lock-frontend` as apt does. Four races: install first (update/remove, recovery/purge) and removal first (update/purge, recovery/remove). Before (the barrier added to the round-3 code, no lock yet): **all four failed**. Install-first: removal done in the gap, then reinstalled. Removal-first: the run never waited. Real, before: reinstalled (below). | `FrontendLock`: the classic fcntl write lock on `/var/lib/dpkg/lock-frontend`, as apt takes it. It is acquired **before** the state is read and held until dpkg exits; dpkg runs with `DPKG_FRONTEND_LOCKED=1` (dpkg(1)). It waits up to 300 s for another package operation. `dpkg_busy()` never opens the file while it is held, because closing any descriptor would release a POSIX record lock. | `d14a2e3` |
+| 17 P2 | A removal during health polling is forgotten when the administrator reinstalls promptly | New sim case **"removal and a prompt reinstall during a health check cancel the run"**. Variants: the update's health check with another build seen by a poll (the reviewer's reproduction); the same build reinstalled before the next poll; the recovery's health check with another build. Before (`d14a2e3`), each failed: `rolled_back` over 102, `installed` (it committed the administrator's reinstall), `rollback_incomplete` (journal written back). New shared unit test `txn::tests::a_superseded_run_is_cancelled_without_undo_commit_or_policy`. Real, before: rolled back, quarantined, "recovered" (below). | **The marker** `ownership.json` is written under the lock right before each `dpkg -i` and again as soon as dpkg exits. It holds dpkg's status and version plus the identity (inode, modification and change times, size) of dpkg's file list `/var/lib/dpkg/info/thermo.list`. dpkg writes that file anew on every unpack, even of the identical package (verified), and deletes it on removal. A run acts only while the package is exactly what it started from (no dpkg yet) or what its last `dpkg -i` left; if that dpkg died with the run, an unfinished state or the build before or being installed also counts. **Shared hook** `Effects::superseded` (Windows: always `None`) is checked after the health check, before an undo, after a failed undo install or undo health check, before the commit and when a recovery starts. A superseded run ends terminal **`cancelled`**: no undo, no commit, nothing installed over the package, and `apply_policy` changes nothing. Linux: `install()` re-checks under the lock; health polling stops at once; `run.rs` sets the cancelled journal aside and removes the marker, units and ownership record. The round-3 removed-state pre-check is now this same rule. | `e974fe8`, `6b7de8f` |
+
+`6b7de8f` comes from the package's own lintian run. `thermod` had reached the file-list `stat` through
+`installed()` and got `uses-dpkg-database-directly`. The daemon and `dpkg_state()` now use
+`dpkg-query` only. The identity read (metadata, never content) lives in the updater's snapshot
+alone, and the CLI's existing documented override explains it. The identity also gained the change
+time: control files keep the archive's mtime, so for them only the inode changes, and inodes can
+be reused. The file list is written with the current time.
+
+The partial-state sim case now writes what a `dpkg -i` killed together with its run leaves: the
+unfinished status, and an ownership record without the state after dpkg. Before, it set only the
+status, which would now be read as someone else's change.
+
+### Round 4 verification (2026-11-13)
+
+Builds and sims ran in the container with `CARGO_BUILD_JOBS=2` and a disk-backed `TMPDIR`. Its
+`/tmp` is tmpfs, which counts against the 4 GiB limit that the review's run hit. Peak use was
+well under the limit.
+
+* Mac: `cargo test --no-fail-fast --workspace` **298 pass** (297 + the shared `txn` test); clippy `-D warnings` and fmt clean;
+  `Tools/test-publish-linux-release.sh` **20/20**.
+* Container: fmt and clippy clean, **275 tests pass** (274 + 1), `Tools/test-update-sim-linux.sh`
+  **26/26** (24 + 2 new cases), no simulated daemon left. The final package is lintian clean.
+* **Real races on dpkg, with a deterministic barrier.** For these checks only, `/usr/bin/dpkg` was
+  diverted (`dpkg-divert --local --rename`) to a wrapper that holds a `dpkg -i` while
+  `/run/thermo-hold-dpkg` exists. That is the moment after the updater's state check and before dpkg
+  starts and could take a lock, as in the review. Everything else passed straight through. The
+  diversion was removed afterwards; `dpkg --verify dpkg` and `dpkg --audit` are clean. "Before" =
+  the round-3 package (`146daa1`); "after" = the round-4 package. Each run started from a fresh
+  120, updating to the slow 121 fixture of a `file://` feed.
+  - **16, install first.** *Before*: with the updater's `dpkg -i` held, nobody held
+    `lock-frontend`, and `apt-get remove` succeeded ("Removing thermo (0.17.1-120)"). Released,
+    the updater's dpkg installed 121 again: "installed — build 121 (0.18.0) installed and
+    healthy". **The removal was undone.**
+    *After*:
+    - `lock-frontend` was held by "pid 37418 (thermo)". `apt-get remove` returned exit 100: "E:
+      Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 37418 (thermo)".
+    - `apt-get -o DPkg::Lock::Timeout=300 remove` waited. The barrier was released at 17:07:59,
+      and the updater's install finished and released the lock.
+    - apt then removed 0.18.0-121 (17:08:20). The update's health check stopped at once
+      ("health: stopped: the package was removed (dpkg state rc: removal requested)"), result
+      `cancelled` (exit 1).
+    - Final: `rc`, journal set aside, nothing armed.
+  - **16, removal first** (after). A holder took `lock-frontend` the way apt does (fcntl). The
+    update logged "waiting for dpkg's frontend lock (another package operation is running)". The
+    holder ran `DPKG_FRONTEND_LOCKED=1 dpkg -r thermo` (exit 0) and released. The update was
+    `cancelled` with **0** installs, leaving `rc 0.17.1-120`.
+* **Real, removal and a prompt reinstall during a health check (17).**
+  - **Update; the administrator removes 121 and installs a 120.** *Before*: `rolled_back` (exit 13,
+    "build 121 failed its health check: dpkg reports 0.17.1 (build 120); restored build 120"). 121
+    was **quarantined** "failed its health check", and `journal.json` was written back. *After*:
+    `cancelled`; the administrator's 120 untouched; quarantine empty; no journal; a later
+    `thermo update status` changes nothing.
+  - **Recovery** (update killed during its health check, `thermo-recover.service` started; during
+    its undo's health check the administrator removes 120 and installs a 121). *Before*:
+    `rollback_incomplete`, with a pending `journal.json` written back without a marker. A later
+    `thermo update status` "Recovering an interrupted Install 120 → 121" then **reinstalled 120 over
+    the administrator's 121**. *After*: `cancelled`; the administrator's 121 stays, also through a
+    later status.
+  - **The same version reinstalled, no removal** (`dpkg -i` of another 0.18.0-121 build during
+    the update's health check; dpkg status and version are identical before and after). *Before*:
+    "installed — build 121 (0.18.0) installed and healthy", claiming the administrator's reinstall
+    as its own. *After*: `cancelled` ("the package was changed by another package operation (dpkg:
+    ii 0.18.0-121)"): the new file list was noticed. (`apt-get install ./x.deb` of the installed
+    version does nothing, "already the newest version"; an explicit reinstall is `dpkg -i` or
+    `apt-get install --reinstall`.)
+* Final container state:
+  - Purged, with no development layout left. The test feed `/srv/feedA` and the dpkg diversion
+    are removed.
+  - The final round-4 package 0.17.1-120 (`6b7de8f` code, throwaway update key, `~/debs-r4`) is
+    installed fresh with the default `update.conf`. `thermo.service` and `thermo-update.path` are
+    active, and there are no recovery units.
+  - `thermo doctor`: 14 ok (firewall not checked). Account `macview` re-added; the Mac's Swift
+    `thermo hosts login --test` connects. Idle overhead **0.225 %** of one core, 4.1 MB RSS.
+
+### Residual limits (documented, not fixed)
+
+* If a run is killed in the moment between its dpkg finishing and the "after" record being
+  written (still under the lock), and someone then installs exactly the build it was installing
+  (or the one before) before the recovery runs, the recovery takes that install for its own.
+* A cancelled run changes no policy. A build whose health check genuinely failed before an
+  administrator's removal is therefore not quarantined, and may be offered again.
+* The updater waits up to 300 s for dpkg's frontend lock. If the lock is still held, the step
+  fails: a forward install is aborted, and an undo stays pending and is retried.
