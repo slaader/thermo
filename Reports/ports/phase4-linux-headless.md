@@ -1,7 +1,8 @@
 # Phase 4 — Thermo for Linux, headless v1
 
-Status: **implemented and verified on the test container, committed; review round 1 fixed** (see
-"Round 1 fixes" at the end) on the worktree branch
+Status: **implemented and verified on the test container, committed; review rounds 1–3 fixed** (see
+"Round 1 fixes", "Round 2 fixes" and "Round 3 fixes" at the end; the table below is the original
+phase result, each round's section has its own numbers) on the worktree branch
 `t3/linux-headless-deb` (base `main` at `cb8c47f`, Release 0.17.1 build 120). Not pushed, not tagged,
 nothing published or uploaded; the real feed and the production keys were never used. Version and
 build are unchanged (no release in this phase).
@@ -306,3 +307,129 @@ below was run before its fix and failed as described.
   `thermo-update.path` active; no recovery units; `thermo doctor` 14 ok (firewall not checked);
   account `macview` re-added and the Mac's Swift `thermo hosts login --test` connects. Idle
   overhead **0.225 %** of one core, 4.0 MB RSS.
+
+## Round 3 fixes
+
+Review: `Reports/ports/review-phase4-linux-round3-sol.md` (cherry-picked as `5d0d421`): 6, 9, 10
+and 11 closed; 2 and 8 partially closed; new 12 (P1), 13–15 (P2). As asked, before patching I
+evaluated the proposed simplification: **it holds, and it was adopted**. Findings 13 and 15 are
+closed by removing the code they were about, 14 and the rest of 8 by a rule that no longer depends
+on maintainer scripts, and 12 is answered with "no released predecessor". All accepted; none
+disputed.
+
+### Why the simplification holds
+
+* **dpkg installs a lower version with a plain `dpkg -i`.** Its `downgrade` force is on by default
+  (`dpkg --force-help` marks it `[*]`); dpkg only warns. A downgrade can be refused only by a
+  maintainer script of one of the two packages. Thermo's scripts are `prerm`, `postinst` and
+  `postrm`, and they succeed in every upgrade and downgrade branch (`prerm upgrade|failed-upgrade`,
+  `postrm upgrade|failed-upgrade|abort-upgrade`, `postinst abort-upgrade`; a new test runs each
+  one). There is no `preinst`, and `build-deb.sh` now refuses to build one. In round 2 the only
+  refusal ever seen came from a test-fixture `preinst`.
+* **A failed or killed `dpkg -i` never leaves "not installed".** It leaves half-installed,
+  unpacked or half-configured (`iH`, `iU`, `iF`), or an installed but wrong version. That was
+  observed for real below (`iHR` and `iFR` after SIGKILL). So once the updater's own `dpkg --remove`
+  fallback is gone, the updater can never produce `not installed` or `rc` itself. Those states can
+  only come from a deliberate removal, and dpkg's state alone tells the two cases apart.
+* What a flag or a lock was compensating for, "was this removal ours?", therefore no longer needs
+  an answer. `prerm` keeps only a best-effort early disarm, and correctness does not depend on it.
+
+### What was removed and what was added
+
+| | Removed | Added |
+| --- | --- | --- |
+| `52d28af` | The Linux uninstall + reinstall downgrade fallback: `LinuxEffects::uninstall` ran `dpkg --remove`; it now only returns an error. The simulation's downgrade-refusal hook. | `Effects::uninstall_fallback()` in the shared transaction (default true for the Windows MSI; false on Linux). `verify()` refuses a lower-build target that ships a `preinst`, journaled, before dpkg runs. `build-deb.sh` refuses a `preinst`. New `tests/packaging.rs`. |
+| `148ba5f` | `THERMO_UPDATE_TRANSACTION` (`layout::TRANSACTION_ENV`) on the updater's dpkg runs. `prerm`'s cancellation under `flock -w 1200` with the flag exemption. The round-1 migration lines in `postinst`/`postrm`. The sim case "recovery survives the package's removal (downgrade fallback)", whose premise is gone. | `PackageState`/`classify`/`dpkg_state` and the recovery rule: `Removed` cancels (`cancel_after_removal`: the journal becomes `journal.cancelled.json`, the marker and units are removed, the result is `cancelled`, nothing is reinstalled). `Unfinished` and a wrong version are restored; `Unknown` stays pending. `install()` refuses a removed package. `prerm remove` gets a best-effort disarm with no flag and no lock. The docs say pre-release builds must be purged. |
+| `146daa1` | — | `cancel_if_removed`: the same rule runs again when an update, rollback or recovery returns unfinished, so a removal made **while** it ran cancels it in that run (found by the real checks; see 15). |
+
+### Per finding
+
+| # | Finding | Test (observed failing first) | Why it is closed | Commit |
+| --- | --- | --- | --- | --- |
+| 13 P2 | An inherited flag bypassed cancellation | Sim **"deliberate removal with a pending update stays removed (rc and purged)"**. Before (against `52d28af`, same harness): the recovery reinstalled. Real **T2**: `apt-get remove` with the flag unset, `0`, `1` and `yes` → stays removed. | **By removal.** No code reads the flag any more. Cancellation is decided by the recovery from dpkg's state, which no environment, sudo policy, wrapper or hook can change. | `148ba5f` |
+| 14 P2 | Removal after a rollback to an older package | Sim **"rollback to an older package, then removal: stays removed"**. Before: reinstalled. Real **T3**: the actual round-2 package (env/flock `prerm`) as the rollback target, with `THERMO_UPDATE_TRANSACTION=1`. | **The rule no longer depends on whose scripts run.** The retained runner (the CLI that started the transaction) reads dpkg's state; an older `prerm` that cleans up nothing changes nothing. | `148ba5f` |
+| 15 P2 | A lock failure let removal succeed while armed | Sim **"removal under update-lock contention stays removed"**. Before: reinstalled. New sim case **"removal while an update or its recovery runs is cancelled by that run"**. Before (against `148ba5f`): `rollback_incomplete`, journal pending. Real **T4** (lock held during `apt remove`) and **T5** (active recovery). | **By removal.** `prerm` has no lock, so there is nothing to fail; correctness lies in the recovery. A held update lock only defers the recovery: it answers `nothing_to_do`, and the next tick cancels. An active run that the removal interrupts cancels itself (`146daa1`). | `148ba5f`, `146daa1` |
+| 8 rest P1 | Removal/downgrade inside a transaction | Sim **"rollback target with a preinst is refused, journaled, dpkg untouched"**. Before: restored through the uninstall fallback. `tests/packaging.rs`: no `preinst`, and the version-change branches succeed. | **There is no self-removal any more.** A downgrade is a plain `dpkg -i`. A target that could refuse it is refused before dpkg runs. | `52d28af` |
+| 2 rest P1 | Recovery across the first update into the fix | (see 12) | Its remaining gap was exactly 12. | — |
+| 12 P1 | Upgrading from the previous updater loses its registration | None. This is a documentation answer, as agreed. | **No released predecessor.** Thermo for Linux has never been released. The only packages with the older recovery layouts are development builds. `Docs/LINUX-INSTALL.md` ("Pre-release builds") says to purge them (`sudo apt purge thermo`) before installing the first public package; there is no migration. The test container was purged and reinstalled (below). | `148ba5f` |
+
+The reviewer asked for a case covering a sudo- or wrapper-preserved environment for 13. Real T2 ran
+`apt-get remove` under sudo through `env THERMO_UPDATE_TRANSACTION=<v>`, i.e. a wrapper-provided
+environment. The sim cannot model a maintainer script's environment, so its cases run the
+recovery with the `prerm`'s cleanup lost, which is the worst case for any flag value.
+
+### Round 3 verification (2026-11-13)
+
+* Mac: `cargo test --no-fail-fast --workspace` **297 pass** (294 + 3: `update::effects::tests::dpkg_states_classify_for_recovery` and the two in `tests/packaging.rs`); clippy `-D warnings` and fmt
+  clean. `Tools/test-publish-linux-release.sh` **20/20**.
+* Container: fmt and clippy clean, **274 tests pass** (271 + 3), `Tools/test-update-sim-linux.sh`
+  **24/24** (19, with round 2's uninstall-fallback case replaced, plus 5 new), no simulated daemon left, final package lintian clean. Cargo 1.100 in the
+  container prints a manifest warning for the `publish = false` in `[workspace.package]` that is
+  already on `main`; it is not a lint.
+* **Real, interrupted at several dpkg states, then reboot or timer (no manual call).** A test
+  fixture 121 whose `preinst upgrade` and `postinst configure` each sleep 6 s was used, so that a
+  SIGKILL of the whole `sudo thermo update` process group lands in a chosen dpkg state.
+  - **T1a `iH`** (half-installed, `iHR 0.17.1-120`): rebooted at 15:17:29. At 15:18:45 the boot
+    recovery (`thermo-recover.service`) ran `dpkg -i` of 120, the health check passed, and it
+    finished `aborted`. Result: `ii 0.17.1-120`, daemon 120, units removed.
+  - **T1b `iF`** (half-configured, `iFR`): killed at 15:20:23. The 15:25 timer tick (15:25:04)
+    restored 120 (`aborted`).
+  - **T1c installed wrong version** (`ii 0.18.0-121`, killed during its health check, phase
+    `started`): rebooted immediately. The boot recovery at 15:28:29 restored 120.
+* **Real, `apt remove` with a pending update (T2, T4).** Each run: a fresh 120, then an update
+  killed during the health check (`ii 0.18.0-121`, journal, marker and units present). Then
+  `sudo env THERMO_UPDATE_TRANSACTION=<v> apt-get remove -y thermo` for unset (`env -u`), `0`, `1`
+  and `yes`. Every time: exit 0 within 4–5 s, `rc`, and `prerm` set the journal aside and removed
+  the marker and units.
+  - To test the rule itself, with the `prerm` cleanup lost (as with an older package's `prerm`),
+    the pending journal, marker and units were put back and the timer was started. **Unset**: the
+    timer started the recovery, which reported `cancelled` ("the package was removed (dpkg state
+    rc: removal requested) while the Install 120 → 121 was unfinished").
+  - **`0`**: cancelled.
+  - **`1` with the update lock held by another process during `apt remove` (T4)**: the removal
+    completed in 4 s, so `prerm` does not wait on the lock. The first recovery answered
+    `nothing_to_do` (lock held). The next 5-minute tick (15:35:09) reported `cancelled`.
+  - **`yes`**: `prerm`'s disarm alone; nothing armed afterwards.
+  - Always: no `/usr/bin/thermo`, daemon stopped, nothing reinstalled.
+* **Real, finding 14 (T3).** A feed whose 120 is the round-2 package (env-exempt `flock` `prerm`):
+  - The round-3 120 updated to round-3 121 (healthy). Then `sudo thermo update rollback --yes` to
+    the retained round-2 120 was killed during its health check: `ii 0.17.1-120` with the old
+    scripts, a pending `rollback`, the marker, the units, and the runner = the round-3 121 CLI.
+  - `sudo env THERMO_UPDATE_TRANSACTION=1 apt-get remove -y thermo`: the old `prerm` skipped its
+    cancellation, leaving the journal, marker, units and active timer.
+  - The 15:40 tick (15:40:24) reported `cancelled` ("Rollback 121 → 120"). Still `rc`, nothing
+    armed.
+* **Real, removal during an active recovery (T5).** Found by this verification and fixed in
+  `146daa1`.
+  - *Before* (`148ba5f` packages): an update was killed during its health check, then
+    `thermo-recover.service` was started. At 15:47:05 its undo had reinstalled 120 and started
+    the daemon, and `apt-get remove` ran (exit 0, `rc`). The recovery's health check failed
+    60 s later: `rollback_incomplete`, the unit failed.
+  - It had written `journal.json` back as pending (`undo_started`) after `prerm` had set it aside
+    and removed the marker and units. Nothing would recover it, but when 121 was then installed by
+    hand, `sudo thermo update status` "recovered" it to 120.
+  - *After* (final `146daa1` package, same sequence): `apt-get remove` at 16:01:30, exit 0, `rc`.
+    When the recovery's health check failed (16:02:30), the same run applied the rule:
+    `cancelled` ("the package was removed (dpkg state rc: removal requested) while the Install
+    120 → 121 was unfinished"), and the unit was "Deactivated successfully".
+  - No `journal.json` was written back, the marker and units were gone, and `last-run` reads
+    `cancelled`, not pending. 121 installed by hand afterwards stays 121 through `sudo thermo
+    update status`.
+* Final container state (finding 12's answer applied to the test box):
+  - **Purged** (`/var/lib/thermo-update`, `/etc/thermo`, the units, the user; nothing of the
+    development layouts left), and the test feeds `/srv/feedA` and `/srv/feedB` removed.
+  - The final round-3 package 0.17.1-120 (`146daa1`, throwaway update key, `~/debs-final`) is
+    installed fresh with the default `update.conf`. `thermo.service` and `thermo-update.path` are
+    active, and there are no recovery units.
+  - `thermo doctor`: 14 ok (firewall not checked). Account `macview` re-added; the Mac's Swift
+    `thermo hosts login --test` connects. Idle overhead **0.225 %** of one core, 4.0 MB RSS.
+
+### Residual limits (not fixed; for the next review)
+
+* After a removal during a health check, that check keeps polling until its deadline (60 s in
+  a recovery) before the run cancels. This is correct, only slow.
+* `install()` reads dpkg's state and then runs `dpkg -i`; these are two steps. `dpkg -i` refuses
+  to start while apt holds dpkg's frontend lock, so a removal could slip between them only by
+  starting **and** finishing inside that gap of milliseconds. Closing even that would mean holding
+  `/var/lib/dpkg/lock-frontend` around both, with `DPKG_FRONTEND_LOCKED=1` for the child, as apt
+  does. That is not done, to keep the simplification simple.
