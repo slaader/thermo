@@ -294,6 +294,9 @@ pub struct Disk {
     pub free: u64,
     pub used: u64,
     pub physical_disk: Option<u32>,
+    /// Whole-disk block device on Linux (`nvme0n1`, `sda`); `physical_disk` is Windows' number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_name: Option<String>,
     pub device: Option<String>,
     pub bus: Option<String>,
     pub temperature: Option<f64>,
@@ -318,6 +321,8 @@ pub enum SensorKind {
     Disk,
     Board,
     Liquid,
+    /// Memory modules (DDR5 SPD hub `spd5118`, `jc42`) — Linux hwmon.
+    Dram,
     /// Also what an unknown kind from a newer collector deserialises as.
     #[serde(other)]
     Other,

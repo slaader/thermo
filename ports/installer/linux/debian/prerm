@@ -1,0 +1,11 @@
+#!/bin/sh
+# Thermo prerm: stop the daemon and the update trigger on removal (an upgrade restarts in postinst;
+# thermo-update.service itself may be the one running this upgrade, so it is never stopped here).
+set -e
+
+if [ -d /run/systemd/system ] && [ "$1" = remove ]; then
+    deb-systemd-invoke stop thermo-update.path >/dev/null 2>&1 || true
+    deb-systemd-invoke stop thermo.service >/dev/null 2>&1 || true
+fi
+
+exit 0

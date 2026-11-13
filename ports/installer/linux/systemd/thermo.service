@@ -1,0 +1,57 @@
+# Thermo for Linux: collector + share server (TCP 49286) + minute history (Docs/LINUX-INSTALL.md).
+# Least privilege: a dedicated system user, no capabilities, read-only system, private /tmp and
+# /dev, no new privileges. Every reading is a world-readable /proc or /sys file; see
+# Reports/ports/phase4-linux-headless.md for the privilege of each source.
+[Unit]
+Description=Thermo monitor (collector and share server on TCP 49286)
+Documentation=man:thermo(1) man:thermod(8) file:///usr/share/doc/thermo/README.Debian.gz
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=thermo
+Group=thermo
+ExecStart=/usr/libexec/thermo/thermod
+Restart=on-failure
+RestartSec=5s
+# /var/lib/thermo (Sharing: accounts, tokens, TLS identity; History: minute files) and
+# /run/thermo/status.json (read by `thermo status` and the update health check).
+StateDirectory=thermo
+StateDirectoryMode=0750
+RuntimeDirectory=thermo
+RuntimeDirectoryMode=0755
+UMask=0077
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+# read-only, not "yes": statvfs() must still see a separate /home file system.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# All processes stay visible (per-process CPU and memory), so no ProtectProc=invisible and no
+# ProcSubset=pid (/proc/stat and /proc/meminfo are needed).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

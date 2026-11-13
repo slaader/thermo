@@ -33,7 +33,9 @@ older than 0.17 (build 119) drops the connection on the unknown type, so the cli
 
 **Thermo for Windows answers `signal` from build 121** (`RemoteProcessControl.minimumPortBuild` /
 `thermo_core::process_control::MINIMUM_PORT_BUILD`, the first shared build with the handler; 0.17.1 =
-build 120 drops the connection like an old Mac). Thermo for Linux has no handler and is never asked. The
+build 120 drops the connection like an old Mac). Thermo for Linux has no handler and is never asked;
+a port server without a handler still answers a `signal` (state `failed`, message "Thermo on this host
+cannot quit processes") and keeps the connection. The
 asked PC applies the same order (`process_control::decide`): `disabled` unless Settings → General →
 "Moje ostatní počítače tu smí ukončovat moje procesy" (`remoteProcessControl` in the app's
 `settings.json`, off by default); `gone` unless the PID's creation time (FILETIME → Unix µs, the same

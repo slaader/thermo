@@ -887,3 +887,66 @@ async fn signal_requests_are_answered_and_throttled() {
     server.shutdown();
     std::fs::remove_dir_all(&dir.root).unwrap();
 }
+
+/// A host whose source has no "signal" handler (Thermo for Linux) answers `failed` with a clear
+/// message and keeps the connection; the next request on it still works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signal_without_a_handler_is_answered_not_dropped() {
+    struct NoHandler;
+    impl ShareSource for NoHandler {}
+    let dir = temp_dir("nosignal");
+    dir.update_accounts(|f| {
+        f.accounts.push(
+            thermo_core::accounts::record(
+                "nosig",
+                "password12",
+                &[6; 16],
+                100_000,
+                1_762_870_000.0,
+            )
+            .unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let mut o = ServerOptions::new(dir.clone(), "Linux box");
+    o.bind = "127.0.0.1:0".parse().unwrap();
+    let server = ShareServer::start(o, Arc::new(NoHandler)).await.unwrap();
+    let port = server.local_addr().port();
+    let invite = login(
+        "127.0.0.1",
+        port,
+        server.pin(),
+        "nosig",
+        "password12",
+        "nosig",
+    )
+    .await
+    .unwrap();
+    let conn = RemoteConnection::connect(&invite, 30000, None)
+        .await
+        .unwrap();
+    let mut r = Subscription::of("signal");
+    r.cadence_ms = 0;
+    r.signal = Some(SignalRequest::new(
+        4242,
+        1_763_000_000_123_456,
+        ProcessAction::Quit,
+    ));
+    for _ in 0..2 {
+        // Answered both times: the first answer did not end the session.
+        let m = conn
+            .request(r.clone(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let reply = m.signal.unwrap();
+        assert_eq!(reply.known(), Some(SignalState::Failed));
+        assert_eq!(
+            reply.message.as_deref(),
+            Some(thermo_share::server::NO_SIGNAL_HANDLER)
+        );
+    }
+    assert!(conn.closed().is_none(), "the session is still up");
+    server.shutdown();
+    std::fs::remove_dir_all(&dir.root).unwrap();
+}

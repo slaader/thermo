@@ -8,6 +8,7 @@ members = [
   "crates/thermo-service",
   "crates/thermo-cli",
   "crates/thermo-version",
+  "crates/thermo-linux",
   "app/src-tauri",
 ]
 

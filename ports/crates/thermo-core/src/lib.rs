@@ -16,6 +16,7 @@
 //! | [`monitoring`] | `PowerAccumulator`, `GPUProcessWindow` (rate sources) |
 //! | [`overview`] | `AccountOverview` (Settings → Users & devices) |
 //! | [`paths`] | per-user Sharing and History directories (app + CLI) |
+//! | [`host`] | `HostModel`: collector samples → `SharedSnapshot` (publishing half of `ThermoApp/Telemetry.swift`), Windows app + Linux daemon |
 //!
 //! The collector input types ([`rolling::CoreFrame`], [`rolling::TraceFrame`], [`readings::Sample`])
 //! are documented in [`rolling`] and [`history`].
@@ -23,6 +24,7 @@
 pub mod accounts;
 pub mod clock;
 pub mod history;
+pub mod host;
 pub mod mapping;
 pub mod monitoring;
 pub mod overview;

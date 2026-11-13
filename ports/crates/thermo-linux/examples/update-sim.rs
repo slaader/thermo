@@ -1,0 +1,771 @@
+//! The Linux update simulation (Docs/UPDATES.md, "Linux: testing"): `Tools/test-update-sim-linux.sh`
+//! or `cargo run --example update-sim -p thermo-linux [-- <name filter>]`. Linux only (dpkg-deb).
+//!
+//! Every case gets its own simulation root (`<tmp>/case/` with the `.thermo-simulation-root`
+//! marker), a `file://` feed signed with throwaway Ed25519 keys, and synthetic packages built with
+//! `dpkg-deb --build`: their `usr/libexec/thermo/thermod` is a small shell script that writes the
+//! daemon status file the health check reads (healthy, wrong build, crash on start, …). The real
+//! updater code runs against that root (`dpkg-deb -x` instead of `dpkg -i`, a detached child
+//! instead of systemd); nothing outside the temporary directory is touched, nothing runs as root.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use thermo_core::update::{key_string, linux_feed, seal, signing_key};
+use thermo_linux::layout::{Layout, SIM_MARKER};
+use thermo_linux::update::config::Settings;
+use thermo_linux::update::run::{self, ApplyOptions};
+use thermo_service::update::txn::Faults;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Daemon {
+    Healthy,
+    /// Reports another build than its package.
+    WrongBuild,
+    /// Exits at once.
+    Crash,
+}
+
+struct Pkg {
+    version: &'static str,
+    build: i64,
+    daemon: Daemon,
+    /// Keys the package installs (default: the feed's signing key).
+    keys: Option<Vec<String>>,
+    /// Debian Version field override (a package that lies about itself).
+    deb_version: Option<String>,
+}
+
+fn pkg(version: &'static str, build: i64) -> Pkg {
+    Pkg {
+        version,
+        build,
+        daemon: Daemon::Healthy,
+        keys: None,
+        deb_version: None,
+    }
+}
+
+struct Case {
+    dir: PathBuf,
+    prefix: PathBuf,
+    feed: PathBuf,
+    key: ring::signature::Ed25519KeyPair,
+    other: ring::signature::Ed25519KeyPair,
+}
+
+fn sh(cmd: &mut Command) {
+    let out = cmd.output().expect("spawn");
+    assert!(
+        out.status.success(),
+        "{cmd:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+impl Case {
+    fn new(name: &str) -> Case {
+        let dir =
+            std::env::temp_dir().join(format!("thermo-linux-sim-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let prefix = dir.join("root");
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::write(prefix.join(SIM_MARKER), "").unwrap();
+        let feed = dir.join("feed/linux");
+        std::fs::create_dir_all(feed.join("releases")).unwrap();
+        Case {
+            dir,
+            prefix,
+            feed,
+            key: signing_key(&[7u8; 32]),
+            other: signing_key(&[9u8; 32]),
+        }
+    }
+
+    fn layout(&self) -> Layout {
+        Layout::simulation(&self.prefix)
+    }
+
+    fn settings(&self) -> Settings {
+        Settings::load(
+            self.layout(),
+            Some(&format!("file://{}/", self.feed.display())),
+        )
+        .unwrap()
+    }
+
+    fn keys(&self) -> Vec<String> {
+        vec![key_string(&self.key)]
+    }
+
+    /// A .deb with the shell-script daemon.
+    fn build_deb(&self, p: &Pkg) -> PathBuf {
+        let tree = self
+            .dir
+            .join(format!("pkg-{}-{:?}", p.build, p.daemon as u8));
+        let _ = std::fs::remove_dir_all(&tree);
+        let bin = tree.join("usr/libexec/thermo");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(tree.join("DEBIAN")).unwrap();
+        std::fs::create_dir_all(tree.join("usr/share/thermo/keys")).unwrap();
+        let report = if p.daemon == Daemon::WrongBuild {
+            p.build + 1000
+        } else {
+            p.build
+        };
+        let body = match p.daemon {
+            Daemon::Crash => "exit 3\n".to_string(),
+            _ => format!(
+                "mkdir -p \"$root/run/thermo\"\nwhile :; do\n  printf '{{\"schema\":1,\"version\":\"{}\",\"build\":{report},\"pid\":%d,\"updatedAt\":%s}}\\n' $$ \"$(date +%s.%N)\" > \"$root/run/thermo/.status.tmp\"\n  mv \"$root/run/thermo/.status.tmp\" \"$root/run/thermo/status.json\"\n  sleep 1\ndone\n",
+                p.version
+            ),
+        };
+        let script = format!(
+            "#!/bin/sh\n# simulated thermod {} (build {})\nroot=\"$2\"\n{body}",
+            p.version, p.build
+        );
+        let d = bin.join("thermod");
+        std::fs::write(&d, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let keys = p.keys.clone().unwrap_or_else(|| self.keys());
+        std::fs::write(
+            tree.join("usr/share/thermo/keys/UpdatePublicKeys.txt"),
+            keys.join("\n") + "\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            tree.join("usr/share/thermo/keys/UpdatePublicKeys.txt"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let version = p
+            .deb_version
+            .clone()
+            .unwrap_or_else(|| linux_feed::deb_version(p.version, p.build));
+        std::fs::write(
+            tree.join("DEBIAN/control"),
+            format!("Package: thermo\nVersion: {version}\nArchitecture: amd64\nMaintainer: sim <sim@example.org>\nDescription: simulated Thermo\n"),
+        )
+        .unwrap();
+        let out = self
+            .dir
+            .join(format!("thermo-{}-{}.deb", p.build, p.daemon as u8));
+        sh(Command::new("dpkg-deb")
+            .args(["--root-owner-group", "-Zxz", "--build"])
+            .arg(&tree)
+            .arg(&out)
+            .stdout(std::process::Stdio::null()));
+        out
+    }
+
+    /// Manifest + envelope for a package, signed by `signer`; returns the envelope bytes.
+    fn envelope(
+        &self,
+        p: &Pkg,
+        deb: &Path,
+        signer: &ring::signature::Ed25519KeyPair,
+        tweak: impl Fn(&mut serde_json::Value),
+    ) -> Vec<u8> {
+        let (sha, size) = thermo_core::update::sha256_file(deb).unwrap();
+        let mut m = serde_json::json!({
+            "schema": 2, "product": linux_feed::PRODUCT, "platform": linux_feed::PLATFORM,
+            "channel": "stable", "version": p.version, "build": p.build, "minimumOS": "2.31",
+            "package": "thermo", "architecture": "amd64",
+            "url": format!("releases/{}/{}", p.build, linux_feed::deb_name(p.version, p.build)),
+            "sha256": sha, "size": size, "keys": p.keys.clone().unwrap_or_else(|| self.keys()),
+            "source": {"revision": "a".repeat(40), "dirty": false},
+            "notes": "simulated", "publishedAt": "2026-11-13T12:00:00Z"});
+        tweak(&mut m);
+        seal(&serde_json::to_vec(&m).unwrap(), &[signer])
+    }
+
+    /// Publishes `p` into the feed (immutable release dir + entry point).
+    fn publish(&self, p: &Pkg) {
+        self.publish_with(p, &self.key, |_| {})
+    }
+
+    fn publish_with(
+        &self,
+        p: &Pkg,
+        signer: &ring::signature::Ed25519KeyPair,
+        tweak: impl Fn(&mut serde_json::Value),
+    ) {
+        let deb = self.build_deb(p);
+        let env = self.envelope(p, &deb, signer, tweak);
+        let rel = self.feed.join(format!("releases/{}", p.build));
+        std::fs::create_dir_all(&rel).unwrap();
+        std::fs::copy(&deb, rel.join(linux_feed::deb_name(p.version, p.build))).unwrap();
+        std::fs::write(rel.join("stable.json"), &env).unwrap();
+        std::fs::write(self.feed.join("stable.json"), &env).unwrap();
+    }
+
+    /// Simulates the package installer's first install of `p` (what `apt install ./x.deb` does):
+    /// extract, record, start the daemon, install the keys.
+    fn install_initial(&self, p: &Pkg) {
+        let deb = self.build_deb(p);
+        let l = self.layout();
+        std::fs::create_dir_all(&l.root).unwrap();
+        std::fs::create_dir_all(l.state()).unwrap();
+        sh(Command::new("dpkg-deb").arg("-x").arg(&deb).arg(&l.root));
+        std::fs::create_dir_all(l.sim_installed().parent().unwrap()).unwrap();
+        std::fs::write(
+            l.sim_installed(),
+            serde_json::to_vec(&serde_json::json!({"version": p.version, "build": p.build}))
+                .unwrap(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(l.default_feed_file().parent().unwrap()).unwrap();
+        std::fs::write(
+            l.default_feed_file(),
+            format!("file://{}/\n", self.feed.display()),
+        )
+        .unwrap();
+        start_daemon(&l);
+    }
+
+    fn installed(&self) -> Option<i64> {
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(self.layout().sim_installed()).ok()?).ok()?;
+        v["build"].as_i64()
+    }
+
+    fn running_build(&self) -> Option<i64> {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        thermo_linux::status::DaemonStatus::load(&self.layout().status_file())
+            .ok()
+            .filter(|s| {
+                s.age(thermo_core::clock::unix_now())
+                    .is_some_and(|a| a < 5.0)
+            })
+            .map(|s| s.build)
+    }
+
+    fn policy(&self) -> thermo_wire::updates::UpdatePolicy {
+        thermo_service::update::policy::load(&self.layout().policy()).unwrap()
+    }
+
+    fn pending(&self) -> bool {
+        thermo_service::update::txn::Journal::load(&self.layout().journal())
+            .is_some_and(|j| j.pending())
+    }
+
+    fn stop(&self) {
+        let l = self.layout();
+        if let Ok(b) = std::fs::read(l.sim_service()) {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&b) {
+                if let Some(pid) = v["pid"].as_i64() {
+                    // Only our own simulated daemon (the pid may have been recycled).
+                    let ours = std::fs::read(format!("/proc/{pid}/cmdline"))
+                        .map(|c| String::from_utf8_lossy(&c).contains(&*l.root.to_string_lossy()))
+                        .unwrap_or(false);
+                    if ours {
+                        unsafe { libc_kill(pid as i32) };
+                    }
+                }
+            }
+        }
+    }
+}
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+unsafe fn libc_kill(pid: i32) {
+    if pid > 0 {
+        kill(pid, 15);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        kill(pid, 9);
+    }
+}
+
+/// The initial install's daemon (later ones are started by the updater's effects).
+fn start_daemon(l: &Layout) {
+    use std::os::unix::process::CommandExt;
+    let mut c = Command::new(l.daemon());
+    c.arg("--simulate-root")
+        .arg(&l.root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    unsafe {
+        c.pre_exec(|| {
+            extern "C" {
+                fn setsid() -> i32;
+                fn signal(sig: i32, handler: usize) -> usize;
+            }
+            // Earlier cases ran a transaction in this process, which ignores SIGHUP/SIGINT/
+            // SIGTERM; a daemon must not inherit that (SIG_DFL = 0).
+            for sig in [1, 2, 13, 15] {
+                signal(sig, 0);
+            }
+            setsid();
+            Ok(())
+        });
+    }
+    let child = c.spawn().unwrap();
+    std::fs::create_dir_all(l.sim_service().parent().unwrap()).unwrap();
+    std::fs::write(
+        l.sim_service(),
+        serde_json::to_vec(&serde_json::json!({"pid": child.id()})).unwrap(),
+    )
+    .unwrap();
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+}
+
+fn opts() -> ApplyOptions {
+    ApplyOptions {
+        timeout: 6,
+        reason: "simulation".into(),
+        ..Default::default()
+    }
+}
+
+fn quiet(_: &str) {}
+
+type CaseFn = fn() -> Result<(), String>;
+
+fn check(cond: bool, what: &str) -> Result<(), String> {
+    if cond {
+        Ok(())
+    } else {
+        Err(what.to_string())
+    }
+}
+
+fn happy_path() -> Result<(), String> {
+    let c = Case::new("happy");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101));
+    let s = c.settings();
+    let k = run::check(&s, false, true).map_err(|e| e.message)?;
+    check(
+        k.code == 10 && k.status == "available",
+        "check says available (10)",
+    )?;
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.result == "installed" && r.exit_code == 0,
+        &format!("installed: {r:?}"),
+    )?;
+    check(c.installed() == Some(101), "dpkg (simulated) has 101")?;
+    check(c.running_build() == Some(101), "daemon runs 101")?;
+    check(
+        c.policy().highest_seen_build == 101,
+        "stale-feed floor raised",
+    )?;
+    let k = run::check(&s, false, true).map_err(|e| e.message)?;
+    check(
+        k.code == 0 && k.status == "up-to-date",
+        "then up to date (0)",
+    )?;
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.result == "nothing_to_do" && r.exit_code == 0,
+        "second apply: nothing to do",
+    )?;
+    // Manual rollback to the kept 100, which quarantines 101.
+    let r = run::rollback(&s, None, &opts(), &quiet);
+    check(
+        r.result == "restored" && r.exit_code == 0,
+        &format!("rollback: {r:?}"),
+    )?;
+    check(
+        c.installed() == Some(100) && c.running_build() == Some(100),
+        "100 back and running",
+    )?;
+    check(
+        c.policy().is_quarantined(101),
+        "101 quarantined after a manual rollback",
+    )?;
+    let k = run::check(&s, false, true).map_err(|e| e.message)?;
+    check(
+        k.status == "quarantined" && k.code == 0,
+        "101 is no longer offered",
+    )?;
+    // Roll forward needs --to.
+    let r = run::rollback(&s, Some(101), &opts(), &quiet);
+    check(
+        r.result == "restored" && c.installed() == Some(101),
+        "roll forward with --to 101",
+    )?;
+    c.stop();
+    Ok(())
+}
+
+fn health_failure_rolls_back(daemon: Daemon) -> Result<(), String> {
+    let c = Case::new(if daemon == Daemon::Crash {
+        "crash"
+    } else {
+        "wrongbuild"
+    });
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&Pkg {
+        daemon,
+        ..pkg("0.18.0", 101)
+    });
+    let s = c.settings();
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.result == "rolled_back" && r.exit_code == 13,
+        &format!("rolled back (13): {r:?}"),
+    )?;
+    check(
+        c.installed() == Some(100) && c.running_build() == Some(100),
+        "100 restored and running",
+    )?;
+    check(c.policy().is_quarantined(101), "101 quarantined")?;
+    check(!c.pending(), "journal finished")?;
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.result == "nothing_to_do",
+        "the quarantined build is not retried",
+    )?;
+    c.stop();
+    Ok(())
+}
+
+fn wrong_build() -> Result<(), String> {
+    health_failure_rolls_back(Daemon::WrongBuild)
+}
+fn crash_on_start() -> Result<(), String> {
+    health_failure_rolls_back(Daemon::Crash)
+}
+
+fn keys_mismatch() -> Result<(), String> {
+    let c = Case::new("keys");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    // The manifest lists the signing key, the package installs another one.
+    let mut p = pkg("0.18.0", 101);
+    p.keys = Some(vec![key_string(&c.other)]);
+    let deb = c.build_deb(&p);
+    let keys = c.keys();
+    let env = c.envelope(&p, &deb, &c.key, |m| m["keys"] = serde_json::json!(keys));
+    let rel = c.feed.join("releases/101");
+    std::fs::create_dir_all(&rel).unwrap();
+    std::fs::copy(&deb, rel.join(linux_feed::deb_name("0.18.0", 101))).unwrap();
+    std::fs::write(c.feed.join("stable.json"), &env).unwrap();
+    let r = run::apply(&c.settings(), &opts(), &quiet);
+    check(
+        r.exit_code == 13 && c.installed() == Some(100),
+        &format!("keys checked after install: {r:?}"),
+    )?;
+    c.stop();
+    Ok(())
+}
+
+fn refused_before_any_change() -> Result<(), String> {
+    let c = Case::new("refused");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    let s = c.settings();
+    // Untrusted signer.
+    c.publish_with(&pkg("0.18.0", 101), &c.other, |_| {});
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.exit_code == 12,
+        &format!("untrusted signature → 12: {r:?}"),
+    )?;
+    // SHA-256 mismatch.
+    c.publish_with(&pkg("0.18.0", 101), &c.key, |m| {
+        m["sha256"] = serde_json::json!("b".repeat(64))
+    });
+    let r = run::apply(&s, &opts(), &quiet);
+    check(r.exit_code == 12, &format!("hash mismatch → 12: {r:?}"))?;
+    // Size cap: the manifest says fewer bytes than the file has.
+    c.publish_with(&pkg("0.18.0", 101), &c.key, |m| {
+        m["size"] = serde_json::json!(100)
+    });
+    let r = run::apply(&s, &opts(), &quiet);
+    check(r.exit_code == 12, &format!("byte cap → 12: {r:?}"))?;
+    // A package whose control file is another version.
+    c.publish(&Pkg {
+        deb_version: Some("0.0.9-101".into()),
+        ..pkg("0.18.0", 101)
+    });
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.exit_code == 12 && r.message.contains("not thermo 0.18.0-101"),
+        &format!("control fields → 12: {r:?}"),
+    )?;
+    // A Windows manifest in the Linux feed.
+    c.publish_with(&pkg("0.18.0", 101), &c.key, |m| {
+        m["product"] = serde_json::json!("cz.sgdovin.Thermo.windows");
+    });
+    let r = run::apply(&s, &opts(), &quiet);
+    check(r.exit_code == 12, &format!("other product → 12: {r:?}"))?;
+    check(
+        c.installed() == Some(100) && c.running_build() == Some(100),
+        "nothing changed",
+    )?;
+    check(!c.pending(), "no journal")?;
+    // Feed unavailable, not configured.
+    std::fs::remove_file(c.feed.join("stable.json")).unwrap();
+    let r = run::apply(&s, &opts(), &quiet);
+    check(r.exit_code == 14, &format!("feed missing → 14: {r:?}"))?;
+    std::fs::remove_file(c.layout().keys_file()).unwrap();
+    let r = run::apply(&c.settings(), &opts(), &quiet);
+    check(r.exit_code == 15, &format!("no keys → 15: {r:?}"))?;
+    c.stop();
+    Ok(())
+}
+
+fn stale_feed() -> Result<(), String> {
+    let c = Case::new("stale");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101));
+    let s = c.settings();
+    std::fs::create_dir_all(c.layout().update_dir()).unwrap();
+    thermo_service::update::policy::update(&c.layout().policy(), &c.layout().policy_lock(), |p| {
+        p.see(105)
+    })
+    .unwrap();
+    let k = run::check(&s, false, true).map_err(|e| e.message)?;
+    check(
+        k.status == "stale-feed" && k.code == 12,
+        &format!("replayed feed refused: {} {}", k.status, k.code),
+    )?;
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.exit_code == 12 && c.installed() == Some(100),
+        "and not installed",
+    )?;
+    c.stop();
+    Ok(())
+}
+
+fn no_rollback_package() -> Result<(), String> {
+    let c = Case::new("noseed");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101)); // releases/100 is not in the feed
+    let s = c.settings();
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.exit_code == 1 && r.message.contains("--allow-no-rollback") && c.installed() == Some(100),
+        &format!("refused without a rollback package: {r:?}"),
+    )?;
+    let o = ApplyOptions {
+        allow_no_rollback: true,
+        ..opts()
+    };
+    let r = run::apply(&s, &o, &quiet);
+    check(
+        r.result == "installed" && c.installed() == Some(101),
+        &format!("installed with --allow-no-rollback: {r:?}"),
+    )?;
+    c.stop();
+    Ok(())
+}
+
+fn busy_lock() -> Result<(), String> {
+    let c = Case::new("busy");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.18.0", 101));
+    let s = c.settings();
+    std::fs::create_dir_all(c.layout().update_dir()).unwrap();
+    let held = thermo_service::update::fsutil::Lock::try_acquire(&c.layout().lock())
+        .unwrap()
+        .unwrap();
+    // flock locks are per open file description: a second open in this process conflicts too.
+    let r = run::apply(&s, &opts(), &quiet);
+    check(r.exit_code == 5, &format!("lock held → 5: {r:?}"))?;
+    check(run::update_busy(&s), "busy probe sees it")?;
+    drop(held);
+    check(!run::update_busy(&s), "and its release")?;
+    c.stop();
+    Ok(())
+}
+
+fn remote_request() -> Result<(), String> {
+    let c = Case::new("remote");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&pkg("0.17.1", 100));
+    let s = c.settings();
+    let r = run::remote(&s, "test");
+    check(r.state == "upToDate", &format!("up to date: {r:?}"))?;
+    c.publish(&pkg("0.18.0", 101));
+    let r = run::remote(&s, "test");
+    check(
+        r.state == "started" && r.offered.as_deref() == Some("0.18.0 (build 101)"),
+        &format!("started: {r:?}"),
+    )?;
+    check(
+        c.layout().update_request().is_file(),
+        "request file written for thermo-update.path",
+    )?;
+    check(
+        c.installed() == Some(100),
+        "the daemon side installs nothing itself",
+    )?;
+    std::fs::create_dir_all(c.layout().config_file().parent().unwrap()).unwrap();
+    std::fs::write(c.layout().config_file(), "remote-updates = no\n").unwrap();
+    let r = run::remote(&c.settings(), "test");
+    check(
+        r.state == "disabled",
+        &format!("disabled by update.conf: {r:?}"),
+    )?;
+    c.stop();
+    Ok(())
+}
+
+/// A crash after each step, then the recovery (`thermo update status` as root): the installed
+/// build is one that passed its health check, the journal is finished, and the daemon runs it.
+fn crash_recovery() -> Result<(), String> {
+    for point in [
+        "journal",
+        "stop-apps",
+        "install",
+        "start",
+        "health",
+        "commit",
+        "undo-install",
+        "undo-start",
+    ] {
+        let c = Case::new(&format!("crash-{point}"));
+        c.install_initial(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.17.1", 100));
+        let undo = point.starts_with("undo-");
+        c.publish(&Pkg {
+            daemon: if undo {
+                Daemon::WrongBuild
+            } else {
+                Daemon::Healthy
+            },
+            ..pkg("0.18.0", 101)
+        });
+        let s = c.settings();
+        let o = ApplyOptions {
+            faults: Faults::parse(&format!("crash-after:{point}")).unwrap(),
+            ..opts()
+        };
+        let r = run::apply(&s, &o, &quiet);
+        check(
+            r.message.contains("simulated crash"),
+            &format!("{point}: crash injected: {r:?}"),
+        )?;
+        let rec = run::recover(&s, &quiet).map_err(|e| e.message)?;
+        let want = if point == "commit" || (point == "health" && !undo) {
+            101
+        } else {
+            100
+        };
+        let got = c.installed();
+        // After a crash past the health check of a healthy build, recovery may finish the commit
+        // (101) or — before the commit record — undo it (100); both are coherent. Undo cases
+        // always end on 100.
+        let ok = match point {
+            "health" => got == Some(100) || got == Some(101),
+            _ => got == Some(want),
+        };
+        check(
+            ok,
+            &format!("{point}: installed {got:?} after recovery {rec:?}"),
+        )?;
+        check(
+            !c.pending(),
+            &format!("{point}: journal finished after recovery"),
+        )?;
+        check(
+            c.running_build() == got,
+            &format!("{point}: daemon runs the installed build"),
+        )?;
+        c.stop();
+        let _ = std::fs::remove_dir_all(&c.dir);
+    }
+    Ok(())
+}
+
+fn simulation_root_rules() -> Result<(), String> {
+    let d = std::env::temp_dir().join(format!("thermo-linux-sim-{}-nomarker", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    check(
+        thermo_linux::layout::simulation_root(d.to_str().unwrap()).is_err(),
+        "no marker → refused",
+    )?;
+    check(
+        thermo_linux::layout::simulation_root("/var/lib").is_err(),
+        "system dir → refused",
+    )?;
+    let _ = std::fs::remove_dir_all(&d);
+    Ok(())
+}
+
+fn not_root_needs_sudo() -> Result<(), String> {
+    if run::is_root() {
+        return Ok(()); // only meaningful as a normal user
+    }
+    let s = Settings::load(Layout::system(), Some("file:///nonexistent/linux/"))?;
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.exit_code == 11 || r.exit_code == 15,
+        &format!("a real apply as a normal user changes nothing (11, or 15 without keys): {r:?}"),
+    )
+}
+
+fn main() {
+    let filter: Option<String> = std::env::args().nth(1);
+    let cases: &[(&str, CaseFn)] = &[
+        (
+            "happy path, check codes, manual rollback, roll forward",
+            happy_path,
+        ),
+        (
+            "health failure: wrong build reported → rolled back, quarantined",
+            wrong_build,
+        ),
+        (
+            "health failure: daemon crashes on start → rolled back",
+            crash_on_start,
+        ),
+        (
+            "health failure: installed keys differ from the manifest",
+            keys_mismatch,
+        ),
+        (
+            "refused before any change: signature, hash, cap, control, product, feed, keys",
+            refused_before_any_change,
+        ),
+        ("stale (replayed) feed refused", stale_feed),
+        (
+            "no rollback package: refused, --allow-no-rollback installs",
+            no_rollback_package,
+        ),
+        ("update lock held → busy (5)", busy_lock),
+        (
+            "remote request: upToDate, started + trigger file, disabled",
+            remote_request,
+        ),
+        ("crash after every step, then recovery", crash_recovery),
+        ("simulation root rules", simulation_root_rules),
+        (
+            "real apply as a normal user changes nothing",
+            not_root_needs_sudo,
+        ),
+    ];
+    let (mut pass, mut fail) = (0, 0);
+    for (name, f) in cases {
+        if filter.as_deref().is_some_and(|x| !name.contains(x)) {
+            continue;
+        }
+        let t = std::time::Instant::now();
+        match f() {
+            Ok(()) => {
+                pass += 1;
+                println!("ok    {name} ({:.1} s)", t.elapsed().as_secs_f64());
+            }
+            Err(e) => {
+                fail += 1;
+                println!("FAIL  {name}: {e}");
+            }
+        }
+    }
+    println!("\n{pass} passed, {fail} failed");
+    std::process::exit(if fail == 0 { 0 } else { 1 });
+}

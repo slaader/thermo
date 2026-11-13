@@ -684,7 +684,8 @@ mod tests {
             // service or feed that is unconfigured/failed, never a crash or a dropped connection.
             assert!(u.known().is_some(), "{u:?}");
             assert!(u.installed_version.is_some(), "{u:?}");
-            // "signal" (Mac 0.17): busy until the app installs its handler, then the handler answers.
+            // "signal" (Mac 0.17): before the app installs its handler the server still answers
+            // (`failed`, "cannot quit processes"), then the handler answers.
             let ask = || {
                 let mut r = Subscription::of("signal");
                 r.cadence_ms = 0;
@@ -696,9 +697,11 @@ mod tests {
                 r
             };
             let m = conn.request(ask(), Duration::from_secs(5)).await.unwrap();
+            let early = m.signal.unwrap();
+            assert_eq!(early.known(), Some(thermo_wire::SignalState::Failed));
             assert_eq!(
-                m.signal.unwrap().known(),
-                Some(thermo_wire::SignalState::Busy)
+                early.message.as_deref(),
+                Some(thermo_share::server::NO_SIGNAL_HANDLER)
             );
             sharing.set_signal_handler(Arc::new(|r: &thermo_wire::SignalRequest| {
                 assert_eq!(r.pid, 4242);

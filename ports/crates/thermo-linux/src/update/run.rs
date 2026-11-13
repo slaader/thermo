@@ -1,0 +1,817 @@
+//! `thermo update check | apply | rollback | status` on Linux, and the daemon's answer to another
+//! computer's "update" request (Docs/UPDATES.md, "Linux").
+//!
+//! * `check` runs as any user: it fetches and verifies the signed envelope with the installed keys
+//!   and evaluates it (as root it also records the check and raises the stale-feed floor).
+//! * `apply`, `rollback` and the recovery of an interrupted transaction need **root** (`sudo thermo
+//!   update`); otherwise exit 11 before anything changes. They hold `update.lock` (a second one exits
+//!   5), recover first, then run the journaled transaction of `thermo_service::update::txn` with the
+//!   dpkg effects. SIGHUP/SIGINT/SIGTERM are ignored while it runs, so a dropped SSH session cannot
+//!   leave dpkg half done.
+//! * The daemon (unprivileged) answers "update" by checking the feed itself and, when a newer build
+//!   is installable, touching `/var/lib/thermo/update-request`; `thermo-update.path` then starts the
+//!   root oneshot `thermo-update.service` = `thermo update apply --unattended`, which uses only the
+//!   system feed and keys and never reads that file.
+
+use super::config::Settings;
+use super::effects::{check_deb, LinuxEffects};
+use super::store::Store;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::Duration;
+use thermo_core::update::{linux_feed, open_linux, verify_deb, LinuxManifest};
+use thermo_service::update::client::ClientError;
+use thermo_service::update::fetch;
+use thermo_service::update::fsutil::{new_run_id, now_iso, read_bounded, write_json, Lock};
+use thermo_service::update::proto::RunResult;
+use thermo_service::update::txn::{apply_policy, exit_code, Faults, Journal, Mode, Transaction};
+use thermo_wire::updates::{InstalledVersion, UpdateDecision, UpdatePolicy};
+use thermo_wire::updates_linux::decision_name;
+use thermo_wire::{UpdateReply, UpdateState};
+
+pub const MAX_ENVELOPE: u64 = 128 * 1024;
+
+#[derive(Debug, Clone, Default)]
+pub struct ApplyOptions {
+    pub allow_quarantined: bool,
+    pub allow_no_rollback: bool,
+    /// Health-check timeout, seconds (default 60).
+    pub timeout: u64,
+    pub faults: Faults,
+    /// Why this run happens ("cli", "remote request").
+    pub reason: String,
+}
+
+/// A verified, evaluated offer.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub status: String,
+    pub explain: String,
+    /// `update check` exit code: 10 available, 0 nothing to do, 12 refused as unsafe.
+    pub code: i32,
+    pub installed: InstalledVersion,
+    pub manifest: LinuxManifest,
+    pub envelope: Vec<u8>,
+    pub url: String,
+    pub decision: UpdateDecision,
+}
+
+impl Checked {
+    pub fn json(&self) -> Value {
+        json!({"status": self.status, "explain": self.explain,
+            "installed": format!("{} (build {})", self.installed.version, self.installed.build),
+            "available": self.manifest.offered(), "version": self.manifest.version,
+            "build": self.manifest.build, "notes": self.manifest.notes, "feed": self.url,
+            "minimumGlibc": self.manifest.minimum_os})
+    }
+}
+
+/// This binary's version (the installed package's, unless an update is half done).
+pub fn this() -> InstalledVersion {
+    InstalledVersion {
+        version: thermo_version::VERSION.into(),
+        build: thermo_version::BUILD,
+    }
+}
+
+pub fn is_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// The running glibc ("2.41" → (2, 41, 0)); macOS (tests): (99, 0, 0).
+pub fn glibc() -> (i64, i64, i64) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn gnu_get_libc_version() -> *const libc::c_char;
+        }
+        let v = unsafe { std::ffi::CStr::from_ptr(gnu_get_libc_version()) }
+            .to_string_lossy()
+            .into_owned();
+        thermo_wire::updates::os_version(&v).unwrap_or((0, 0, 0))
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        (99, 0, 0)
+    }
+}
+
+pub fn explain(status: &str, m: &LinuxManifest, floor: Option<i64>) -> String {
+    match status {
+        "available" => "Update available.".into(),
+        "up-to-date" => "Up to date.".into(),
+        "downgrade-refused" => "The feed offers an older build; downgrades are refused (use 'thermo update rollback').".into(),
+        "requires-newer-glibc" => format!("The update needs glibc {} or newer (a newer distribution release).", m.minimum_os),
+        "inconsistent-version" => "Refused: a higher build with a lower version (publisher error).".into(),
+        "stale-feed" => format!(
+            "Refused: the feed offers build {} but already offered build {} (replayed or rolled-back feed).",
+            m.build,
+            floor.map(|b| b.to_string()).unwrap_or_else(|| "a newer".into())
+        ),
+        "quarantined" => format!(
+            "Build {} failed its health check here or was rolled back; it is not offered again (sudo thermo update apply --allow-quarantined to retry).",
+            m.build
+        ),
+        other => other.to_string(),
+    }
+}
+
+fn effects<'a>(s: &'a Settings, timeout: u64, say: &'a dyn Fn(&str)) -> LinuxEffects<'a> {
+    LinuxEffects {
+        s,
+        store: Store::new(s.layout.store()),
+        timeout: if timeout == 0 { 60 } else { timeout },
+        say,
+    }
+}
+
+fn not_configured(s: &Settings) -> ClientError {
+    if s.feed.is_none() {
+        ClientError::new(
+            15,
+            format!(
+                "Updates are not configured: no feed URL (feed = … in {}, or --feed)",
+                s.layout.config_file().display()
+            ),
+        )
+    } else {
+        ClientError::new(
+            15,
+            format!(
+                "Updates are not configured: {}",
+                s.keys_problem
+                    .clone()
+                    .unwrap_or_else(|| "no trusted key".into())
+            ),
+        )
+    }
+}
+
+fn need_root(s: &Settings, what: &str) -> Result<(), ClientError> {
+    if s.layout.simulate() || is_root() {
+        return Ok(());
+    }
+    Err(ClientError::new(
+        11,
+        format!("{what} installs a system package and must run as root: sudo thermo update {}; nothing was changed", if what == "rollback" { "rollback" } else { "apply" }),
+    ))
+}
+
+/// The installed build: dpkg's record (simulation: the simulated one), else this binary.
+pub fn installed(s: &Settings) -> InstalledVersion {
+    let e = effects(s, 0, &|_| {});
+    thermo_service::update::txn::Effects::installed(&e).unwrap_or_else(this)
+}
+
+fn load_policy(s: &Settings) -> UpdatePolicy {
+    thermo_service::update::policy::load(&s.layout.policy()).unwrap_or_default()
+}
+
+fn ensure_update_dir(s: &Settings) -> Result<(), ClientError> {
+    let d = s.layout.update_dir();
+    std::fs::create_dir_all(&d)
+        .map_err(|e| ClientError::new(1, format!("{}: {e}", d.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(())
+}
+
+pub fn fetch_envelope(url: &str) -> Result<Vec<u8>, ClientError> {
+    fetch::get(url, MAX_ENVELOPE, Duration::from_secs(60)).map_err(ClientError::from)
+}
+
+/// Fetch, verify and evaluate the entry point. `record` (root) saves the check and raises the
+/// stale-feed floor in one locked read-modify-write.
+pub fn check(s: &Settings, allow_q: bool, record: bool) -> Result<Checked, ClientError> {
+    if !s.configured() {
+        return Err(not_configured(s));
+    }
+    let url = s.envelope_url().unwrap_or_default();
+    let envelope = fetch_envelope(&url)?;
+    evaluate(s, &url, envelope, allow_q, record)
+}
+
+fn evaluate(
+    s: &Settings,
+    url: &str,
+    envelope: Vec<u8>,
+    allow_q: bool,
+    record: bool,
+) -> Result<Checked, ClientError> {
+    let m = open_linux(&envelope, &s.keys).map_err(|e| ClientError::new(12, e.to_string()))?;
+    let installed = installed(s);
+    let os = glibc();
+    let d = if record {
+        ensure_update_dir(s)?;
+        thermo_service::update::policy::update(&s.layout.policy(), &s.layout.policy_lock(), |p| {
+            let d = m.evaluate(&installed, p, os, allow_q);
+            if !matches!(d, UpdateDecision::StaleFeed(_)) {
+                p.see(m.build);
+            }
+            d
+        })
+        .map_err(|e| ClientError::new(1, format!("the update policy cannot be updated: {e}")))?
+        .0
+    } else {
+        m.evaluate(&installed, &load_policy(s), os, allow_q)
+    };
+    let floor = match d {
+        UpdateDecision::StaleFeed(b) => Some(b),
+        _ => None,
+    };
+    let status = decision_name(&d).to_string();
+    let code = match d {
+        UpdateDecision::Available => 10,
+        UpdateDecision::InconsistentVersion | UpdateDecision::StaleFeed(_) => 12,
+        _ => 0,
+    };
+    let c = Checked {
+        explain: explain(&status, &m, floor),
+        status,
+        code,
+        installed,
+        manifest: m,
+        envelope,
+        url: url.to_string(),
+        decision: d,
+    };
+    if record {
+        let mut v = c.json();
+        v["checkedAt"] = json!(now_iso());
+        let _ = write_json(&s.layout.last_check(), &v);
+    }
+    Ok(c)
+}
+
+/// Downloads the package of `m` into `incoming/` (root 0700), verifies size, SHA-256 and the
+/// package's own name/version/architecture, and moves it into the store.
+fn download_and_store(
+    s: &Settings,
+    store: &Store,
+    m: &LinuxManifest,
+    envelope: &[u8],
+    feed_url: &str,
+    say: &dyn Fn(&str),
+) -> Result<PathBuf, ClientError> {
+    if let Some(st) = store.get(m.build) {
+        if store.verify(&st, &s.keys).is_ok() {
+            return Ok(st.package());
+        }
+    }
+    let inc = s.layout.incoming();
+    std::fs::create_dir_all(&inc)
+        .map_err(|e| ClientError::new(1, format!("{}: {e}", inc.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&inc, std::fs::Permissions::from_mode(0o700));
+    }
+    let part = inc.join(format!(".{}.{}.part", m.build, std::process::id()));
+    let pkg_url = fetch::join(&fetch::dir_of(feed_url), &m.url);
+    say(&format!("Downloading {pkg_url} ({} bytes)", m.size));
+    s.log(&format!("download {pkg_url}"));
+    let deadline = Duration::from_secs(300.max(m.size as u64 / 250_000));
+    fetch::to_file(&pkg_url, m.size as u64, deadline, &part)?;
+    let result = verify_deb(&part, m)
+        .map_err(|e| ClientError::new(12, e.to_string()))
+        .and_then(|_| {
+            check_deb(&part, &m.installed_version()).map_err(|e| ClientError::new(12, e))
+        });
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    say("Package size, SHA-256 and control fields verified");
+    let st = store
+        .put(m, envelope, &part)
+        .map_err(|e| ClientError::new(1, e))?;
+    Ok(st.package())
+}
+
+/// Makes sure a failed update can roll back: a verified package of the installed build from the
+/// feed's immutable `releases/<build>/stable.json`.
+fn seed(
+    s: &Settings,
+    store: &Store,
+    feed_url: &str,
+    installed: &InstalledVersion,
+    allow_no_rollback: bool,
+    say: &dyn Fn(&str),
+) -> Result<Option<PathBuf>, ClientError> {
+    if let Some(st) = store.get(installed.build) {
+        if store.verify_integrity(&st).is_ok() {
+            return Ok(Some(st.package()));
+        }
+    }
+    let seed_url = fetch::join(
+        &fetch::dir_of(feed_url),
+        &linux_feed::release_envelope(installed.build),
+    );
+    let r = (|| {
+        let env = fetch_envelope(&seed_url)?;
+        let m = open_linux(&env, &s.keys).map_err(|e| ClientError::new(12, e.to_string()))?;
+        if m.installed_version() != *installed {
+            return Err(ClientError::new(
+                12,
+                format!(
+                    "{seed_url} is {}, not the installed build {}",
+                    m.offered(),
+                    installed.build
+                ),
+            ));
+        }
+        let p = download_and_store(s, store, &m, &env, feed_url, say)?;
+        say(&format!(
+            "Stored a verified package of the installed build {} for rollback",
+            installed.build
+        ));
+        Ok(p)
+    })();
+    match r {
+        Ok(p) => Ok(Some(p)),
+        Err(e) if allow_no_rollback => {
+            say(&format!("No rollback package for build {} ({}); continuing without one (--allow-no-rollback)", installed.build, e.message));
+            Ok(None)
+        }
+        Err(e) => Err(ClientError::new(
+            if e.code == 12 { 12 } else { 1 },
+            format!("no verified package of the installed build {} is available, so a failed update could not be rolled back ({}); nothing was changed. Use --allow-no-rollback to install anyway", installed.build, e.message),
+        )),
+    }
+}
+
+fn result_of(j: &Journal, run_id: &str) -> RunResult {
+    let r = j.result.clone().unwrap_or_else(|| "failed".into());
+    RunResult {
+        run_id: run_id.into(),
+        exit_code: exit_code(&r),
+        message: j.message.clone(),
+        mode: Some(match j.mode {
+            Mode::Install => "install".into(),
+            Mode::Rollback => "rollback".into(),
+        }),
+        from: Some(j.from.build),
+        to: Some(j.to.build),
+        pending: j.pending(),
+        simulate: j.simulate,
+        at: now_iso(),
+        result: r,
+    }
+}
+
+fn plain(run_id: &str, result: &str, message: impl Into<String>, s: &Settings) -> RunResult {
+    RunResult {
+        run_id: run_id.into(),
+        exit_code: exit_code(result),
+        result: result.into(),
+        message: message.into(),
+        mode: None,
+        from: None,
+        to: None,
+        pending: false,
+        simulate: s.layout.simulate(),
+        at: now_iso(),
+    }
+}
+
+fn finish(s: &Settings, j: &Journal) {
+    let _ =
+        thermo_service::update::policy::update(&s.layout.policy(), &s.layout.policy_lock(), |p| {
+            apply_policy(p, j)
+        });
+}
+
+/// SIGHUP/SIGINT/SIGTERM/SIGPIPE ignored for the rest of this process (a root transaction must not
+/// be killed half-way by a closing terminal).
+fn shield() {
+    #[cfg(unix)]
+    unsafe {
+        for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGPIPE] {
+            libc::signal(sig, libc::SIG_IGN);
+        }
+    }
+}
+
+fn lock(s: &Settings) -> Result<Lock, ClientError> {
+    ensure_update_dir(s)?;
+    Lock::try_acquire(&s.layout.lock())
+        .map_err(|e| ClientError::new(1, format!("{}: {e}", s.layout.lock().display())))?
+        .ok_or_else(|| ClientError::new(5, "another update, rollback or recovery is running"))
+}
+
+/// Recovers an interrupted transaction (lock held by the caller). None = nothing pending.
+fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunResult> {
+    let j = Journal::load(&s.layout.journal())?;
+    if !j.pending() {
+        return None;
+    }
+    say(&format!(
+        "Recovering an interrupted {:?} {} → {}",
+        j.mode, j.from.build, j.to.build
+    ));
+    let e = effects(s, timeout.max(j.timeout), say);
+    let mut t = Transaction::new(&s.layout.journal(), &e, j);
+    let j = match t.recover() {
+        Ok(j) => j,
+        Err(c) => {
+            return Some(plain(
+                "recovery",
+                "failed",
+                format!("simulated crash after {}", c.0),
+                s,
+            ))
+        }
+    };
+    finish(s, &j);
+    let mut r = result_of(&j, &j.id);
+    if r.result == "installed"
+        || r.result == "restored"
+        || r.result == "aborted"
+        || r.result == "rolled_back"
+    {
+        r.message = format!("recovered: {}", r.message);
+    }
+    let _ = write_json(&s.layout.last_run(), &r);
+    Some(r)
+}
+
+/// `thermo update status`: recovers first when root.
+pub fn recover(s: &Settings, say: &dyn Fn(&str)) -> Result<Option<RunResult>, ClientError> {
+    need_root(s, "recovery")?;
+    let _l = lock(s)?;
+    shield();
+    Ok(recover_locked(s, 60, say))
+}
+
+pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
+    let run_id = new_run_id();
+    let r = (|| -> Result<RunResult, ClientError> {
+        need_root(s, "apply")?;
+        if !s.configured() {
+            return Err(not_configured(s));
+        }
+        let _lock = lock(s)?;
+        shield();
+        if let Some(r) = recover_locked(s, o.timeout, say) {
+            if r.pending {
+                return Ok(r);
+            }
+        }
+        let c = check(s, o.allow_quarantined, true)?;
+        match c.decision {
+            UpdateDecision::Available => {}
+            UpdateDecision::UpToDate => {
+                return Ok(plain(
+                    &run_id,
+                    "nothing_to_do",
+                    format!(
+                        "{} (build {}) is installed; {}",
+                        c.installed.version, c.installed.build, c.explain
+                    ),
+                    s,
+                ))
+            }
+            _ => {
+                let code_result = if c.code == 12 {
+                    "verification_failed"
+                } else {
+                    "nothing_to_do"
+                };
+                return Ok(plain(&run_id, code_result, c.explain.clone(), s));
+            }
+        }
+        let store = Store::new(s.layout.store());
+        let from_pkg = seed(s, &store, &c.url, &c.installed, o.allow_no_rollback, say)?;
+        let to_pkg = download_and_store(s, &store, &c.manifest, &c.envelope, &c.url, say)?;
+        let from_keys = super::config::read_keys(&s.layout.keys_file()).unwrap_or_default();
+        let j = Journal::new(
+            &run_id,
+            Mode::Install,
+            c.installed.clone(),
+            c.manifest.installed_version(),
+            from_pkg.as_deref(),
+            &to_pkg,
+            from_keys,
+            c.manifest.keys.clone(),
+            if o.timeout == 0 { 60 } else { o.timeout },
+            s.layout.simulate(),
+        );
+        say(&format!(
+            "Installing {} ({})",
+            c.manifest.offered(),
+            o.reason
+        ));
+        s.log(&format!(
+            "run {run_id}: install {} → {} ({})",
+            c.installed.build, c.manifest.build, o.reason
+        ));
+        let e = effects(s, o.timeout, say);
+        let mut t = Transaction::new(&s.layout.journal(), &e, j);
+        t.faults = o.faults.clone();
+        let j = match t.run() {
+            Ok(j) => j,
+            Err(thermo_service::update::txn::RunError::Refused(m)) => {
+                return Ok(plain(&run_id, "failed", m, s))
+            }
+            Err(thermo_service::update::txn::RunError::Crash(c)) => {
+                return Ok(plain(
+                    &run_id,
+                    "failed",
+                    format!("simulated crash after {}", c.0),
+                    s,
+                ))
+            }
+        };
+        finish(s, &j);
+        Ok(result_of(&j, &run_id))
+    })();
+    let r = r.unwrap_or_else(|e| RunResult {
+        run_id: run_id.clone(),
+        exit_code: e.code,
+        result: match e.code {
+            5 => "busy",
+            11 => "not_permitted",
+            12 => "verification_failed",
+            15 => "not_configured",
+            14 => "feed_unavailable",
+            _ => "failed",
+        }
+        .into(),
+        message: e.message,
+        mode: Some("install".into()),
+        from: None,
+        to: None,
+        pending: false,
+        simulate: s.layout.simulate(),
+        at: now_iso(),
+    });
+    if r.exit_code != 11 && r.exit_code != 5 && (is_root() || s.layout.simulate()) {
+        let _ = write_json(&s.layout.last_run(), &r);
+    }
+    r
+}
+
+/// Reinstalls a kept, verified package: the newest one below the installed build, or `to`
+/// (required to roll forward).
+pub fn rollback(s: &Settings, to: Option<i64>, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
+    let run_id = new_run_id();
+    let r = (|| -> Result<RunResult, ClientError> {
+        need_root(s, "rollback")?;
+        let _lock = lock(s)?;
+        shield();
+        if let Some(r) = recover_locked(s, o.timeout, say) {
+            if r.pending {
+                return Ok(r);
+            }
+        }
+        let store = Store::new(s.layout.store());
+        let inst = installed(s);
+        let target = match to {
+            Some(b) => store.get(b).ok_or_else(|| {
+                ClientError::new(
+                    1,
+                    format!("build {b} is not kept (thermo update status lists the kept packages)"),
+                )
+            })?,
+            None => store
+                .list()
+                .into_iter()
+                .find(|p| p.meta.build < inst.build)
+                .ok_or_else(|| {
+                    ClientError::new(
+                        1,
+                        format!(
+                            "no kept package older than the installed build {}",
+                            inst.build
+                        ),
+                    )
+                })?,
+        };
+        if target.meta.build == inst.build {
+            return Ok(plain(
+                &run_id,
+                "nothing_to_do",
+                format!("build {} is already installed", inst.build),
+                s,
+            ));
+        }
+        // Stored packages verify with the keys the store was filled under; check the integrity
+        // and the signature with the current keys where possible.
+        let m = store
+            .verify(&target, &s.keys)
+            .or_else(|e| {
+                store
+                    .verify_integrity(&target)
+                    .and_then(|_| store.stored_manifest(&target).ok_or(e))
+            })
+            .map_err(|e| ClientError::new(12, e))?;
+        let from_pkg = store.get(inst.build).map(|p| p.package());
+        if from_pkg.is_none() && !o.allow_no_rollback {
+            return Err(ClientError::new(1, format!("no verified package of the installed build {} is kept, so a failed rollback could not be undone; use --allow-no-rollback", inst.build)));
+        }
+        let from_keys = super::config::read_keys(&s.layout.keys_file()).unwrap_or_default();
+        let j = Journal::new(
+            &run_id,
+            Mode::Rollback,
+            inst.clone(),
+            m.installed_version(),
+            from_pkg.as_deref(),
+            &target.package(),
+            from_keys,
+            m.keys.clone(),
+            if o.timeout == 0 { 60 } else { o.timeout },
+            s.layout.simulate(),
+        );
+        say(&format!("Rolling back {} → {}", inst.build, m.build));
+        s.log(&format!(
+            "run {run_id}: rollback {} → {}",
+            inst.build, m.build
+        ));
+        let e = effects(s, o.timeout, say);
+        let mut t = Transaction::new(&s.layout.journal(), &e, j);
+        t.faults = o.faults.clone();
+        let j = match t.run() {
+            Ok(j) => j,
+            Err(thermo_service::update::txn::RunError::Refused(m)) => {
+                return Ok(plain(&run_id, "failed", m, s))
+            }
+            Err(thermo_service::update::txn::RunError::Crash(c)) => {
+                return Ok(plain(
+                    &run_id,
+                    "failed",
+                    format!("simulated crash after {}", c.0),
+                    s,
+                ))
+            }
+        };
+        finish(s, &j);
+        Ok(result_of(&j, &run_id))
+    })();
+    let r = r.unwrap_or_else(|e| RunResult {
+        run_id: run_id.clone(),
+        exit_code: e.code,
+        result: if e.code == 5 {
+            "busy"
+        } else if e.code == 11 {
+            "not_permitted"
+        } else {
+            "failed"
+        }
+        .into(),
+        message: e.message,
+        mode: Some("rollback".into()),
+        from: None,
+        to: None,
+        pending: false,
+        simulate: s.layout.simulate(),
+        at: now_iso(),
+    });
+    if r.exit_code != 11 && r.exit_code != 5 && (is_root() || s.layout.simulate()) {
+        let _ = write_json(&s.layout.last_run(), &r);
+    }
+    r
+}
+
+/// Probe of `update.lock` that works for any reader (`flock(LOCK_SH|LOCK_NB)` on a read-only fd).
+pub fn update_busy(s: &Settings) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let Ok(f) = std::fs::File::open(s.layout.lock()) else {
+            return false;
+        };
+        let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) };
+        if r == 0 {
+            unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
+            false
+        } else {
+            std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = s;
+        false
+    }
+}
+
+/// Everything `thermo update status` / `status` / `doctor` show. Read-only.
+pub fn status_value(s: &Settings) -> Value {
+    let journal = Journal::load(&s.layout.journal());
+    let policy = load_policy(s);
+    let store = Store::new(s.layout.store());
+    let read = |p: PathBuf| -> Option<Value> {
+        read_bounded(&p, 1 << 20)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+    };
+    let inst = installed(s);
+    json!({
+        "simulate": s.layout.simulate(),
+        "installed": format!("{} (build {})", inst.version, inst.build),
+        "installedBuild": inst.build,
+        "binary": format!("{} (build {})", thermo_version::VERSION, thermo_version::BUILD),
+        "feed": s.envelope_url(),
+        "feedSource": s.feed_source,
+        "configured": s.configured(),
+        "trustedKeys": s.keys.len(),
+        "keysFile": s.layout.keys_file(),
+        "keysProblem": s.keys_problem,
+        "remoteUpdates": s.remote_updates,
+        "busy": update_busy(s),
+        "pending": journal.as_ref().is_some_and(|j| j.pending()),
+        "journal": journal.and_then(|j| serde_json::to_value(j).ok()),
+        "lastCheck": read(s.layout.last_check()),
+        "lastRun": read(s.layout.last_run()),
+        "quarantine": policy.quarantine.iter().map(|q| q.build).collect::<Vec<_>>(),
+        "highestSeenBuild": policy.highest_seen_build,
+        // The store is root-only (0700): an unprivileged reader sees none.
+        "kept": store.summary(),
+        "glibc": format!("{}.{}", glibc().0, glibc().1),
+        "log": s.layout.log_file(),
+    })
+}
+
+/// The daemon's answer to "update" from another computer (unprivileged; never installs itself).
+pub fn remote(s: &Settings, peer: &str) -> UpdateReply {
+    let inst = installed(s);
+    let reply = |state, offered: Option<String>, message: Option<String>| {
+        UpdateReply::new(
+            state,
+            Some(inst.version.clone()),
+            Some(inst.build),
+            offered,
+            message,
+        )
+    };
+    if !s.remote_updates {
+        return reply(
+            UpdateState::Disabled,
+            None,
+            Some(format!(
+                "remote updates are off on this computer (remote-updates = no in {})",
+                s.layout.config_file().display()
+            )),
+        );
+    }
+    if !s.configured() {
+        return reply(
+            UpdateState::Unconfigured,
+            None,
+            Some(not_configured(s).message),
+        );
+    }
+    if update_busy(s) {
+        return reply(
+            UpdateState::Busy,
+            None,
+            Some("an update is already running".into()),
+        );
+    }
+    let c = match check(s, false, false) {
+        Ok(c) => c,
+        Err(e) => return reply(UpdateState::Failed, None, Some(e.message)),
+    };
+    match c.decision {
+        UpdateDecision::Available => {}
+        UpdateDecision::UpToDate => {
+            return reply(UpdateState::UpToDate, Some(c.manifest.offered()), None)
+        }
+        _ => {
+            return reply(
+                UpdateState::Refused,
+                Some(c.manifest.offered()),
+                Some(c.explain),
+            )
+        }
+    }
+    // Ask the root side: touching the request file starts thermo-update.service (path unit).
+    let req = s.layout.update_request();
+    let body = json!({"requestedAt": now_iso(), "peer": peer.chars().take(64).collect::<String>(),
+        "offered": c.manifest.offered()});
+    let written = std::fs::write(&req, serde_json::to_vec(&body).unwrap_or_default());
+    match written {
+        Ok(()) => {
+            s.log(&format!(
+                "remote update request from {peer}: {} offered, root updater triggered",
+                c.manifest.offered()
+            ));
+            reply(
+                UpdateState::Started,
+                Some(c.manifest.offered()),
+                Some("installing; the service restarts on the new build".into()),
+            )
+        }
+        Err(e) => reply(
+            UpdateState::Failed,
+            Some(c.manifest.offered()),
+            Some(format!(
+                "cannot ask the root updater ({}: {e})",
+                req.display()
+            )),
+        ),
+    }
+}

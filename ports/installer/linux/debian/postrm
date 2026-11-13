@@ -1,0 +1,28 @@
+#!/bin/sh
+# Thermo postrm: purge removes the daemon's data (accounts, tokens, TLS identity, minute files), the
+# updater's state and kept packages, and the system user. Remove keeps them.
+set -e
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+if [ "$1" = remove ] && command -v deb-systemd-helper >/dev/null; then
+    deb-systemd-helper mask thermo.service >/dev/null 2>&1 || true
+fi
+
+if [ "$1" = purge ]; then
+    if command -v deb-systemd-helper >/dev/null; then
+        deb-systemd-helper purge thermo.service thermo-update.path >/dev/null 2>&1 || true
+        deb-systemd-helper unmask thermo.service >/dev/null 2>&1 || true
+    fi
+    rm -rf /var/lib/thermo /var/lib/thermo-update /run/thermo
+    if getent passwd thermo >/dev/null; then
+        userdel thermo >/dev/null 2>&1 || true
+    fi
+    if getent group thermo >/dev/null; then
+        groupdel thermo >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

@@ -51,7 +51,9 @@ pub trait ShareSource: Send + Sync + 'static {
     }
     /// "signal" from another computer (since Mac 0.17): quit or force quit one process here, if this
     /// host allows it (`thermo_core::process_control::decide`). The request is already validated.
-    /// None = not supported here (the peer gets a `busy` reply, as from a Mac without the handler).
+    /// None = not supported here: the peer still gets an answer, `failed` with
+    /// [`server::NO_SIGNAL_HANDLER`] (the connection stays up). Clients ask only hosts whose platform
+    /// and build have the handler (`thermo_core::process_control::supported`), never Linux.
     fn signal(&self, _request: &SignalRequest) -> Option<SignalReply> {
         None
     }

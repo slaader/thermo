@@ -97,6 +97,11 @@ pub trait System {
     fn computer_name(&self) -> String;
     /// Whether this process runs with an elevated (administrator) token. None = unknown.
     fn elevated(&self) -> Option<bool>;
+    /// Thermo for Linux: `status`, `doctor`, `sensors`, `disks` and `update` use systemd, the daemon's
+    /// status file, dpkg and the Linux updater (`crate::linux`). Only the real system on Linux.
+    fn linux_host(&self) -> bool {
+        false
+    }
     /// The updater's state (feed, keys, last check and transaction, quarantine) as `thermo update
     /// status` sees it. Default: nothing known (test fakes, non-Windows).
     fn update(&self) -> UpdateInfo {
@@ -260,6 +265,9 @@ pub fn local_offset_seconds(_unix: f64) -> i64 {
 
 #[cfg(not(windows))]
 impl System for RealSystem {
+    fn linux_host(&self) -> bool {
+        cfg!(target_os = "linux")
+    }
     fn app_instance_present(&self) -> bool {
         false
     }
@@ -268,7 +276,7 @@ impl System for RealSystem {
     }
     fn service(&self) -> ServiceState {
         ServiceState {
-            error: Some("the collector service exists on Windows only (Linux: later phase)".into()),
+            error: Some("the ThermoCollector service exists on Windows only (Linux: thermo.service, see thermo status)".into()),
             ..Default::default()
         }
     }
@@ -297,6 +305,17 @@ impl System for RealSystem {
         unix_suppress_echo()
     }
     fn computer_name(&self) -> String {
+        #[cfg(unix)]
+        {
+            let mut buf = [0u8; 256];
+            if unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) } == 0 {
+                let n = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+                let h = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if !h.is_empty() {
+                    return h;
+                }
+            }
+        }
         std::env::var("HOSTNAME")
             .ok()
             .filter(|s| !s.is_empty())

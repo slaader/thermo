@@ -23,6 +23,36 @@ fn fail(e: ClientError) -> CliError {
     CliError::Failed(e.message, e.code)
 }
 
+/// Simulation-only options and the feed URL scheme (shared by the Windows and Linux updaters).
+pub fn validate_flags(a: &Args) -> Result<(), CliError> {
+    let simulate = a.flag("--simulate");
+    if a.opt("--prefix").is_some() && !simulate {
+        return Err(CliError::Usage(
+            "--prefix is only allowed with --simulate".into(),
+        ));
+    }
+    if a.flag("--test-fail-health") && !simulate {
+        return Err(CliError::Usage(
+            "--test-fail-health is only allowed with --simulate".into(),
+        ));
+    }
+    for o in ["--test-inject", "--test-health-delay", "--after-update"] {
+        if a.opt(o).is_some() && !simulate {
+            return Err(CliError::Usage(format!(
+                "{o} is only allowed with --simulate"
+            )));
+        }
+    }
+    if let Some(f) = a.opt("--feed") {
+        if !client::feed_url_ok(f) {
+            return Err(CliError::Usage(
+                "--feed must be an https:// or file:// URL".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The Mac's `Settings.validated`: simulation-only options, URL schemes, the timeout range.
 pub fn settings(a: &Args) -> Result<Settings, CliError> {
     let simulate = a.flag("--simulate");
@@ -119,6 +149,9 @@ pub fn validate_feed(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         Some(_) => Some(a.integer("--expect-build", 0, 1, 10_000_000)?),
         None => None,
     };
+    if is_linux_envelope(std::path::Path::new(env)) {
+        return validate_linux_feed(ctx, a, &keys, expect);
+    }
     let m = client::validate_feed(
         std::path::Path::new(env),
         &keys,
@@ -140,35 +173,120 @@ pub fn validate_feed(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     Ok(exit::OK)
 }
 
+/// The envelope's manifest names the Linux product (peeked without trusting it; the signature is
+/// verified by the validation that follows).
+fn is_linux_envelope(path: &std::path::Path) -> bool {
+    let Ok(b) = thermo_service::update::fsutil::read_bounded(path, 128 * 1024) else {
+        return false;
+    };
+    let Ok(e) = serde_json::from_slice::<thermo_wire::updates::UpdateEnvelope>(&b) else {
+        return false;
+    };
+    thermo_wire::util::base64_decode(&e.manifest)
+        .and_then(|m| serde_json::from_slice::<serde_json::Value>(&m).ok())
+        .and_then(|v| {
+            v["product"]
+                .as_str()
+                .map(|p| p == thermo_core::update::linux_feed::PRODUCT)
+        })
+        .unwrap_or(false)
+}
+
+/// `_validate-feed` for a Linux release (publish-linux-release.sh): signature with `keys`, every
+/// manifest rule, the expected build, the `.deb`'s size and SHA-256.
+fn validate_linux_feed(
+    ctx: &mut Ctx,
+    a: &Args,
+    keys: &[String],
+    expect: Option<i64>,
+) -> Result<i32, CliError> {
+    let env = a.need("--envelope")?;
+    let data = thermo_service::update::fsutil::read_bounded(std::path::Path::new(env), 128 * 1024)
+        .map_err(|e| CliError::Failed(format!("{env}: {e}"), exit::VERIFICATION_FAILED))?;
+    let m = thermo_core::update::open_linux(&data, keys)
+        .map_err(|e| CliError::Failed(e.to_string(), exit::VERIFICATION_FAILED))?;
+    if let Some(b) = expect.filter(|b| *b != m.build) {
+        return Err(CliError::Failed(
+            format!("invalid manifest: build {}, expected {b}", m.build),
+            exit::VERIFICATION_FAILED,
+        ));
+    }
+    if let Some(p) = a.opt("--archive") {
+        thermo_core::update::verify_deb(std::path::Path::new(p), &m)
+            .map_err(|e| CliError::Failed(e.to_string(), exit::VERIFICATION_FAILED))?;
+    }
+    if a.json() {
+        ctx.json(
+            json!({"build": m.build, "version": m.version, "url": m.url, "size": m.size,
+            "product": m.product, "platform": m.platform, "minimumOS": m.minimum_os}),
+        );
+    } else {
+        ctx.line(format!(
+            "valid: {} (build {}), {}",
+            m.version, m.build, m.url
+        ));
+    }
+    Ok(exit::OK)
+}
+
 #[cfg(not(windows))]
 mod imp {
     use super::*;
     fn unavailable() -> CliError {
         CliError::Failed(
-            "Updates are not configured: the Windows updater installs through the ThermoCollector service (Windows only); on a Mac use the Mac app's thermo".into(),
+            "Updates are not configured: the Rust CLI updates Windows (ThermoCollector service) and Linux (dpkg); on a Mac use the Mac app's thermo".into(),
             exit::NOT_CONFIGURED,
         )
     }
-    pub fn check(_: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    #[cfg(unix)]
+    fn linux(ctx: &Ctx) -> bool {
+        ctx.system.linux_host()
+    }
+    #[cfg(not(unix))]
+    fn linux(_: &Ctx) -> bool {
+        false
+    }
+    pub fn check(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+        #[cfg(unix)]
+        if linux(ctx) {
+            return crate::linux::check(ctx, a);
+        }
         settings(a)?;
         Err(unavailable())
     }
-    pub fn apply(_: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    pub fn apply(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+        #[cfg(unix)]
+        if linux(ctx) {
+            return crate::linux::apply(ctx, a);
+        }
         settings(a)?;
         options(a)?;
         Err(unavailable())
     }
-    pub fn rollback(_: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    pub fn rollback(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+        #[cfg(unix)]
+        if linux(ctx) {
+            return crate::linux::rollback(ctx, a);
+        }
         settings(a)?;
         options(a)?;
         target(a)?;
         Err(unavailable())
     }
-    pub fn status(_: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    pub fn status(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+        #[cfg(unix)]
+        if linux(ctx) {
+            return crate::linux::status_update(ctx, a);
+        }
         settings(a)?;
         Err(unavailable())
     }
-    pub fn sim_app(_: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    pub fn sim_app(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+        if linux(ctx) {
+            return Err(CliError::Usage(
+                "update _sim-app is the Windows simulation's app stand-in; the Linux simulation runs the package's thermod".into(),
+            ));
+        }
         settings(a)?;
         Err(unavailable())
     }

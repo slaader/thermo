@@ -1,0 +1,34 @@
+[package]
+name = "thermo-linux"
+description = "Thermo for Linux (headless v1): the thermod daemon (collector, share server) and the dpkg updater"
+version.workspace = true
+edition.workspace = true
+# std::fs::File::try_lock (instance.lock), as thermo-core.
+rust-version = "1.89"
+license.workspace = true
+publish = false
+
+[dependencies]
+thermo-wire = { path = "../thermo-wire" }
+thermo-core = { path = "../thermo-core" }
+thermo-share = { path = "../thermo-share" }
+thermo-sys = { path = "../thermo-sys" }
+# The platform-neutral half of the updater: journaled transaction, policy, fetch, file primitives.
+thermo-service = { path = "../thermo-service" }
+thermo-version = { path = "../thermo-version" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
+libc = "0.2"
+
+[dev-dependencies]
+ring = "0.17"
+
+[[bin]]
+name = "thermod"
+path = "src/bin/thermod.rs"
+
+# The Linux update simulation driver (Tools/test-update-sim-linux.sh).
+[[example]]
+name = "update-sim"
+path = "examples/update-sim.rs"

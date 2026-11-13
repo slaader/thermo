@@ -33,6 +33,10 @@ use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 
+/// The `signal` reply's message from a host whose source has no handler ([`ShareSource::signal`]
+/// returns None, e.g. Thermo for Linux): state `failed`, so a Mac shows "… did not work (…)".
+pub const NO_SIGNAL_HANDLER: &str = "Thermo on this host cannot quit processes";
+
 /// Largest request frame the server accepts (`codec.append(data,maxLength:16384)`).
 pub const MAX_REQUEST: usize = 16_384;
 
@@ -908,19 +912,21 @@ impl Peer {
                 };
                 tokio::spawn(async move {
                     let source = hub.source.clone();
-                    let result = tokio::task::spawn_blocking(move || source.signal(&request))
-                        .await
-                        .ok()
-                        .flatten();
-                    let m = match result {
-                        Some(reply) => {
-                            let mut m = ServerMessage::new("signal");
-                            m.nonce = nonce;
-                            m.signal = Some(reply);
-                            m
-                        }
-                        None => busy(nonce),
+                    let result = tokio::task::spawn_blocking(move || source.signal(&request)).await;
+                    let reply = match result {
+                        Ok(Some(reply)) => reply,
+                        // A host without a handler (Thermo for Linux) still answers: the request is
+                        // valid, this host just cannot do it. Never a dropped connection.
+                        Ok(None) => SignalReply::new(
+                            SignalState::Failed,
+                            None,
+                            Some(NO_SIGNAL_HANDLER.into()),
+                        ),
+                        Err(_) => SignalReply::of(SignalState::Busy),
                     };
+                    let mut m = ServerMessage::new("signal");
+                    m.nonce = nonce;
+                    m.signal = Some(reply);
                     hub.reply(id, &m);
                 });
             }

@@ -3,6 +3,8 @@
 //! same disk or memory reads identically through every interface (phase 2 review, finding 8).
 //!
 //! Policies (Windows):
+//! * Linux: `physicalDevice` = the whole-disk block device (`nvme0n1`), the name the drive model,
+//!   else the zfs dataset / device-mapper volume, else the mount point (one row per file system).
 //! * **Disk name** = the Mac `DiskSampler` rule — drive model, else volume label, else mount
 //!   (`model ?? volume ?? device`, at most 128 characters, control characters removed). Windows
 //!   reports one row per fixed volume (`C:\`, `D:\`), so two volumes of one drive share the name and
@@ -30,10 +32,14 @@ pub fn disk_space(d: &Disk) -> Option<DiskSpace> {
     let name: String = name.chars().filter(|c| !c.is_control()).take(128).collect();
     let fs: String = d.fs.chars().filter(|c| !c.is_control()).take(32).collect();
     let mut row = DiskSpace::new(&name, &d.mount, &fs, d.total, d.free);
-    row.physical_device = d.physical_disk.map(|n| format!("PhysicalDrive{n}"));
+    row.physical_device = d
+        .physical_name
+        .as_deref()
+        .map(|n| n.chars().filter(|c| !c.is_control()).take(128).collect())
+        .or_else(|| d.physical_disk.map(|n| format!("PhysicalDrive{n}")));
     row.temperature = d
         .temperature
-        .filter(|t| d.physical_disk.is_some() && t.is_finite() && (-30.0..=150.0).contains(t));
+        .filter(|t| row.physical_device.is_some() && t.is_finite() && (-30.0..=150.0).contains(t));
     (row.total > 0 && row.validate().is_ok()).then_some(row)
 }
 

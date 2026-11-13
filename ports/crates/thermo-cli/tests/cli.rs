@@ -256,7 +256,7 @@ fn unsupported_and_update_exit_codes() {
         assert!(o.err.starts_with("thermo: "), "{args:?}: {}", o.err);
         assert!(o.out.is_empty(), "{args:?}");
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     for args in [
         &["update"][..],
         &["update", "check"],
@@ -269,9 +269,24 @@ fn unsupported_and_update_exit_codes() {
         assert_eq!(o.code, 15, "{args:?}: {}", o.err);
         assert!(o.err.contains("Updates are not configured"), "{}", o.err);
     }
-    assert!(run(&r.0, &["widgets", "reload"])
-        .err
-        .contains("not available on Windows"));
+    // Linux: an empty simulation root has no feed and no keys (the real system's are never used).
+    #[cfg(target_os = "linux")]
+    {
+        let sim = r.0.join("sim");
+        std::fs::create_dir_all(&sim).unwrap();
+        std::fs::write(sim.join(".thermo-simulation-root"), "").unwrap();
+        let p = sim.to_str().unwrap();
+        for args in [
+            &["update", "check", "--simulate", "--prefix", p][..],
+            &["update", "apply", "--simulate", "--prefix", p],
+        ] {
+            let o = run(&r.0, args);
+            assert_eq!(o.code, 15, "{args:?}: {} {}", o.out, o.err);
+        }
+        let o = run(&r.0, &["update", "apply", "--test-inject", "fail:health"]);
+        assert_eq!(o.code, 2, "simulation-only hook: {}", o.err);
+    }
+    assert!(run(&r.0, &["widgets", "reload"]).err.contains("macOS only"));
 }
 
 #[test]
@@ -325,7 +340,9 @@ fn help_and_version() {
         assert!(o.out.contains("Usage"), "{args:?}");
     }
     let o = run(&r.0, &["help", "widgets", "reload"]);
-    assert!(o.out.contains("Not available on Windows"));
+    assert!(o
+        .out
+        .contains(&format!("Not available on {}", thermo_cli::platform_name())));
     let v = format!(
         "Thermo {} (build {})\n",
         thermo_cli::VERSION,
@@ -869,6 +886,7 @@ fn disks_map_to_the_home_hub_shape() {
             free: 400_000_000_000,
             used: 600_000_000_000,
             physical_disk: Some(1),
+            physical_name: None,
             device: Some("Samsung SSD 980 PRO 1TB ".into()),
             bus: Some("NVMe".into()),
             temperature: Some(41.0),
@@ -881,6 +899,7 @@ fn disks_map_to_the_home_hub_shape() {
             free: 3_000_000_000_000,
             used: 0,
             physical_disk: None,
+            physical_name: None,
             device: None,
             bus: None,
             temperature: Some(30.0),

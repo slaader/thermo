@@ -1,0 +1,32 @@
+#!/bin/sh
+# Thermo postinst: system user, state directories, enable + (re)start the daemon and the update
+# trigger. Nothing is downloaded or executed from outside the package.
+set -e
+
+case "$1" in
+configure)
+    # /usr/lib/sysusers.d/thermo.conf: the system user and group "thermo".
+    systemd-sysusers thermo.conf
+    # The daemon's state (systemd also creates it, StateDirectory=thermo) and the root updater's.
+    install -d -o thermo -g thermo -m 0750 /var/lib/thermo
+    install -d -o root -g root -m 0755 /var/lib/thermo-update
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        deb-systemd-helper unmask thermo.service >/dev/null 2>&1 || true
+        if [ -z "$2" ] || deb-systemd-helper --quiet was-enabled thermo.service; then
+            deb-systemd-helper enable thermo.service >/dev/null 2>&1 || systemctl enable thermo.service
+        fi
+        deb-systemd-helper enable thermo-update.path >/dev/null 2>&1 || systemctl enable thermo-update.path
+        deb-systemd-invoke restart thermo.service || true
+        deb-systemd-invoke restart thermo-update.path || true
+    fi
+    ;;
+abort-upgrade|abort-remove|abort-deconfigure)
+    ;;
+*)
+    echo "postinst called with unknown argument \`$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0

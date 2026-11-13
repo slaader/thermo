@@ -39,15 +39,39 @@ fn read_sample() -> Result<thermo_sys::model::Sample, CliError> {
     Ok(c.sample())
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn read_sample() -> Result<thermo_sys::model::Sample, CliError> {
+    if !cfg!(target_os = "linux") {
+        return Err(CliError::failed(
+            "on macOS use the Mac app's thermo (this is the Windows/Linux CLI)",
+        ));
+    }
+    Ok(crate::linux::read_sample())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn read_sample() -> Result<thermo_sys::model::Sample, CliError> {
     Err(CliError::failed(
-        "local sensors are implemented for Windows only (Linux collectors: later phase)",
+        "local sensors are not implemented on this OS",
     ))
 }
 
 pub fn sensors(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     let s = read_sample()?;
+    #[cfg(unix)]
+    if ctx.system.linux_host() {
+        if a.json() || ctx.legacy {
+            ctx.json(crate::linux::sensors_json(&s));
+        } else {
+            ctx.table(&crate::linux::sensors_rows(&s));
+            for p in &s.power.extra {
+                ctx.line(format!("{}: {:.1} W ({})", p.label, p.watts, p.source));
+            }
+            ctx.line("");
+            ctx.line("Per-core load is from /proc/stat counters only (no per-core breakdown by app on Linux v1).");
+        }
+        return Ok(exit::OK);
+    }
     let elevated = ctx.system.elevated();
     if a.json() || ctx.legacy {
         ctx.json(mapping::sensors_json(&s, elevated));
@@ -89,9 +113,15 @@ fn read_disks() -> Result<Vec<thermo_sys::model::Disk>, CliError> {
 
 #[cfg(not(windows))]
 fn read_disks() -> Result<Vec<thermo_sys::model::Disk>, CliError> {
-    Err(CliError::failed(
-        "local disks are implemented for Windows only (Linux: later phase)",
-    ))
+    if !cfg!(target_os = "linux") {
+        return Err(CliError::failed(
+            "on macOS use the Mac app's thermo (this is the Windows/Linux CLI)",
+        ));
+    }
+    read_sample()?
+        .disks
+        .into_ok()
+        .ok_or_else(|| CliError::failed("disks: no mounted local file system could be read"))
 }
 
 pub fn disks(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {

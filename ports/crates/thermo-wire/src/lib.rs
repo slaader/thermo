@@ -26,6 +26,7 @@ pub mod remote_update;
 pub mod sample_rate;
 pub mod share_config;
 pub mod updates;
+pub mod updates_linux;
 pub mod updates_windows;
 pub mod util;
 pub mod widget;

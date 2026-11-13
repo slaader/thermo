@@ -1,0 +1,15 @@
+Package: thermo
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: @MAINTAINER@
+Installed-Size: @SIZE@
+Depends: @DEPENDS@
+Section: admin
+Priority: optional
+Description: CPU, GPU and temperature monitor (headless) with a LAN share server
+ Thermo for Linux, headless: the thermod daemon (thermo.service) samples
+ per-core CPU load, processes, memory, disks, hwmon temperatures and fans,
+ amdgpu load and VRAM, and serves them over TLS 1.3 on TCP 49286 to the
+ Thermo apps on macOS and Windows (accounts, live snapshots, minute history,
+ Home Hub pull API). The thermo command line shows status, manages accounts
+ and installs signed updates.
