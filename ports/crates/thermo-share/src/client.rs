@@ -908,6 +908,24 @@ pub struct RemotePeer {
     commands: mpsc::UnboundedSender<PeerCommand>,
 }
 
+/// Sends requests through a [`RemotePeer`]'s connection without owning the peer: dropping it never
+/// stops the peer, and it can be awaited without holding whatever holds the peer.
+#[derive(Clone)]
+pub struct PeerRequester {
+    commands: mpsc::UnboundedSender<PeerCommand>,
+}
+
+impl PeerRequester {
+    /// As [`RemotePeer::request`]; None when not connected, on timeout, or once the peer stopped.
+    pub async fn request(&self, r: Subscription, timeout: Duration) -> Option<ServerMessage> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(PeerCommand::Request(Box::new(r), timeout, tx))
+            .ok()?;
+        rx.await.ok().flatten()
+    }
+}
+
 /// The receiving end of a [`RemotePeer`]: bounded like a connection (one latest snapshot, one
 /// latest state, at most [`EVENT_QUEUE_LIMIT`] other events). Dropping it stops the peer; a
 /// consumer that lets the other events pile up past the limit stops it too (then `recv` gives the
@@ -977,6 +995,12 @@ impl RemotePeer {
             .send(PeerCommand::Request(Box::new(r), timeout, tx))
             .ok()?;
         rx.await.ok().flatten()
+    }
+    /// A handle for requests on this peer's connection (see [`PeerRequester`]).
+    pub fn requester(&self) -> PeerRequester {
+        PeerRequester {
+            commands: self.commands.clone(),
+        }
     }
     pub fn stop(&self) {
         let _ = self.commands.send(PeerCommand::Stop);

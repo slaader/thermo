@@ -1,9 +1,10 @@
 //! Windows back end (`cfg(windows)`): NT system information, PDH, DXGI/D3DKMT, AMD ADL, NVIDIA NVML,
-//! storage IOCTLs, the ETW scheduler trace and the PawnIO CPU temperature client. Nothing here
-//! installs a driver or a service.
+//! storage IOCTLs, the ETW scheduler trace, the PawnIO CPU temperature client and process control for
+//! the process menu. Nothing here installs a driver or a service.
 
 pub mod adl;
 pub mod collector;
+pub mod control;
 pub mod counters;
 pub mod cputemp;
 pub mod d3dkmt;

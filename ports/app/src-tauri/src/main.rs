@@ -7,6 +7,14 @@
 //!   --close-all           destroy every window (the process stays in the tray)
 //!   --quit
 //!   --simulate            use the built-in simulator instead of the collector (UI work, screenshots)
+//!   --show update-center  the main window with the update center open
+//!
+//! Elevated helper (started by the app itself through UAC, never by hand; exits before Tauri):
+//!   --process-action <quit|forceQuit|suspend|resume> --pid <n> --birth <µs>   (process.rs)
+//!
+//! Test isolation: THERMO_CONFIG_ROOT=<absolute dir> puts settings.json, thermo.log, Sharing\ and
+//! History\ under that directory (the `thermo` CLI honours the same variable), so a development
+//! build can run next to an installed Thermo without touching its files.
 //!
 //! Headless verification (first instance only; a desktop is not needed):
 //!   --sharing on|off                       turn sharing on or off at start
@@ -24,10 +32,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adapter;
+mod center;
 mod icons;
 mod local;
 mod login_item;
 mod platform;
+mod process;
 mod remote;
 mod settings;
 mod sharing;
@@ -489,6 +499,13 @@ fn quit(app: AppHandle) {
     app.exit(0);
 }
 
+/// `THERMO_CONFIG_ROOT` (absolute) for test isolation, see the module documentation.
+fn config_root() -> Option<PathBuf> {
+    std::env::var_os("THERMO_CONFIG_ROOT")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
 fn value(args: &[String], flag: &str) -> Option<String> {
     args.iter()
         .position(|a| a == flag)
@@ -523,6 +540,7 @@ fn handle_args(app: &AppHandle, args: &[String], first: bool) {
         match args.get(i + 1).map(String::as_str) {
             Some("settings") => ui::open_settings(app),
             Some("flyout") => ui::show_flyout_default(app),
+            Some("update-center") => center::open(app),
             _ => ui::open_main(app),
         }
         return;
@@ -556,6 +574,10 @@ fn duration_flag(args: &[String], flag: &str, max: f64) -> Result<Option<f64>, S
 /// Before Tauri: refuse bad numbers (exit 2), or run an offline tool and return its exit code.
 /// None = start the app.
 fn preflight(args: &[String]) -> Option<i32> {
+    // The UAC-elevated helper of the process menu: one action on one process, then exit.
+    if let Some(code) = process::elevated_helper(args) {
+        return Some(code);
+    }
     if let Err(e) = check_numeric_flags(args) {
         eprintln!("thermo-app: {e}");
         return Some(2);
@@ -1041,6 +1063,21 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             updates::update_state,
             updates::update_check,
+            center::update_center_pending,
+            center::update_center_open,
+            center::update_center_state,
+            center::update_center_toggle,
+            center::update_center_run,
+            center::update_center_show,
+            process::process_menu,
+            process::process_details,
+            process::process_action,
+            process::process_action_elevated,
+            process::process_alive,
+            process::process_front,
+            process::process_reveal,
+            process::remote_process_action,
+            process::open_pawnio,
             latest,
             subscribe,
             core_history,
@@ -1065,10 +1102,12 @@ fn main() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            let dir = app
-                .path()
-                .app_config_dir()
-                .unwrap_or_else(|_| PathBuf::from("."));
+            let root = config_root();
+            let dir = root.clone().unwrap_or_else(|| {
+                app.path()
+                    .app_config_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+            });
             let path = dir.join("settings.json");
             let _ = std::fs::create_dir_all(&dir);
             let _ = LOG_PATH.set(dir.join("thermo.log"));
@@ -1086,14 +1125,18 @@ fn main() {
                 .thread_name("thermo-net")
                 .enable_all()
                 .build()?;
-            let private = PrivateDir::new(
-                thermo_core::paths::sharing_dir().unwrap_or_else(|| dir.join("Sharing")),
-            );
+            let private = PrivateDir::new(match &root {
+                Some(r) => r.join("Sharing"),
+                None => thermo_core::paths::sharing_dir().unwrap_or_else(|| dir.join("Sharing")),
+            });
             let simulate = std::env::args().any(|a| a == "--simulate") || !cfg!(windows);
             let (local, host_id, instance) = if simulate {
                 (None, None, None)
             } else {
-                let history = thermo_core::paths::history_dir().unwrap_or_else(|| dir.join("History"));
+                let history = match &root {
+                    Some(r) => r.join("History"),
+                    None => thermo_core::paths::history_dir().unwrap_or_else(|| dir.join("History")),
+                };
                 match open_local(&settings, &private, history, Duration::from_secs(30)) {
                     Ok((l, id, lock)) => (Some(l), Some(id), Some(lock)),
                     Err(e) => {
@@ -1169,10 +1212,15 @@ fn main() {
                 visible: AtomicBool::new(false),
                 _instance: instance,
             });
+            // "Quit on <this PC>" from another host (Mac 0.17), answered with the app state at hand.
+            if let Some(s) = handle.state::<AppState>().sharing.clone() {
+                let h = handle.clone();
+                s.set_signal_handler(Arc::new(move |r| process::remote_signal(&h, r)));
+            }
             handle.on_menu_event(|app, event| match event.id().as_ref() {
                 "open" => ui::open_main(app),
                 "settings" => ui::open_settings(app),
-                "update" => updates::user_action(),
+                "update" => center::open(app),
                 "quit" => app.exit(0),
                 _ => {}
             });

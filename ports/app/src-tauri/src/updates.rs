@@ -1,12 +1,13 @@
 //! The app's update control (the Mac's `UpdateMonitor`, Docs/UPDATES.md "Windows: app"):
 //!
-//! * the tray menu item **Zkontrolovat aktualizace… / Aktualizovat na …** and Settings → Updates
-//!   check the feed now; a newer build is installed only after a Yes in a confirmation box;
+//! * the tray menu item **Zkontrolovat aktualizace… / Aktualizovat na …**, the update icon in the
+//!   main window and Settings → Updates / Hosts open the update center (Mac 0.16, [`crate::center`]):
+//!   this PC and every paired host, ticked when behind; this PC installs last, after the asked hosts;
 //! * the scheduled check (2 minutes after start, then every 4 hours) installs a newer build without
 //!   asking when "Install new versions automatically" (`autoUpdate`, off by default) is on; a build
 //!   that failed its health check is quarantined by the service and never comes back, so this
 //!   cannot loop;
-//! * "Update All Macs" from another host (`update` request, `remoteUpdates`, on by default) runs
+//! * the update center on another host (`update` request, `remoteUpdates`, on by default) runs
 //!   this PC's own check and install ([`remote`]);
 //! * the service's runner tells this app to quit (`UpdateQuit`) before `msiexec` runs: the app
 //!   leaves the reopen mark when its main window is open, exits, and is restarted by the runner as
@@ -75,7 +76,7 @@ pub fn state() -> UiState {
         .unwrap_or(UiState::Idle)
 }
 
-fn busy() -> bool {
+pub fn busy() -> bool {
     matches!(state(), UiState::Checking | UiState::Updating(_))
 }
 
@@ -163,7 +164,10 @@ fn check() -> Result<(client::Checked, Option<String>), String> {
 /// Starts the install through the service. The service quits this app before msiexec runs.
 /// `confirmed` = the build and SHA-256 that were shown: nothing else is installed (review phase 3,
 /// finding 6).
-fn install(m: &thermo_wire::updates_windows::WindowsManifest, reopen: bool) -> Result<(), String> {
+pub fn install(
+    m: &thermo_wire::updates_windows::WindowsManifest,
+    reopen: bool,
+) -> Result<(), String> {
     let s = settings()?;
     let offered = m.offered();
     set(UiState::Updating(offered.clone()));
@@ -259,64 +263,40 @@ fn message_box(text: &str, _yes_no: bool) -> bool {
     false
 }
 
-/// Tray menu item (and Settings → "Check now"): check, ask, install (Mac `userAction`).
-pub fn user_action() {
-    if busy() {
-        return;
+/// This PC's line of the update center: the feed check (Mac `startCenterCheck`), the manifest that
+/// would be installed and "0.17.2 (build 121)" as offered.
+pub fn center_check() -> (
+    thermo_core::update_plan::LocalCheck,
+    Option<thermo_wire::updates_windows::WindowsManifest>,
+    Option<String>,
+) {
+    use thermo_core::update_plan::LocalCheck;
+    let Ok(s) = settings() else {
+        return (LocalCheck::Unconfigured, None, None);
+    };
+    if s.feed.is_none() {
+        return (LocalCheck::Unconfigured, None, None);
     }
-    std::thread::spawn(|| match check() {
-        Err(e) => {
-            message_box(
-                &t(
-                    &format!("Kontrola aktualizací selhala: {e}"),
-                    &format!("Update check failed: {e}"),
-                ),
-                false,
-            );
+    match check() {
+        Err(e) => (LocalCheck::Failed(e), None, None),
+        Ok((c, _)) => {
+            let m = c.info.manifest;
+            let offered = Some(m.offered());
+            let feed_build = m.build;
+            let check = match c.info.status.as_str() {
+                "available" => LocalCheck::Available { feed_build },
+                "up-to-date" => LocalCheck::UpToDate { feed_build },
+                _ => LocalCheck::Refused {
+                    feed_build,
+                    reason: c.info.explain.clone(),
+                },
+            };
+            (check, Some(m), offered)
         }
-        Ok((c, Some(offered))) => {
-            let installed = format!(
-                "{} (build {})",
-                c.info.installed.version, c.info.installed.build
-            );
-            let q = t(
-                &format!("Je k dispozici nová verze {offered}.\nNainstalováno: {installed}.\n\n{}\n\nAktualizovat teď? Thermo se restartuje.", c.info.manifest.notes),
-                &format!("A new version {offered} is available.\nInstalled: {installed}.\n\n{}\n\nUpdate now? Thermo restarts.", c.info.manifest.notes),
-            );
-            if message_box(&q, true) {
-                if let Err(e) = install(&c.info.manifest, true) {
-                    message_box(
-                        &t(
-                            &format!("Aktualizace nebyla nainstalována: {e}"),
-                            &format!("Update not installed: {e}"),
-                        ),
-                        false,
-                    );
-                }
-            }
-        }
-        Ok((c, None)) if c.info.status == "up-to-date" => {
-            message_box(
-                &t(
-                    &format!(
-                        "Thermo je aktuální — {} (build {})",
-                        c.info.installed.version, c.info.installed.build
-                    ),
-                    &format!(
-                        "Thermo is up to date — {} (build {})",
-                        c.info.installed.version, c.info.installed.build
-                    ),
-                ),
-                false,
-            );
-        }
-        Ok((c, None)) => {
-            message_box(&c.info.explain, false);
-        }
-    });
+    }
 }
 
-/// "Update All Macs" from another host: answer what this PC does, then do it.
+/// The update center on another host asks: answer what this PC does, then do it.
 pub fn remote() -> UpdateReply {
     let Ok(s) = settings() else {
         return UpdateReply::new(UpdateState::Unconfigured, None, None, None, None);
@@ -411,9 +391,9 @@ pub fn update_state() -> Value {
     value()
 }
 
-/// Settings → Updates → "Check now" (asks before installing, like the tray item).
+/// Settings → Updates → "Check for Updates…": opens the update center in the main window.
 #[tauri::command]
-pub fn update_check() -> Value {
-    user_action();
+pub async fn update_check(app: AppHandle) -> Value {
+    crate::center::open(&app);
     value()
 }

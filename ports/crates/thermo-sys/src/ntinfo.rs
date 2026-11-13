@@ -155,7 +155,14 @@ pub struct RawProcess {
     pub virtual_size: u64,
     /// (thread id) of each thread, when requested.
     pub thread_ids: Vec<u32>,
+    /// Every thread waits with reason `Suspended` (NtSuspendProcess / a debugger / a frozen UWP app),
+    /// the way Task Manager shows "Suspended". Only when threads were requested; false otherwise.
+    pub suspended: bool,
 }
+
+/// `KTHREAD_STATE::Waiting` and `KWAIT_REASON::Suspended`.
+const THREAD_WAITING: u32 = 5;
+const WAIT_SUSPENDED: u32 = 5;
 
 /// Walks the NextEntryOffset chain. `base` is the address the buffer had when the kernel filled it
 /// (ImageName.Buffer is an absolute pointer into the same buffer).
@@ -211,17 +218,22 @@ pub fn parse_process_information(
             private_bytes: u64_at(e, 0xB8).unwrap(),
             virtual_size: u64_at(e, 0x78).unwrap(),
             thread_ids: Vec::new(),
+            suspended: false,
         };
         if with_threads {
             let needed = SPI_SIZE + threads as usize * STI_SIZE;
             if e.len() < needed || (next != 0 && next < needed) {
                 return Err(format!("thread array of pid {pid} out of range"));
             }
+            let mut all_suspended = threads > 0;
             for t in 0..threads as usize {
                 let ti = &e[SPI_SIZE + t * STI_SIZE..];
-                // ClientId { UniqueProcess @0x28, UniqueThread @0x30 }
+                // ClientId { UniqueProcess @0x28, UniqueThread @0x30 }, ThreadState @0x44, WaitReason @0x48
                 p.thread_ids.push(u64_at(ti, 0x30).unwrap() as u32);
+                all_suspended &= u32_at(ti, 0x44).unwrap() == THREAD_WAITING
+                    && u32_at(ti, 0x48).unwrap() == WAIT_SUSPENDED;
             }
+            p.suspended = all_suspended;
         }
         out.push(p);
         if next == 0 {
@@ -532,6 +544,17 @@ mod tests {
     }
 
     fn spi_entry(pid: u32, name: &str, threads: &[u32], next_after: bool) -> (Vec<u8>, Vec<u8>) {
+        spi_entry_states(pid, name, threads, &[], next_after)
+    }
+
+    /// `states[i]` = (ThreadState, WaitReason) of thread i (missing = running, 2/0).
+    fn spi_entry_states(
+        pid: u32,
+        name: &str,
+        threads: &[u32],
+        states: &[(u32, u32)],
+        next_after: bool,
+    ) -> (Vec<u8>, Vec<u8>) {
         let mut e = vec![0u8; SPI_SIZE];
         e[0x04..0x08].copy_from_slice(&(threads.len() as u32).to_le_bytes());
         e[0x08..0x10].copy_from_slice(&4096i64.to_le_bytes());
@@ -544,10 +567,13 @@ mod tests {
         e[0x64..0x68].copy_from_slice(&1u32.to_le_bytes());
         e[0x90..0x98].copy_from_slice(&8192u64.to_le_bytes());
         e[0xB8..0xC0].copy_from_slice(&12288u64.to_le_bytes());
-        for &t in threads {
+        for (i, &t) in threads.iter().enumerate() {
             let mut ti = vec![0u8; STI_SIZE];
             ti[0x28..0x30].copy_from_slice(&(pid as u64).to_le_bytes());
             ti[0x30..0x38].copy_from_slice(&(t as u64).to_le_bytes());
+            let (state, reason) = states.get(i).copied().unwrap_or((2, 0));
+            ti[0x44..0x48].copy_from_slice(&state.to_le_bytes());
+            ti[0x48..0x4C].copy_from_slice(&reason.to_le_bytes());
             e.extend(ti);
         }
         let name16: Vec<u8> = name.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
@@ -584,6 +610,28 @@ mod tests {
         // Pointer outside the buffer is rejected, not read.
         buf[e2_at + 0x40..e2_at + 0x48].copy_from_slice(&((base + 1_000_000) as u64).to_le_bytes());
         assert!(parse_process_information(&buf, base, false).is_err());
+    }
+
+    /// Task Manager's "Suspended": every thread waits with reason Suspended; one thread that runs or
+    /// waits for anything else (a frozen-then-thawed UI thread, an I/O wait) means it is not.
+    #[test]
+    fn suspended_means_every_thread_waits_suspended() {
+        let parse = |states: &[(u32, u32)], threads: &[u32]| {
+            let (e, _) = spi_entry_states(77, "", threads, states, false);
+            parse_process_information(&e, 0x10_0000, true).unwrap()[0].suspended
+        };
+        assert!(parse(&[(5, 5), (5, 5)], &[1, 2]));
+        assert!(
+            !parse(&[(5, 5), (5, 6)], &[1, 2]),
+            "one thread waits for something else"
+        );
+        assert!(!parse(&[(5, 5), (2, 0)], &[1, 2]), "one thread runs");
+        assert!(!parse(&[], &[]), "no threads: not suspended (exiting)");
+        let (e, _) = spi_entry_states(77, "", &[1], &[(5, 5)], false);
+        assert!(
+            !parse_process_information(&e, 0x10_0000, false).unwrap()[0].suspended,
+            "only known when threads are read"
+        );
     }
 
     #[test]

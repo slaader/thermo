@@ -20,7 +20,11 @@ export interface DashCallbacks {
   select(p?: Selected): void;
   core(id?: number): void;
   changed(): void;
+  /** The CPU card's PawnIO link (a missing driver on this PC). */
+  pawnio?(): void;
 }
+/** The process under the pointer, for the right-click menu. */
+export interface RowTarget { key: string; pid: number; birth: string; name: string; kind: string; row?: ProcessMetric }
 
 function diskLayout(count: number, height: number) {
   const columns = count >= 3 && count * FULL_ROW > Math.max(0, height) ? 2 : 1;
@@ -47,6 +51,7 @@ export class Dashboard {
   private headerHits: [R, ProcessSort][] = [];
   private historyHits: [R, number][] = [];
   private tipHits: [R, string][] = [];
+  private linkHits: [R, () => void][] = [];
   private bubbleRowHits: [R, BreakdownRow][] = [];
   private bubbleRect?: R; private bubbleClose?: R; private bubbleLive?: R;
   private lastInteraction = -Infinity;
@@ -85,7 +90,7 @@ export class Dashboard {
 
   render(theme: Theme, height: number): void {
     this.t = theme;
-    this.rowHits = []; this.coreHits = []; this.headerHits = []; this.historyHits = []; this.tipHits = [];
+    this.rowHits = []; this.coreHits = []; this.headerHits = []; this.historyHits = []; this.tipHits = []; this.linkHits = [];
     const v = this.view;
     if (!v) { this.p.label(this.pending ?? tr("Připojování…", "Connecting…"), 20, 58, 12, theme.muted); return; }
     this.resolveSelectedColor();
@@ -164,7 +169,18 @@ export class Dashboard {
     this.tipHits.push([r, tip]);
     return r.x;
   }
-  private header(title: string, r: R, temp: number | undefined, watts: number | undefined, unavailable?: string): number {
+  /** "Temperature: install PawnIO ↗": a missing PawnIO driver on this PC, linked to pawnio.eu. */
+  private linkPill(textValue: string, right: number, y: number, tip: string, action: () => void): number {
+    const c = this.t.dark ? accent : blendBlack(accent, 0.3);
+    const w = this.p.textWidth(textValue, 11, 600) + 18, r = rect(right - w, y, w, 20);
+    this.p.box(r, rgba(c, 0.14), 10);
+    this.p.strokeRound(rect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1), rgba(c, 0.6), 9.5);
+    this.p.label(textValue, r.x + 9, y + 3, 11, rgba(c), 600, w);
+    this.tipHits.push([r, tip]);
+    this.linkHits.push([r, action]);
+    return r.x;
+  }
+  private header(title: string, r: R, temp: number | undefined, watts: number | undefined, unavailable?: string, needsPawnIO = false): number {
     this.p.label(title, r.x + 18, r.y + 16, 12, this.t.muted, 600, 120);
     let right = maxX(r) - 16;
     if (finite(watts)) {
@@ -173,7 +189,12 @@ export class Dashboard {
       right -= w + 12;
     }
     if (finite(temp)) right = this.pill(`${temp.toFixed(0)} °C`, right, r.y + 16, tempTint(temp)) - 6;
-    else if (unavailable) right = this.mutedPill("— °C", right, r.y + 16, unavailable) - 6;
+    else if (needsPawnIO && this.cb.pawnio) {
+      const open = this.cb.pawnio.bind(this.cb);
+      right = this.linkPill(tr("Teplota: nainstaluj PawnIO ↗", "Temperature: install PawnIO ↗"), right, r.y + 16,
+        tr("Teplota CPU potřebuje bezplatný, open-source a podepsaný ovladač PawnIO, který Thermo neinstaluje. Klikni pro stažení z pawnio.eu; po instalaci ho Thermo samo najde do 30 s, bez restartu.",
+          "CPU temperature needs the free, open-source, signed PawnIO driver, which Thermo does not install. Click to get it from pawnio.eu; once it is installed Thermo picks it up within 30 s, no restart."), open) - 6;
+    } else if (unavailable) right = this.mutedPill("— °C", right, r.y + 16, unavailable) - 6;
     return right;
   }
   private ring(cx: number, cy: number, radius: number, value: number, color: RGB, caption?: string): void {
@@ -244,7 +265,8 @@ export class Dashboard {
   private cpuCard(r: R): void {
     this.card(r);
     const t = this.t, v = this.view!, p = this.p;
-    this.header("CPU", r, v.cpuTemp, v.s.power?.values?.cpu ?? v.s.localPower?.cpu ?? undefined, this.cpuTemperatureReason());
+    this.header("CPU", r, v.cpuTemp, v.s.power?.values?.cpu ?? v.s.localPower?.cpu ?? undefined, this.cpuTemperatureReason(),
+      v.s.portStatus?.source !== "remote" && v.s.portStatus?.cpuTemperatureNeedsPawnIO === true);
     this.bigValue(this.bigCPU, r.x + 18, r.y + 40, v.traceAvailable && v.rolling.attributionCoverage < 0.9999);
     p.label(v.traceAvailable ? tr(`průměr ${this.windowS} s`, `average ${this.windowS} s`) : tr("teď · čítače CPU", "now · CPU counters"), r.x + 18, r.y + 100, 11, t.muted, 400, 200);
     const peakCore = v.traceAvailable ? Math.max(-1, ...v.rolling.cores.map((c) => c.busy)) : Math.max(-1, ...v.coresLive);
@@ -758,7 +780,18 @@ export class Dashboard {
     if (this.coreID !== undefined && inside(this.bubbleRect, x, y)) {
       return inside(this.bubbleClose, x, y) || inside(this.bubbleLive, x, y) || this.historyHits.some((h) => inside(h[0], x, y)) || this.bubbleRowHits.some((h) => inside(h[0], x, y));
     }
-    return [this.coreHits, this.headerHits, this.rowHits].some((hits) => hits.some((h) => inside(h[0], x, y)));
+    return [this.coreHits, this.headerHits, this.rowHits, this.linkHits].some((hits) => hits.some((h) => inside(h[0], x, y)));
+  }
+  /** The process row (table or core-detail bubble) under the pointer, for the right-click menu. */
+  rowAt(x: number, y: number): RowTarget | undefined {
+    if (this.coreID !== undefined && inside(this.bubbleRect, x, y)) {
+      const b = this.bubbleRowHits.find((h) => inside(h[0], x, y))?.[1];
+      return b ? { key: b.key, pid: b.pid, birth: b.birth, name: b.name, kind: b.kind, row: this.rows.find((r) => r.key === b.key) } : undefined;
+    }
+    const hit = this.rowHits.find((h) => inside(h[0], x, y))?.[1];
+    if (!hit || !("liveCores" in hit)) return undefined;
+    this.lastInteraction = performance.now();
+    return { key: hit.key, pid: hit.pid, birth: hit.birth, name: hit.name, kind: "application", row: hit };
   }
   click(x: number, y: number): void {
     this.lastInteraction = performance.now();
@@ -775,6 +808,8 @@ export class Dashboard {
       this.cb.changed();
       return;
     }
+    const link = this.linkHits.find((h) => inside(h[0], x, y));
+    if (link) { link[1](); return; }
     const core = this.coreHits.find((h) => inside(h[0], x, y));
     if (core) {
       if (this.coreID === core[1]) this.closeBubble();

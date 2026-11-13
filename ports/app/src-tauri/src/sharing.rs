@@ -18,8 +18,11 @@ use thermo_core::private_files::PrivateDir;
 use thermo_share::{ServerOptions, ShareServer, ShareSource};
 use thermo_wire::{
     AccountRules, CoreHistory, DisksReply, MinutesReply, OwnerIdentity, PeerInvite, ReadingCursor,
-    SamplesReply, ShareConfig, UpdateReply,
+    SamplesReply, ShareConfig, SignalReply, SignalRequest, UpdateReply,
 };
+
+/// The "signal" handler (`crate::process::remote_signal`), installed once the app state exists.
+pub type SignalHandler = Arc<dyn Fn(&SignalRequest) -> SignalReply + Send + Sync>;
 
 /// Sent in `ready` (`appVersion`, `appBuild`) and update replies: `Config/Version.txt` and
 /// `Config/BuildNumber.txt`, one numbering with the Mac (thermo-version), the same values
@@ -33,6 +36,7 @@ struct Source {
     control: Arc<Control>,
     selections: Arc<Mutex<Vec<OwnerIdentity>>>,
     live: Arc<AtomicBool>,
+    signal: Arc<Mutex<Option<SignalHandler>>>,
 }
 
 impl ShareSource for Source {
@@ -56,6 +60,12 @@ impl ShareSource for Source {
     fn update(&self) -> Option<UpdateReply> {
         Some(crate::updates::remote())
     }
+    /// "Quit on <this PC>" from another host (Mac 0.17): `crate::process::remote_signal` decides.
+    /// None (busy) only before the app installed its handler.
+    fn signal(&self, request: &SignalRequest) -> Option<SignalReply> {
+        let handler = self.signal.lock().ok()?.clone()?;
+        Some(handler(request))
+    }
     fn selection_changed(&self, owners: Vec<OwnerIdentity>) {
         if let Ok(mut s) = self.selections.lock() {
             *s = owners;
@@ -78,6 +88,8 @@ pub struct Sharing {
     starting: AtomicBool,
     selections: Arc<Mutex<Vec<OwnerIdentity>>>,
     live: Arc<AtomicBool>,
+    /// The "signal" handler every started server uses ([`Sharing::set_signal_handler`]).
+    signal: Arc<Mutex<Option<SignalHandler>>>,
     pub extended_sources: AtomicBool,
     last_shared: Mutex<f64>,
     pub published: AtomicU64,
@@ -113,6 +125,7 @@ impl Sharing {
             starting: AtomicBool::new(false),
             selections: Arc::new(Mutex::new(vec![])),
             live: Arc::new(AtomicBool::new(false)),
+            signal: Arc::new(Mutex::new(None)),
             extended_sources: AtomicBool::new(extended),
             last_shared: Mutex::new(0.0),
             published: AtomicU64::new(0),
@@ -122,6 +135,13 @@ impl Sharing {
             #[cfg(test)]
             before_install: Mutex::new(None),
         })
+    }
+
+    /// Installs the "signal" handler (also for a server that is already running).
+    pub fn set_signal_handler(&self, handler: SignalHandler) {
+        if let Ok(mut h) = self.signal.lock() {
+            *h = Some(handler);
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -246,6 +266,7 @@ impl Sharing {
             control: self.control.clone(),
             selections: self.selections.clone(),
             live: self.live.clone(),
+            signal: self.signal.clone(),
         });
         // Identity and TLS only: nothing listens and config.json is untouched until activation
         // (review round 2, findings 9 and 10).
@@ -663,6 +684,31 @@ mod tests {
             // service or feed that is unconfigured/failed, never a crash or a dropped connection.
             assert!(u.known().is_some(), "{u:?}");
             assert!(u.installed_version.is_some(), "{u:?}");
+            // "signal" (Mac 0.17): busy until the app installs its handler, then the handler answers.
+            let ask = || {
+                let mut r = Subscription::of("signal");
+                r.cadence_ms = 0;
+                r.signal = Some(thermo_wire::SignalRequest::new(
+                    4242,
+                    1_763_000_000_123_456,
+                    thermo_wire::ProcessAction::Quit,
+                ));
+                r
+            };
+            let m = conn.request(ask(), Duration::from_secs(5)).await.unwrap();
+            assert_eq!(
+                m.signal.unwrap().known(),
+                Some(thermo_wire::SignalState::Busy)
+            );
+            sharing.set_signal_handler(Arc::new(|r: &thermo_wire::SignalRequest| {
+                assert_eq!(r.pid, 4242);
+                thermo_wire::SignalReply::of(thermo_wire::SignalState::Disabled)
+            }));
+            let m = conn.request(ask(), Duration::from_secs(5)).await.unwrap();
+            assert_eq!(
+                m.signal.unwrap().known(),
+                Some(thermo_wire::SignalState::Disabled)
+            );
             // The accounts overview sees the device and its live connection.
             let o = sharing.overview();
             let devices = &o["accounts"][0]["devices"];

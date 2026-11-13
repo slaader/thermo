@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use thermo_core::clock::continuous_now;
-use thermo_share::{PeerEvent, RemoteEvent, RemotePeer};
+use thermo_share::{PeerEvent, PeerRequester, RemoteEvent, RemotePeer};
 use thermo_wire::{CoreHistory, OwnerIdentity, PeerInvite, SharedSnapshot};
 
 #[derive(Default)]
@@ -24,6 +24,19 @@ pub struct HostState {
     pub app_version: Option<String>,
     pub app_build: Option<i64>,
     pub history: HashMap<i64, CoreHistory>,
+}
+
+/// [`Remotes::facts`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostFacts {
+    pub name: String,
+    /// `HostInfo.os` of its newest snapshot (None before the first one).
+    pub os: Option<String>,
+    /// From the connection's `ready` reply.
+    pub version: Option<String>,
+    pub build: Option<i64>,
+    /// Connected, with a snapshot in the last 80 s (the Mac's rule in the update center).
+    pub online: bool,
 }
 
 struct Slot {
@@ -212,6 +225,30 @@ impl Remotes {
     pub fn shown_json(&self, host: &str) -> Value {
         self.snapshot_json(host)
             .unwrap_or_else(|| self.pending_json(host))
+    }
+
+    /// A request handle for a saved host (the "update" and "signal" requests).
+    pub fn requester(&self, host: &str) -> Option<PeerRequester> {
+        self.slots
+            .lock()
+            .unwrap()
+            .get(host)
+            .map(|s| s.peer.requester())
+    }
+
+    /// What the process menu and the update center need to know about a saved host now.
+    pub fn facts(&self, host: &str) -> Option<HostFacts> {
+        let slots = self.slots.lock().unwrap();
+        let slot = slots.get(host)?;
+        let s = slot.state.lock().unwrap();
+        let recent = s.snapshot.is_some() && continuous_now() - s.received < 80.0;
+        Some(HostFacts {
+            name: slot.invite.name.clone(),
+            os: s.snapshot.as_ref().map(|x| x.host.os.clone()),
+            version: s.app_version.clone(),
+            build: s.app_build,
+            online: s.connected && recent,
+        })
     }
 
     pub fn core_history(&self, host: &str, core: i64) -> Option<CoreHistory> {

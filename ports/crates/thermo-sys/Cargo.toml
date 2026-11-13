@@ -38,11 +38,14 @@ windows = { version = "0.62", features = [
   "Win32_System_Variant",
   "Win32_System_Wmi",
   "Win32_System_WindowsProgramming",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
-# Only the GPU test-load example needs Direct3D; dev features never reach the library build.
+# Only the GPU test-load example needs Direct3D, and the process-control test a window (Gdi); dev
+# features never reach the library build.
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 [[bin]]
 name = "thermo-probe"

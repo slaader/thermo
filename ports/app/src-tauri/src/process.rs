@@ -1,0 +1,645 @@
+//! The process table's right-click menu (Mac 0.16 `Sources/ThermoApp/ProcessMenu.swift`) and the
+//! "signal" request (Mac 0.17) on Windows.
+//!
+//! * Every host: details, highlight, copy (the page builds those from the row).
+//! * A process of this PC also: Bring to front (windowed apps), Open file location, End task, Force
+//!   end, Suspend / Resume. Every action checks the PID and creation time again on the process handle
+//!   (`thermo_sys::windows::control`), so a reused PID is never hit.
+//! * A process of another user, or an elevated one, is offered the same actions through a UAC prompt
+//!   only: `Thermo.exe --process-action <action> --pid <n> --birth <µs>` runs elevated, checks the
+//!   creation time and the refused list again, acts and exits ([`elevated_helper`]). The
+//!   ThermoCollector service (SYSTEM) is never used for it.
+//! * Another host's processes: End task / Force end on <host> through the "signal" request, offered
+//!   only when that host has the handler (`thermo_core::process_control::supported`).
+//! * The asked side ([`remote_signal`]): off unless Settings → General → "Let my other computers quit
+//!   my processes here" (`remoteProcessControl`), then `process_control::decide` (same creation time,
+//!   not refused, owner SID = this app's user), then the action. Each request is logged in
+//!   `thermo.log`; one that was carried out shows in the dashboard banner.
+//!
+//! Refused everywhere (`process_control::PROTECTED_WINDOWS` / `THERMO_WINDOWS`): processes Windows
+//! needs and Thermo itself.
+
+use crate::AppState;
+use serde_json::{json, Value};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+use thermo_core::process_control::{self as pc, Refusal};
+use thermo_core::update_plan::HostPlatform;
+use thermo_wire::{ProcessAction, SignalReply, SignalRequest, SignalState, Subscription};
+
+/// Exit codes of the elevated helper (`--process-action`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod exit {
+    pub const DONE: i32 = 0;
+    pub const USAGE: i32 = 2;
+    pub const GONE: i32 = 3;
+    pub const REFUSED: i32 = 4;
+    pub const NO_WINDOW: i32 = 5;
+    pub const DENIED: i32 = 6;
+    pub const FAILED: i32 = 7;
+}
+
+/// How long the UAC prompt plus the helper may take.
+#[cfg_attr(not(windows), allow(dead_code))]
+const ELEVATED_TIMEOUT_MS: u32 = 180_000;
+
+fn parse_birth(s: &str) -> u64 {
+    s.trim().parse::<u64>().unwrap_or(0)
+}
+
+fn action(raw: &str) -> Option<ProcessAction> {
+    ProcessAction::from_raw(raw)
+}
+
+/// The banner line of the main window (Mac `processNotice`, 8 s).
+pub fn notice(app: &AppHandle, text: &str) {
+    let _ = app.emit("process-notice", text.to_string());
+}
+
+/// What the right-click menu may offer for a row of the shown host.
+#[tauri::command]
+pub async fn process_menu(
+    app: AppHandle,
+    pid: i64,
+    birth: String,
+    name: String,
+    kind: Option<String>,
+) -> Value {
+    let state = app.state::<AppState>();
+    let host = state.selected_host();
+    let birth = parse_birth(&birth);
+    let kind = kind.unwrap_or_else(|| "application".into());
+    if host != "local" {
+        let facts = state.remotes.facts(&host);
+        let platform = HostPlatform::classify(facts.as_ref().and_then(|f| f.os.as_deref()));
+        let supported = pc::supported(platform, facts.as_ref().and_then(|f| f.build));
+        let refusal = pc::refusal(pid, birth, &kind, &name, -1, platform);
+        return json!({
+            "local": false, "host": facts.as_ref().map(|f| f.name.clone()).unwrap_or_default(),
+            "platform": platform.raw(), "supported": supported,
+            "refusal": refusal.map(Refusal::raw),
+        });
+    }
+    local_menu(pid, birth, &name, &kind)
+}
+
+#[cfg(windows)]
+fn local_menu(pid: i64, birth: u64, name: &str, kind: &str) -> Value {
+    use thermo_sys::windows::control;
+    let own = std::process::id() as i64;
+    let w = HostPlatform::Windows;
+    let row_refusal = pc::refusal(pid, birth, kind, name, own, w);
+    if matches!(
+        row_refusal,
+        Some(Refusal::NotAProcess | Refusal::Unverified)
+    ) {
+        return json!({"local": true, "alive": true, "refusal": row_refusal.map(Refusal::raw)});
+    }
+    let Some(d) = (pid > 0 && pid <= u32::MAX as i64)
+        .then(|| control::details(pid as u32, birth))
+        .flatten()
+    else {
+        return json!({"local": true, "alive": false});
+    };
+    // The row's name and the process's own name both count: either may be the refused one.
+    let refusal = pc::refusal(pid, birth, kind, &d.name, own, w).or(row_refusal);
+    let own_sid = control::own_sid();
+    let owned = d.sid.is_some() && d.sid == own_sid;
+    let elevated = d.elevated == Some(true) && !control::own_elevated();
+    json!({
+        "local": true, "alive": true, "platform": "windows",
+        "name": d.name, "path": d.path, "commandLine": d.command_line,
+        "hasWindow": d.windows > 0, "suspended": d.suspended,
+        "ownedByUs": owned, "elevated": elevated, "user": d.user,
+        "refusal": refusal.map(Refusal::raw),
+    })
+}
+
+#[cfg(not(windows))]
+fn local_menu(_pid: i64, _birth: u64, _name: &str, _kind: &str) -> Value {
+    // The simulator (macOS, Linux preview builds) has no real processes to act on.
+    json!({"local": true, "unsupported": true})
+}
+
+/// "Show details…" of a process of this PC (the page adds the row's CPU, GPU and memory).
+#[tauri::command]
+pub async fn process_details(pid: i64, birth: String) -> Value {
+    details_json(pid, parse_birth(&birth))
+}
+
+#[cfg(windows)]
+fn details_json(pid: i64, birth: u64) -> Value {
+    use thermo_sys::windows::control;
+    let Some(d) = (pid > 0 && pid <= u32::MAX as i64)
+        .then(|| control::details(pid as u32, birth))
+        .flatten()
+    else {
+        return json!({"alive": false});
+    };
+    json!({
+        "alive": true, "pid": d.pid, "name": d.name, "parentPid": d.parent_pid,
+        "parentName": d.parent_name, "user": d.user, "sid": d.sid, "elevated": d.elevated,
+        "path": d.path, "commandLine": d.command_line, "started": d.started.to_string(),
+        "threads": d.threads, "handles": d.handles, "cpuSeconds": d.cpu_seconds,
+        "privateWorkingSet": d.private_working_set, "workingSet": d.working_set,
+        "suspended": d.suspended, "windows": d.windows, "session": d.session,
+    })
+}
+
+#[cfg(not(windows))]
+fn details_json(_pid: i64, _birth: u64) -> Value {
+    json!({"unsupported": true})
+}
+
+/// Result of an action as the page shows it: done, gone, noWindow, denied (offer UAC), refused,
+/// cancelled (UAC answered No) or failed (+ message).
+fn outcome(result: &str, message: Option<String>) -> Value {
+    json!({"result": result, "message": message})
+}
+
+#[cfg(windows)]
+fn op(a: ProcessAction) -> thermo_sys::windows::control::Op {
+    use thermo_sys::windows::control::Op;
+    match a {
+        ProcessAction::Quit => Op::Close,
+        ProcessAction::ForceQuit => Op::Terminate,
+        ProcessAction::Suspend => Op::Suspend,
+        ProcessAction::Resume => Op::Resume,
+    }
+}
+
+/// The refused list again, from the process's current name (the elevated helper and every action).
+#[cfg(windows)]
+fn refused_now(pid: u32, birth: u64) -> Option<Refusal> {
+    let name = thermo_sys::windows::control::entry(pid)
+        .filter(|p| thermo_sys::ntinfo::filetime_to_unix_us(p.create_time) == birth)
+        .map(|p| p.name)?;
+    pc::refusal(
+        pid as i64,
+        birth,
+        "application",
+        &name,
+        std::process::id() as i64,
+        HostPlatform::Windows,
+    )
+}
+
+/// End task, Force end, Suspend, Resume on a process of this PC, as this user.
+#[tauri::command]
+pub async fn process_action(pid: i64, birth: String, name: String, action_raw: String) -> Value {
+    let (birth, Some(a)) = (parse_birth(&birth), action(&action_raw)) else {
+        return outcome("failed", Some("unknown action".into()));
+    };
+    let r = act_local(pid, birth, a);
+    crate::log(&format!(
+        "gui: process {} pid {pid} ({name}): {}",
+        a.raw(),
+        r["result"].as_str().unwrap_or("?")
+    ));
+    r
+}
+
+#[cfg(windows)]
+fn act_local(pid: i64, birth: u64, a: ProcessAction) -> Value {
+    use thermo_sys::windows::control::{self, Failure};
+    if !(2..=u32::MAX as i64).contains(&pid) || birth == 0 || birth >> 63 != 0 {
+        return outcome("refused", None);
+    }
+    if refused_now(pid as u32, birth).is_some() {
+        return outcome("refused", None);
+    }
+    match control::act(pid as u32, birth, op(a)) {
+        Ok(_) => outcome("done", None),
+        Err(Failure::Gone) => outcome("gone", None),
+        Err(Failure::NoWindow) => outcome("noWindow", None),
+        Err(Failure::Denied) => outcome("denied", None),
+        Err(Failure::Other(m)) => outcome("failed", Some(m)),
+    }
+}
+
+#[cfg(not(windows))]
+fn act_local(_pid: i64, _birth: u64, _a: ProcessAction) -> Value {
+    outcome("failed", Some("not supported on this system".into()))
+}
+
+/// The same action through the UAC prompt (a process of another user, or an elevated one).
+#[tauri::command]
+pub async fn process_action_elevated(
+    pid: i64,
+    birth: String,
+    name: String,
+    action_raw: String,
+) -> Value {
+    let (birth, Some(a)) = (parse_birth(&birth), action(&action_raw)) else {
+        return outcome("failed", Some("unknown action".into()));
+    };
+    let r = tauri::async_runtime::spawn_blocking(move || act_elevated(pid, birth, a))
+        .await
+        .unwrap_or_else(|e| outcome("failed", Some(e.to_string())));
+    crate::log(&format!(
+        "gui: process {} as administrator pid {pid} ({name}): {}",
+        a.raw(),
+        r["result"].as_str().unwrap_or("?")
+    ));
+    r
+}
+
+#[cfg(windows)]
+fn act_elevated(pid: i64, birth: u64, a: ProcessAction) -> Value {
+    use thermo_sys::windows::control::{self, Elevated};
+    if !(2..=u32::MAX as i64).contains(&pid) || birth == 0 || birth >> 63 != 0 {
+        return outcome("refused", None);
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return outcome("failed", Some("cannot find Thermo.exe".into()));
+    };
+    // Only numbers and a fixed word reach the command line.
+    let params = format!("--process-action {} --pid {pid} --birth {birth}", a.raw());
+    match control::run_elevated(&exe, &params, ELEVATED_TIMEOUT_MS) {
+        Elevated::Cancelled => outcome("cancelled", None),
+        Elevated::Failed(m) => outcome("failed", Some(m)),
+        Elevated::Exit(code) => match code as i32 {
+            exit::DONE => outcome("done", None),
+            exit::GONE => outcome("gone", None),
+            exit::REFUSED => outcome("refused", None),
+            exit::NO_WINDOW => outcome("noWindow", None),
+            exit::DENIED => outcome(
+                "failed",
+                Some("Windows refuses it even to an administrator (a protected process)".into()),
+            ),
+            other => outcome("failed", Some(format!("exit {other}"))),
+        },
+    }
+}
+
+#[cfg(not(windows))]
+fn act_elevated(_pid: i64, _birth: u64, _a: ProcessAction) -> Value {
+    outcome("failed", Some("not supported on this system".into()))
+}
+
+/// `Thermo.exe --process-action <quit|forceQuit|suspend|resume> --pid <n> --birth <µs>`: run by
+/// [`process_action_elevated`] through UAC, before Tauri starts (`preflight`). It touches nothing but
+/// that one process: no settings, no window, no lock. None = not this mode.
+pub fn elevated_helper(args: &[String]) -> Option<i32> {
+    let i = args.iter().position(|a| a == "--process-action")?;
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|j| args.get(j + 1))
+            .cloned()
+    };
+    let a = args.get(i + 1).and_then(|s| action(s));
+    let pid = value("--pid").and_then(|p| p.parse::<u32>().ok());
+    let birth = value("--birth").and_then(|b| b.parse::<u64>().ok());
+    let (Some(a), Some(pid), Some(birth)) = (a, pid, birth) else {
+        return Some(exit::USAGE);
+    };
+    if pid <= 1 || birth == 0 || birth >> 63 != 0 || args.len() != 7 {
+        return Some(exit::USAGE);
+    }
+    Some(helper_act(pid, birth, a))
+}
+
+#[cfg(windows)]
+fn helper_act(pid: u32, birth: u64, a: ProcessAction) -> i32 {
+    use thermo_sys::windows::control::{self, Failure};
+    if !control::alive(pid, birth) {
+        return exit::GONE;
+    }
+    if refused_now(pid, birth).is_some() {
+        return exit::REFUSED;
+    }
+    match control::act(pid, birth, op(a)) {
+        Ok(_) => exit::DONE,
+        Err(Failure::Gone) => exit::GONE,
+        Err(Failure::NoWindow) => exit::NO_WINDOW,
+        Err(Failure::Denied) => exit::DENIED,
+        Err(Failure::Other(_)) => exit::FAILED,
+    }
+}
+
+#[cfg(not(windows))]
+fn helper_act(_pid: u32, _birth: u64, _a: ProcessAction) -> i32 {
+    exit::FAILED
+}
+
+/// Whether the process still runs (End task's "still running after 4 s" note).
+#[tauri::command]
+pub async fn process_alive(pid: i64, birth: String) -> bool {
+    alive(pid, parse_birth(&birth))
+}
+
+#[cfg(windows)]
+fn alive(pid: i64, birth: u64) -> bool {
+    (1..=u32::MAX as i64).contains(&pid) && thermo_sys::windows::control::alive(pid as u32, birth)
+}
+
+#[cfg(not(windows))]
+fn alive(_pid: i64, _birth: u64) -> bool {
+    false
+}
+
+/// "Bring to front" / "Open file location".
+#[tauri::command]
+pub async fn process_front(pid: i64, birth: String) -> Value {
+    front(pid, parse_birth(&birth))
+}
+
+#[cfg(windows)]
+fn front(pid: i64, birth: u64) -> Value {
+    use thermo_sys::windows::control::{self, Failure};
+    if !(2..=u32::MAX as i64).contains(&pid) {
+        return outcome("refused", None);
+    }
+    match control::bring_to_front(pid as u32, birth) {
+        Ok(()) => outcome("done", None),
+        Err(Failure::Gone) => outcome("gone", None),
+        Err(Failure::NoWindow) => outcome("noWindow", None),
+        Err(Failure::Denied) => outcome("denied", None),
+        Err(Failure::Other(m)) => outcome("failed", Some(m)),
+    }
+}
+
+#[cfg(not(windows))]
+fn front(_pid: i64, _birth: u64) -> Value {
+    outcome("failed", Some("not supported on this system".into()))
+}
+
+#[tauri::command]
+pub async fn process_reveal(pid: i64, birth: String) -> Value {
+    reveal(pid, parse_birth(&birth))
+}
+
+#[cfg(windows)]
+fn reveal(pid: i64, birth: u64) -> Value {
+    use thermo_sys::windows::control;
+    let path = (2..=u32::MAX as i64)
+        .contains(&pid)
+        .then(|| control::details(pid as u32, birth))
+        .flatten()
+        .and_then(|d| d.path);
+    match path {
+        None => outcome("gone", None),
+        Some(p) => match control::reveal(&p) {
+            Ok(()) => outcome("done", None),
+            Err(m) => outcome("failed", Some(m)),
+        },
+    }
+}
+
+#[cfg(not(windows))]
+fn reveal(_pid: i64, _birth: u64) -> Value {
+    outcome("failed", Some("not supported on this system".into()))
+}
+
+/// The CPU card's PawnIO hint: opens https://pawnio.eu in the default browser (only that address).
+#[tauri::command]
+pub async fn open_pawnio() -> bool {
+    open_url(thermo_sys::pawnio_proto::PAWNIO_URL)
+}
+
+#[cfg(windows)]
+fn open_url(url: &str) -> bool {
+    thermo_sys::windows::control::open_url(url).is_ok()
+}
+
+#[cfg(not(windows))]
+fn open_url(url: &str) -> bool {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener).arg(url).spawn().is_ok()
+}
+
+/// "End task on <host>…" / "Force end on <host>…": asks that host; the reply as a banner line.
+#[tauri::command]
+pub async fn remote_process_action(
+    app: AppHandle,
+    host: String,
+    pid: i64,
+    birth: String,
+    name: String,
+    action_raw: String,
+) -> Value {
+    let state = app.state::<AppState>();
+    let en = state.en();
+    let birth = parse_birth(&birth);
+    let process = format!("{name} (PID {pid})");
+    let facts = state.remotes.facts(&host);
+    let host_name = facts
+        .as_ref()
+        .map(|f| f.name.clone())
+        .unwrap_or_else(|| "?".into());
+    let platform = HostPlatform::classify(facts.as_ref().and_then(|f| f.os.as_deref()));
+    let Some(a) = action(&action_raw).filter(|a| a.remote()) else {
+        return json!({"text": "?"});
+    };
+    let summary =
+        |reply: Option<&SignalReply>| pc::summary(reply, a, &host_name, &process, platform, en);
+    // Asked only when that host answers "signal": an older Thermo drops the connection on it.
+    let requester = state.remotes.requester(&host);
+    let (Some(requester), true) = (
+        requester,
+        pc::supported(platform, facts.as_ref().and_then(|f| f.build)),
+    ) else {
+        return json!({"text": summary(None), "state": null});
+    };
+    let mut r = Subscription::of("signal");
+    r.cadence_ms = 0;
+    r.signal = Some(SignalRequest::new(pid, birth, a));
+    let fut = async move { requester.request(r, Duration::from_secs(10)).await };
+    let m = state.rt.spawn(fut).await.ok().flatten();
+    let reply = m.as_ref().and_then(|m| {
+        m.signal
+            .clone()
+            .or_else(|| (m.kind == "busy").then(|| SignalReply::of(SignalState::Busy)))
+    });
+    crate::log(&format!(
+        "gui: asked {host_name} to {} pid {pid} ({name}): {}",
+        a.raw(),
+        reply.as_ref().map_or("no answer", |r| r.state.as_str())
+    ));
+    json!({"text": summary(reply.as_ref()), "state": reply.map(|r| r.state)})
+}
+
+/// The asked side of "signal" (called on the share server's blocking pool).
+pub fn remote_signal(app: &AppHandle, r: &SignalRequest) -> SignalReply {
+    let state = app.state::<AppState>();
+    let (allowed, en) = state
+        .settings
+        .lock()
+        .map(|s| (s.remote_process_control, s.en()))
+        .unwrap_or((false, false));
+    let (reply, name) = answer(r, allowed);
+    let who = format!("{} (PID {})", name.as_deref().unwrap_or("?"), r.pid);
+    crate::log(&format!(
+        "gui: another computer asked to {} pid {} ({}): {}",
+        r.action,
+        r.pid,
+        name.as_deref().unwrap_or("?"),
+        reply.state
+    ));
+    if reply.known() == Some(SignalState::Sent) {
+        let force = r.known_action() == Some(ProcessAction::ForceQuit);
+        let text = match (force, en) {
+            (true, true) => format!("Another computer force quit {who}."),
+            (true, false) => format!("Jiný počítač ukončil {who}."),
+            (false, true) => format!("Another computer asked {who} to quit."),
+            (false, false) => format!("Jiný počítač požádal {who} o ukončení."),
+        };
+        notice(app, &text);
+    }
+    reply
+}
+
+/// The decision and the action; also the name for the log. Checked in `decide`'s order, so with
+/// the setting off nothing about the process is looked up.
+#[cfg(windows)]
+fn answer(r: &SignalRequest, allowed: bool) -> (SignalReply, Option<String>) {
+    use thermo_sys::ntinfo::filetime_to_unix_us;
+    use thermo_sys::windows::control::{self, Failure, Op};
+    if !allowed {
+        return (SignalReply::of(SignalState::Disabled), None);
+    }
+    let pid = r.pid.clamp(0, u32::MAX as i64) as u32;
+    let entry = control::entry(pid);
+    let target = pc::Target {
+        start: entry.as_ref().map(|p| filetime_to_unix_us(p.create_time)),
+        owner: control::owner_sid(pid, r.birth),
+        name: entry.as_ref().map(|p| p.name.clone()),
+    };
+    let name = target.name.clone();
+    let own = control::own_sid().unwrap_or_default();
+    if let Some(state) = pc::decide(
+        r,
+        allowed,
+        std::process::id() as i64,
+        &own,
+        &target,
+        HostPlatform::Windows,
+    ) {
+        return (SignalReply::of(state), name);
+    }
+    let op = if r.known_action() == Some(ProcessAction::ForceQuit) {
+        Op::Terminate
+    } else {
+        Op::Close
+    };
+    let reply = match control::act(pid, r.birth, op) {
+        Ok(_) => SignalReply::new(SignalState::Sent, name.clone(), None),
+        Err(Failure::Gone) => SignalReply::of(SignalState::Gone),
+        Err(Failure::NoWindow) => SignalReply::new(
+            SignalState::NoWindow,
+            name.clone(),
+            Some(pc::no_window_message(name.as_deref().unwrap_or("?"), r.pid)),
+        ),
+        // Same user, but elevated: nobody can approve a UAC prompt from another computer.
+        Err(Failure::Denied) => SignalReply::new(
+            SignalState::Failed,
+            name.clone(),
+            Some("Windows refused: it runs as administrator there".into()),
+        ),
+        Err(Failure::Other(m)) => SignalReply::new(SignalState::Failed, name.clone(), Some(m)),
+    };
+    (reply, name)
+}
+
+#[cfg(not(windows))]
+fn answer(_r: &SignalRequest, allowed: bool) -> (SignalReply, Option<String>) {
+    // No process control in the simulator builds.
+    if !allowed {
+        return (SignalReply::of(SignalState::Disabled), None);
+    }
+    (
+        SignalReply::new(
+            SignalState::Failed,
+            None,
+            Some("not supported on this system".into()),
+        ),
+        None,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        std::iter::once("Thermo.exe")
+            .chain(v.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+
+    /// The elevated helper takes exactly a known action, a PID and a start time, nothing else.
+    #[test]
+    fn elevated_helper_command_line() {
+        assert_eq!(elevated_helper(&args(&["--background"])), None);
+        for bad in [
+            &[
+                "--process-action",
+                "kill",
+                "--pid",
+                "4242",
+                "--birth",
+                "1763000000123456",
+            ][..],
+            &[
+                "--process-action",
+                "quit",
+                "--pid",
+                "x",
+                "--birth",
+                "1763000000123456",
+            ],
+            &[
+                "--process-action",
+                "quit",
+                "--pid",
+                "1",
+                "--birth",
+                "1763000000123456",
+            ],
+            &["--process-action", "quit", "--pid", "4242", "--birth", "0"],
+            &["--process-action", "quit", "--pid", "4242"],
+            &[
+                "--process-action",
+                "quit",
+                "--pid",
+                "4242",
+                "--birth",
+                "9223372036854775809",
+            ],
+            &[
+                "--process-action",
+                "quit",
+                "--pid",
+                "4242",
+                "--birth",
+                "1763000000123456",
+                "--x",
+            ],
+        ] {
+            assert_eq!(elevated_helper(&args(bad)), Some(exit::USAGE), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn birth_strings() {
+        assert_eq!(parse_birth("1763000000123456"), 1_763_000_000_123_456);
+        assert_eq!(parse_birth(" 12 "), 12);
+        assert_eq!(parse_birth("-1"), 0);
+        assert_eq!(parse_birth(""), 0);
+    }
+
+    /// With the setting off the asked PC answers `disabled` and looks at nothing.
+    #[test]
+    fn disabled_says_nothing() {
+        let r = SignalRequest::new(4242, 1_763_000_000_123_456, ProcessAction::ForceQuit);
+        let (reply, name) = answer(&r, false);
+        assert_eq!(reply.known(), Some(SignalState::Disabled));
+        assert!(reply.name.is_none() && reply.message.is_none() && name.is_none());
+    }
+}

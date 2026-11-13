@@ -62,7 +62,7 @@ pub trait ShareSource: Send + Sync + 'static {
 }
 
 pub use client::{
-    fetch_pin, login, revoke_invite, ClientError, LoginError, PeerEvent, PeerEvents,
+    fetch_pin, login, revoke_invite, ClientError, LoginError, PeerEvent, PeerEvents, PeerRequester,
     RemoteConnection, RemoteEvent, RemotePeer,
 };
 pub use server::{PreparedServer, ServerOptions, ShareServer};

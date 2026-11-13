@@ -38,6 +38,9 @@ pub struct Settings {
     pub auto_update: bool,
     /// "Let my other computers start an update here" (`remoteUpdates`). On by default.
     pub remote_updates: bool,
+    /// "Let my other computers quit my processes here" (`remoteProcessControl`, the Mac's defaults
+    /// key, Mac 0.17). Off by default: until it is on, every "signal" request is answered `disabled`.
+    pub remote_process_control: bool,
     /// Feed URL override (`updateFeedURL`, https:// or file://); empty = the built-in feed
     /// (Config/UpdateFeedURL.txt + /windows/).
     #[serde(rename = "updateFeedURL")]
@@ -60,6 +63,7 @@ impl Default for Settings {
             selected_host: "local".into(),
             auto_update: false,
             remote_updates: true,
+            remote_process_control: false,
             update_feed_url: String::new(),
         }
     }
@@ -159,5 +163,19 @@ mod tests {
         assert_eq!(m.language, "cs");
         let m = s.merged(&serde_json::json!({"glass": false, "language": "en"}));
         assert!(!m.glass && m.en());
+    }
+
+    /// "Let my other computers quit my processes here": off by default, saved under the Mac's key.
+    #[test]
+    fn remote_process_control_is_off_by_default() {
+        let s = Settings::default();
+        assert!(!s.remote_process_control);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["remoteProcessControl"], serde_json::json!(false));
+        let on = s.merged(&serde_json::json!({"remoteProcessControl": true}));
+        assert!(on.remote_process_control);
+        // An older settings file without the key keeps it off.
+        let old: Settings = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+        assert!(!old.remote_process_control);
     }
 }

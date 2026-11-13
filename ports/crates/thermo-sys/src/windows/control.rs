@@ -1,0 +1,575 @@
+//! Process control on Windows for the process menu (Mac 0.16) and the "signal" request (Mac 0.17).
+//!
+//! Every action names the process by `(pid, birth)` — birth = creation time in Unix µs, exactly the
+//! `OwnerIdentity.birth` of the snapshot rows (`filetime_to_unix_us`). The process is opened first and
+//! its creation time compared on **that handle**; an open handle keeps the process object (and so the
+//! PID) from being reused while the action runs, so a recycled PID is never hit.
+//!
+//! * [`Op::Close`] = what Task Manager's *End task* tries first: `WM_CLOSE` posted to the process's
+//!   visible, unowned top-level windows (the app may ask to save). A process without such a window
+//!   gets [`Failure::NoWindow`] — it is never force-ended instead.
+//! * [`Op::Terminate`] = `TerminateProcess` (exit code 1).
+//! * [`Op::Suspend`] / [`Op::Resume`] = `NtSuspendProcess` / `NtResumeProcess`.
+//! * [`Failure::Denied`]: Windows refused (another user's, an elevated or a protected process, or
+//!   UIPI for windows of an elevated app). The app then offers the same action through a UAC prompt
+//!   ([`run_elevated`] starts `Thermo.exe --process-action …`, which checks the creation time again);
+//!   the ThermoCollector service is never used for it.
+//!
+//! Nothing here decides *whether* to act; that is `thermo_core::process_control`.
+
+use super::nt::NtReader;
+use super::process::image_path;
+use super::util::{from_wide, wide, OwnedHandle};
+use crate::ntinfo::{filetime_to_unix_us, RawProcess};
+use std::ffi::c_void;
+use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_CANCELLED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HLOCAL, HWND,
+    LPARAM, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{
+    GetTokenInformation, LookupAccountSidW, TokenElevation, TokenUser, SID_NAME_USE,
+    TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
+    TerminateProcess, WaitForSingleObject, PROCESS_ACCESS_RIGHTS,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE,
+};
+use windows::Win32::UI::Shell::{
+    ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SEE_MASK_UNICODE, SHELLEXECUTEINFOW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    PostMessageW, SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER, SW_HIDE, SW_RESTORE,
+    SW_SHOWNORMAL, WM_CLOSE, WS_EX_TOOLWINDOW,
+};
+
+const STATUS_ACCESS_DENIED: i32 = 0xC0000022u32 as i32;
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC0000004u32 as i32;
+const STATUS_BUFFER_TOO_SMALL: i32 = 0xC0000023u32 as i32;
+const STATUS_BUFFER_OVERFLOW: i32 = 0x80000005u32 as i32;
+/// `PROCESSINFOCLASS::ProcessCommandLineInformation` (Windows 8.1+, works with
+/// `PROCESS_QUERY_LIMITED_INFORMATION`).
+const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryInformationProcess(
+        process: HANDLE,
+        class: u32,
+        info: *mut c_void,
+        len: u32,
+        ret: *mut u32,
+    ) -> i32;
+    fn NtSuspendProcess(process: HANDLE) -> i32;
+    fn NtResumeProcess(process: HANDLE) -> i32;
+}
+
+/// What to do to a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Close,
+    Terminate,
+    Suspend,
+    Resume,
+}
+
+impl Op {
+    pub fn raw(self) -> &'static str {
+        match self {
+            Op::Close => "close",
+            Op::Terminate => "terminate",
+            Op::Suspend => "suspend",
+            Op::Resume => "resume",
+        }
+    }
+}
+
+/// Why an action did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// No process with this PID and creation time any more.
+    Gone,
+    /// Windows refused: needs elevation (or is impossible, for a protected process).
+    Denied,
+    /// [`Op::Close`] only: the process has no window to close.
+    NoWindow,
+    Other(String),
+}
+
+fn ft(t: FILETIME) -> u64 {
+    (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
+}
+
+fn hresult_is(e: &windows::core::Error, code: windows::Win32::Foundation::WIN32_ERROR) -> bool {
+    e.code() == code.to_hresult()
+}
+
+/// One `SystemProcessInformation` snapshot with thread states (for `suspended`).
+pub fn snapshot() -> Result<Vec<RawProcess>, String> {
+    NtReader::new(1).processes(true)
+}
+
+/// The snapshot entry of `pid`, if that process exists.
+pub fn entry(pid: u32) -> Option<RawProcess> {
+    snapshot().ok()?.into_iter().find(|p| p.pid == pid)
+}
+
+/// Creation time of the process behind `h`, Unix µs.
+fn birth_of(h: HANDLE) -> Option<u64> {
+    let (mut c, mut e, mut k, mut u) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) }.ok()?;
+    Some(filetime_to_unix_us(ft(c)))
+}
+
+/// Opens `pid` with `access` (plus query rights) and checks on that handle that it is still the
+/// process born at `birth`. A process that exists but may not be opened is [`Failure::Denied`] when the
+/// snapshot still shows the same creation time, [`Failure::Gone`] otherwise.
+pub fn open_same(
+    pid: u32,
+    birth: u64,
+    access: PROCESS_ACCESS_RIGHTS,
+) -> Result<OwnedHandle, Failure> {
+    if pid <= 4 || birth == 0 {
+        return Err(Failure::Other(
+            "not a process with a known start time".into(),
+        ));
+    }
+    match unsafe { OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(h) => {
+            let h = OwnedHandle(h);
+            match birth_of(h.raw()) {
+                Some(b) if b == birth => Ok(h),
+                Some(_) => Err(Failure::Gone),
+                None => Err(Failure::Other("GetProcessTimes failed".into())),
+            }
+        }
+        Err(e) if hresult_is(&e, ERROR_ACCESS_DENIED) => match entry(pid) {
+            Some(p) if filetime_to_unix_us(p.create_time) == birth => Err(Failure::Denied),
+            _ => Err(Failure::Gone),
+        },
+        // No such PID.
+        Err(e) if hresult_is(&e, ERROR_INVALID_PARAMETER) => Err(Failure::Gone),
+        Err(e) => Err(Failure::Other(e.message())),
+    }
+}
+
+/// Whether the process `(pid, birth)` still runs.
+pub fn alive(pid: u32, birth: u64) -> bool {
+    match open_same(pid, birth, PROCESS_ACCESS_RIGHTS(0)) {
+        Ok(_) | Err(Failure::Denied) => true,
+        Err(Failure::Other(_)) => {
+            entry(pid).is_some_and(|p| filetime_to_unix_us(p.create_time) == birth)
+        }
+        Err(_) => false,
+    }
+}
+
+/// The process's visible, unowned, non-tool top-level windows on this desktop (what Task Manager's
+/// Apps group and *End task* use).
+pub fn windows_of(pid: u32) -> Vec<HWND> {
+    struct Ctx {
+        pid: u32,
+        out: Vec<HWND>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lp.0 as *mut Ctx) };
+        let mut owner = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner as *mut u32)) };
+        if owner == ctx.pid
+            && unsafe { IsWindowVisible(hwnd) }.as_bool()
+            && unsafe { GetWindow(hwnd, GW_OWNER) }.map_or(true, |o| o.is_invalid())
+            && (unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0) == 0
+        {
+            ctx.out.push(hwnd);
+        }
+        BOOL(1)
+    }
+    let mut ctx = Ctx { pid, out: vec![] };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    ctx.out
+}
+
+fn nt_failure(status: i32, what: &str) -> Failure {
+    if status == STATUS_ACCESS_DENIED {
+        Failure::Denied
+    } else {
+        Failure::Other(format!("{what} failed: 0x{:08X}", status as u32))
+    }
+}
+
+/// Does `op` to the process `(pid, birth)`. Ok = the number of windows asked to close ([`Op::Close`])
+/// or 1.
+pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
+    match op {
+        Op::Close => {
+            // The handle pins the process (and its PID) while the windows are found and asked.
+            let _pinned = open_same(pid, birth, PROCESS_SYNCHRONIZE)?;
+            let windows = windows_of(pid);
+            if windows.is_empty() {
+                return Err(Failure::NoWindow);
+            }
+            let (mut posted, mut denied) = (0, false);
+            for w in windows {
+                match unsafe { PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0)) } {
+                    Ok(()) => posted += 1,
+                    // UIPI: a window of an elevated app does not take messages from this one.
+                    Err(e) if hresult_is(&e, ERROR_ACCESS_DENIED) => denied = true,
+                    Err(_) => {}
+                }
+            }
+            match (posted, denied) {
+                (0, true) => Err(Failure::Denied),
+                (0, false) => Err(Failure::Other("PostMessage(WM_CLOSE) failed".into())),
+                (n, _) => Ok(n),
+            }
+        }
+        Op::Terminate => {
+            let h = open_same(pid, birth, PROCESS_TERMINATE)?;
+            unsafe { TerminateProcess(h.raw(), 1) }.map_err(|e| {
+                if hresult_is(&e, ERROR_ACCESS_DENIED) {
+                    Failure::Denied
+                } else {
+                    Failure::Other(e.message())
+                }
+            })?;
+            Ok(1)
+        }
+        Op::Suspend | Op::Resume => {
+            let h = open_same(pid, birth, PROCESS_SUSPEND_RESUME)?;
+            let status = unsafe {
+                if op == Op::Suspend {
+                    NtSuspendProcess(h.raw())
+                } else {
+                    NtResumeProcess(h.raw())
+                }
+            };
+            if status < 0 {
+                return Err(nt_failure(
+                    status,
+                    if op == Op::Suspend {
+                        "NtSuspendProcess"
+                    } else {
+                        "NtResumeProcess"
+                    },
+                ));
+            }
+            Ok(1)
+        }
+    }
+}
+
+/// Restores and activates the process's first window ("Bring to front").
+pub fn bring_to_front(pid: u32, birth: u64) -> Result<(), Failure> {
+    let _pinned = open_same(pid, birth, PROCESS_ACCESS_RIGHTS(0))?;
+    let w = *windows_of(pid).first().ok_or(Failure::NoWindow)?;
+    unsafe {
+        if IsIconic(w).as_bool() {
+            let _ = ShowWindow(w, SW_RESTORE);
+        }
+        if !SetForegroundWindow(w).as_bool() {
+            return Err(Failure::Other("SetForegroundWindow refused".into()));
+        }
+    }
+    Ok(())
+}
+
+fn token_of(h: HANDLE) -> Option<OwnedHandle> {
+    let mut t = HANDLE::default();
+    unsafe { OpenProcessToken(h, TOKEN_QUERY, &mut t) }.ok()?;
+    Some(OwnedHandle(t))
+}
+
+/// (SID string, "DOMAIN\\user") of a token's user.
+fn token_user(t: HANDLE) -> Option<(String, Option<String>)> {
+    unsafe {
+        let mut len = 0u32;
+        let _ = GetTokenInformation(t, TokenUser, None, 0, &mut len);
+        if len == 0 || len > 4096 {
+            return None;
+        }
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        GetTokenInformation(
+            t,
+            TokenUser,
+            Some(buf.as_mut_ptr() as *mut _),
+            len,
+            &mut len,
+        )
+        .ok()?;
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let sid = user.User.Sid;
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW(sid, &mut text).ok()?;
+        let sid_text = text.to_string().unwrap_or_default();
+        let _ = windows::Win32::Foundation::LocalFree(Some(HLOCAL(text.0 as *mut _)));
+        if sid_text.is_empty() {
+            return None;
+        }
+        let mut name = vec![0u16; 256];
+        let mut domain = vec![0u16; 256];
+        let (mut nn, mut dn) = (name.len() as u32, domain.len() as u32);
+        let mut use_ = SID_NAME_USE::default();
+        let account = LookupAccountSidW(
+            None,
+            sid,
+            Some(PWSTR(name.as_mut_ptr())),
+            &mut nn,
+            Some(PWSTR(domain.as_mut_ptr())),
+            &mut dn,
+            &mut use_,
+        )
+        .is_ok()
+        .then(|| {
+            let (d, n) = (from_wide(&domain), from_wide(&name));
+            if d.is_empty() {
+                n
+            } else {
+                format!("{d}\\{n}")
+            }
+        });
+        Some((sid_text, account))
+    }
+}
+
+fn token_elevated(t: HANDLE) -> Option<bool> {
+    let mut e = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    unsafe {
+        GetTokenInformation(
+            t,
+            TokenElevation,
+            Some(&mut e as *mut TOKEN_ELEVATION as *mut c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    }
+    .ok()?;
+    Some(e.TokenIsElevated != 0)
+}
+
+/// This process's user SID (the owner every remote request is checked against).
+pub fn own_sid() -> Option<String> {
+    let t = token_of(unsafe { GetCurrentProcess() })?;
+    token_user(t.raw()).map(|u| u.0)
+}
+
+/// Whether this process runs elevated.
+pub fn own_elevated() -> bool {
+    token_of(unsafe { GetCurrentProcess() })
+        .and_then(|t| token_elevated(t.raw()))
+        .unwrap_or(false)
+}
+
+/// The owner SID of `pid` if it is still the process born at `birth` and its token can be read.
+pub fn owner_sid(pid: u32, birth: u64) -> Option<String> {
+    let h = open_same(pid, birth, PROCESS_ACCESS_RIGHTS(0)).ok()?;
+    let t = token_of(h.raw())?;
+    token_user(t.raw()).map(|u| u.0)
+}
+
+fn command_line(h: HANDLE) -> Option<String> {
+    let mut buf = vec![0u64; 1024];
+    let mut ok = false;
+    for _ in 0..4 {
+        let mut ret = 0u32;
+        let status = unsafe {
+            NtQueryInformationProcess(
+                h,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                buf.as_mut_ptr() as *mut c_void,
+                (buf.len() * 8) as u32,
+                &mut ret,
+            )
+        };
+        if status >= 0 {
+            ok = true;
+            break;
+        }
+        if matches!(
+            status,
+            STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_TOO_SMALL | STATUS_BUFFER_OVERFLOW
+        ) && (ret as usize) <= 1 << 20
+            && (ret as usize).div_ceil(8) > buf.len()
+        {
+            buf.resize((ret as usize).div_ceil(8) + 1, 0);
+            continue;
+        }
+        return None;
+    }
+    if !ok {
+        return None;
+    }
+    // UNICODE_STRING { Length u16, MaximumLength u16, (pad), Buffer *u16 @8 }, text in the same buffer.
+    let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 8) };
+    let length = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+    let ptr = u64::from_le_bytes(bytes[8..16].try_into().ok()?) as usize;
+    if length == 0 || ptr == 0 {
+        return Some(String::new());
+    }
+    let start = ptr.checked_sub(buf.as_ptr() as usize)?;
+    let raw = bytes.get(start..start.checked_add(length)?)?;
+    let wide: Vec<u16> = raw
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    Some(String::from_utf16_lossy(&wide))
+}
+
+/// What "Show details" shows about a process of this PC. Fields are None when Windows does not let
+/// this user read them (another user's or a protected process).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Details {
+    pub pid: u32,
+    pub name: String,
+    pub parent_pid: Option<u32>,
+    /// Only when the parent PID still belongs to a process older than this one.
+    pub parent_name: Option<String>,
+    pub session: u32,
+    pub user: Option<String>,
+    pub sid: Option<String>,
+    pub elevated: Option<bool>,
+    pub path: Option<String>,
+    pub command_line: Option<String>,
+    /// Unix µs.
+    pub started: u64,
+    pub threads: u32,
+    pub handles: u32,
+    /// User + kernel time, seconds.
+    pub cpu_seconds: f64,
+    pub private_working_set: u64,
+    pub working_set: u64,
+    pub suspended: bool,
+    /// Visible top-level windows (Bring to front, End task).
+    pub windows: usize,
+}
+
+/// None when no process with this PID and creation time exists (any more).
+pub fn details(pid: u32, birth: u64) -> Option<Details> {
+    let all = snapshot().ok()?;
+    let p = all
+        .iter()
+        .find(|p| p.pid == pid && filetime_to_unix_us(p.create_time) == birth)?;
+    let mut d = Details {
+        pid,
+        name: p.name.clone(),
+        parent_pid: (p.parent_pid != 0).then_some(p.parent_pid),
+        session: p.session,
+        started: birth,
+        threads: p.threads,
+        handles: p.handles,
+        cpu_seconds: (p.user_100ns + p.kernel_100ns) as f64 / 1e7,
+        private_working_set: p.private_working_set,
+        working_set: p.working_set,
+        suspended: p.suspended,
+        ..Default::default()
+    };
+    d.parent_name = all
+        .iter()
+        .find(|q| q.pid == p.parent_pid && q.pid != 0 && q.create_time <= p.create_time)
+        .map(|q| q.name.clone());
+    if let Ok(h) = open_same(pid, birth, PROCESS_ACCESS_RIGHTS(0)) {
+        d.path = image_path(h.raw());
+        d.command_line = command_line(h.raw());
+        if let Some(t) = token_of(h.raw()) {
+            if let Some((sid, account)) = token_user(t.raw()) {
+                d.sid = Some(sid);
+                d.user = account;
+            }
+            d.elevated = token_elevated(t.raw());
+        }
+        d.windows = windows_of(pid).len();
+        // Read last on the same handle: everything above belongs to this process.
+        if birth_of(h.raw()) != Some(birth) {
+            return None;
+        }
+    }
+    Some(d)
+}
+
+/// Opens Explorer with the file selected ("Open file location").
+pub fn reveal(path: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() || path.contains('"') || !p.exists() {
+        return Err("no such file".into());
+    }
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{path}\""))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// What a UAC-elevated child did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Elevated {
+    Exit(u32),
+    /// The user said No at the UAC prompt.
+    Cancelled,
+    Failed(String),
+}
+
+/// Starts `exe params` through the UAC prompt (`ShellExecuteExW` "runas", hidden window) and waits up
+/// to `timeout_ms` for it to exit. Blocks: call it off the UI thread.
+pub fn run_elevated(exe: &std::path::Path, params: &str, timeout_ms: u32) -> Elevated {
+    let verb = wide("runas");
+    let file = wide(&exe.to_string_lossy());
+    let args = wide(params);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_UNICODE,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        return if hresult_is(&e, ERROR_CANCELLED) {
+            Elevated::Cancelled
+        } else {
+            Elevated::Failed(e.message())
+        };
+    }
+    if info.hProcess.is_invalid() {
+        return Elevated::Failed("no process handle".into());
+    }
+    let h = OwnedHandle(info.hProcess);
+    if unsafe { WaitForSingleObject(h.raw(), timeout_ms) } != WAIT_OBJECT_0 {
+        return Elevated::Failed("the elevated helper did not finish".into());
+    }
+    let mut code = 0u32;
+    match unsafe { GetExitCodeProcess(h.raw(), &mut code) } {
+        Ok(()) => Elevated::Exit(code),
+        Err(e) => Elevated::Failed(e.message()),
+    }
+}
+
+/// Opens an `https://` address in the default browser (the CPU card's PawnIO link).
+pub fn open_url(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") || url.contains('"') || url.chars().any(char::is_whitespace) {
+        return Err("not an https address".into());
+    }
+    let verb = wide("open");
+    let file = wide(url);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_UNICODE,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| e.message())
+}
