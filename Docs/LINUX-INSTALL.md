@@ -75,7 +75,9 @@ CPU hot-plug (offlining a CPU, `chcpu`, a container's CPU set changing): the dae
 count after one sample).
 
 Processes keep their identity (pid + start time) across `exec()`, as on the Mac; their name and
-executable follow the program they run now, their user is the effective uid (`ps` USER).
+executable follow the program they run now (a changed `comm` or executable link is noticed at the
+next scan; otherwise names and details are read again at least every 10 s), their user is the
+effective uid (`ps` USER).
 
 Power: CPU-package power comes from RAPL `package-N` zones only, and only where the counter is
 readable (root-only since Linux 5.10, so normally not for the daemon); the platform zone `psys` and

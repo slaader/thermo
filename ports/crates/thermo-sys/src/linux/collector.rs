@@ -48,6 +48,8 @@ struct Details {
     user: Option<String>,
     /// Executable and user were read (details were enabled).
     detailed: bool,
+    /// When name and details were last read (sample clock, ns).
+    refreshed_ns: u64,
 }
 
 /// Per-process CPU from `utime + stime` over the real interval between two scans.
@@ -59,6 +61,10 @@ struct ProcessTracker {
     prev: HashMap<(u32, u64), (u64, u64)>,
     details: HashMap<(u32, u64), Details>,
     users: HashMap<u32, Option<String>>,
+    /// Name and details are read again at least this often (ns): an `exec()` that keeps `comm`
+    /// (same basename, or a long name with the same first 15 bytes) and whose executable link is
+    /// not readable is otherwise invisible (review round 2, residual of finding 6).
+    refresh_ns: u64,
 }
 
 fn user_name(uid: u32) -> Option<String> {
@@ -136,14 +142,32 @@ impl ProcessTracker {
             } else {
                 None
             };
-            let stale = self
-                .details
-                .get(&key)
-                .is_none_or(|d| d.comm != st.comm || (details && !d.detailed));
+            let refresh_ns = self.refresh_ns;
+            let stale = self.details.get(&key).is_none_or(|d| {
+                d.comm != st.comm
+                    || (details && !d.detailed)
+                    || t_ns.saturating_sub(d.refreshed_ns) >= refresh_ns
+                    // A readable executable link that now names another file: an exec.
+                    || (details
+                        && d.exe.is_some()
+                        && std::fs::read_link(base.join("exe"))
+                            .ok()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            != d.exe)
+            });
             if stale {
+                // The user is kept across a refresh and rechecked below against the current uid.
+                let (old_uid, old_user) = self
+                    .details
+                    .get(&key)
+                    .map(|d| (d.uid, d.user.clone()))
+                    .unwrap_or_default();
                 let mut d = Details {
                     comm: st.comm.clone(),
                     name: self.full_name(pid, &st.comm),
+                    uid: old_uid,
+                    user: old_user,
+                    refreshed_ns: t_ns,
                     ..Default::default()
                 };
                 if details {
@@ -263,6 +287,7 @@ impl LinuxCollector {
                 prev: HashMap::new(),
                 details: HashMap::new(),
                 users: HashMap::new(),
+                refresh_ns: 10_000_000_000,
             },
             roots,
             topo,
@@ -289,6 +314,12 @@ impl LinuxCollector {
 
     pub fn host_extra(&self) -> &HostExtra {
         &self.extra
+    }
+
+    /// How often process names and details are read again at most (default 10 s); a readable
+    /// executable link is compared every scan regardless.
+    pub fn set_details_refresh(&mut self, every: std::time::Duration) {
+        self.procs.refresh_ns = every.as_nanos() as u64;
     }
 
     /// True once after the set of online CPUs changed (hot-plug, offlining): the topology was
@@ -1023,6 +1054,69 @@ pub(crate) mod tests {
             x.cpu_percent.is_some_and(|p| p > 0.0),
             "CPU baseline kept: {x:?}"
         );
+        drop(dir);
+    }
+
+    /// Review round 2, residual of finding 6: an exec that keeps `comm` (same basename in another
+    /// directory, or two long names sharing the first 15 bytes) still refreshes the executable and
+    /// the full name; identity and CPU baseline survive.
+    #[test]
+    fn exec_with_the_same_comm_refreshes_exe_and_name() {
+        let (dir, roots) = fixture("exec-samecomm");
+        let p = roots.proc_.join("4242");
+        let stat = |utime: u32| {
+            format!("4242 (abcdefghijklmno) R 1 4242 4242 0 -1 0 0 0 0 0 {utime} 20 0 0 20 0 3 0 9300000 1000 300 0")
+        };
+        let exec = |path: &str, utime: u32| {
+            std::fs::write(p.join("stat"), stat(utime)).unwrap();
+            std::fs::write(p.join("cmdline"), format!("{path}\0--x\0")).unwrap();
+            let _ = std::fs::remove_file(p.join("exe"));
+            std::os::unix::fs::symlink(path, p.join("exe")).unwrap();
+        };
+        exec("/opt/a/abcdefghijklmno_A", 100);
+        let mut c = LinuxCollector::with_roots(roots.clone());
+        c.set_options(SampleOptions {
+            processes_every_ms: 0,
+            ..SampleOptions::default()
+        });
+        let find = |s: &Sample| {
+            s.processes
+                .ok()
+                .unwrap()
+                .iter()
+                .find(|p| p.pid == 4242)
+                .cloned()
+                .unwrap()
+        };
+        let a = find(&c.sample());
+        assert_eq!(a.name, "abcdefghijklmno_A");
+        // Long names sharing the 15-byte comm prefix.
+        exec("/opt/b/abcdefghijklmno_B", 150);
+        let b = find(&c.sample());
+        assert_eq!(b.exe.as_deref(), Some("/opt/b/abcdefghijklmno_B"));
+        assert_eq!(b.name, "abcdefghijklmno_B");
+        assert_eq!(b.birth, a.birth);
+        assert!(
+            b.cpu_percent.is_some_and(|x| x > 0.0),
+            "CPU baseline kept: {b:?}"
+        );
+        // The same basename in another directory.
+        exec("/opt/c/abcdefghijklmno_B", 200);
+        let x = find(&c.sample());
+        assert_eq!(x.exe.as_deref(), Some("/opt/c/abcdefghijklmno_B"));
+        assert!(x.cpu_percent.is_some_and(|x| x > 0.0));
+        // An executable link the collector cannot read (another user's process): the name
+        // follows the command line within the bounded refresh interval.
+        std::fs::remove_file(p.join("exe")).unwrap();
+        std::fs::write(p.join("cmdline"), "/opt/d/abcdefghijklmno_D\0").unwrap();
+        std::fs::write(p.join("stat"), stat(250)).unwrap();
+        c.set_details_refresh(std::time::Duration::ZERO);
+        let y = find(&c.sample());
+        assert_eq!(
+            (y.name.as_str(), y.exe.as_deref()),
+            ("abcdefghijklmno_D", None)
+        );
+        assert_eq!(y.birth, a.birth);
         drop(dir);
     }
 

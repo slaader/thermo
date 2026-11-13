@@ -57,6 +57,11 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     first) instead of `upToDate` (finding 2).
   - The Linux simulation example is now `linux-update-sim` (it collided with the Windows
     `update-sim` after the merge).
+- **Linux review round 2** (`Reports/ports/review-phase4-linux-round2-sol.md`; mapping in
+  `Reports/ports/phase4-linux-headless.md`, "Round 2 fixes"):
+  - Processes: an `exec()` that keeps `comm` (same basename elsewhere, or long names sharing their
+    first 15 bytes) is seen too: a readable executable link is compared every scan, and names and
+    details are read again at least every 10 s (finding 6, rest).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.
