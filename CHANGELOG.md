@@ -69,6 +69,8 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 - **Review round 1 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-sol.md`):
   - The process menu and remote quit also refuse the updater's own processes
     (`thermo-update-recover.exe`, `thermo-update-runner-<run>.exe`), like the service (finding 3).
+  - Remote quit never reaches an elevated process of the same user, also when Thermo itself runs
+    elevated: the target's integrity level is checked on its own token (finding 2).
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
   a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,

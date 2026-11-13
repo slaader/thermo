@@ -149,6 +149,11 @@ fn close_suspend_resume_and_identity_on_own_children() {
     assert_eq!(d.sid, control::own_sid());
     assert!(d.user.is_some());
     assert_eq!(control::owner_sid(pid, b), control::own_sid());
+    // Review round 1, finding 2: the child has this test's integrity (medium, or high when the test
+    // runs elevated, e.g. an administrator's SSH session), read from its own token.
+    let o = control::owner(pid, b).expect("owner");
+    assert!(o.integrity.is_some(), "{o:?}");
+    assert_eq!(o.elevated(), Some(control::own_elevated()), "{o:?}");
     // Suspend and resume, seen in the thread states (a waiting thread takes the suspend APC a moment
     // later, so poll briefly).
     let shows = |want: bool| {

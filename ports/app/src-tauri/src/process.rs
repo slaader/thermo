@@ -498,10 +498,14 @@ fn answer(r: &SignalRequest, allowed: bool) -> (SignalReply, Option<String>) {
     }
     let pid = r.pid.clamp(0, u32::MAX as i64) as u32;
     let entry = control::entry(pid);
+    // SID and integrity from the target's own token on a verified handle: an elevated target is
+    // refused even when this app runs elevated (review round 1, finding 2).
+    let owner = control::owner(pid, r.birth);
     let target = pc::Target {
         start: entry.as_ref().map(|p| filetime_to_unix_us(p.create_time)),
-        owner: control::owner_sid(pid, r.birth),
+        owner: owner.as_ref().map(|o| o.sid.clone()),
         name: entry.as_ref().map(|p| p.name.clone()),
+        elevated: owner.as_ref().and_then(control::Owner::elevated),
     };
     let name = target.name.clone();
     let own = control::own_sid().unwrap_or_default();
@@ -528,7 +532,8 @@ fn answer(r: &SignalRequest, allowed: bool) -> (SignalReply, Option<String>) {
             name.clone(),
             Some(pc::no_window_message(name.as_deref().unwrap_or("?"), r.pid)),
         ),
-        // Same user, but elevated: nobody can approve a UAC prompt from another computer.
+        // `decide` already refused elevated targets; a refusal here (e.g. an exit race) is still
+        // never turned into an elevation path.
         Err(Failure::Denied) => SignalReply::new(
             SignalState::Failed,
             name.clone(),

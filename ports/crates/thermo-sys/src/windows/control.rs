@@ -29,8 +29,9 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    GetTokenInformation, LookupAccountSidW, TokenElevation, TokenUser, SID_NAME_USE,
-    TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, LookupAccountSidW,
+    TokenElevation, TokenIntegrityLevel, TokenUser, SID_NAME_USE, TOKEN_ELEVATION,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
@@ -371,11 +372,65 @@ pub fn own_elevated() -> bool {
         .unwrap_or(false)
 }
 
-/// The owner SID of `pid` if it is still the process born at `birth` and its token can be read.
-pub fn owner_sid(pid: u32, birth: u64) -> Option<String> {
+/// `SECURITY_MANDATORY_MEDIUM_RID`: a normal, unelevated user process.
+pub const MEDIUM_INTEGRITY: u32 = 0x2000;
+
+/// Who runs a process: its user SID and its token's integrity level (RID of the mandatory label,
+/// None when unreadable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    pub sid: String,
+    pub integrity: Option<u32>,
+}
+
+impl Owner {
+    /// Above medium integrity (elevated, or a service's high/system level); None = unknown.
+    pub fn elevated(&self) -> Option<bool> {
+        self.integrity.map(|rid| rid > MEDIUM_INTEGRITY)
+    }
+}
+
+fn token_integrity(t: HANDLE) -> Option<u32> {
+    unsafe {
+        let mut len = 0u32;
+        let _ = GetTokenInformation(t, TokenIntegrityLevel, None, 0, &mut len);
+        if len == 0 || len > 1024 {
+            return None;
+        }
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        GetTokenInformation(
+            t,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr() as *mut _),
+            len,
+            &mut len,
+        )
+        .ok()?;
+        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let sid = label.Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        if count == 0 {
+            return None;
+        }
+        Some(*GetSidSubAuthority(sid, count as u32 - 1))
+    }
+}
+
+/// The owner of `pid` if it is still the process born at `birth` and its token can be read; read on
+/// the verified handle, independently of this process's own token.
+pub fn owner(pid: u32, birth: u64) -> Option<Owner> {
     let h = open_same(pid, birth, PROCESS_ACCESS_RIGHTS(0)).ok()?;
     let t = token_of(h.raw())?;
-    token_user(t.raw()).map(|u| u.0)
+    let (sid, _) = token_user(t.raw())?;
+    Some(Owner {
+        sid,
+        integrity: token_integrity(t.raw()),
+    })
+}
+
+/// The owner SID of `pid` if it is still the process born at `birth` and its token can be read.
+pub fn owner_sid(pid: u32, birth: u64) -> Option<String> {
+    owner(pid, birth).map(|o| o.sid)
 }
 
 fn command_line(h: HANDLE) -> Option<String> {

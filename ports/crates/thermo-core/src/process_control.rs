@@ -3,8 +3,8 @@
 //!
 //! * [`refusal`]: which rows the menu never offers quit / force quit / suspend / resume for;
 //! * [`decide`]: what the **asked** host answers before it touches anything (off by default, same
-//!   start time, protected, same user — in that order, so a host that has it off says nothing about
-//!   its processes);
+//!   start time, protected, same user, not elevated — in that order, so a host that has it off says
+//!   nothing about its processes);
 //! * [`supported`]: which hosts are asked at all (an older Thermo drops the connection on the
 //!   unknown request type);
 //! * [`Throttle`]: at most 5 requests per 10 s on the asked host;
@@ -166,6 +166,10 @@ pub struct Target {
     /// None = unreadable (another user's or a protected process).
     pub owner: Option<String>,
     pub name: Option<String>,
+    /// Windows: the process token is above medium integrity (elevated, or a service). None = not
+    /// known. Only `Some(false)` may be quit remotely (review round 1, finding 2): that never
+    /// depends on whether this app itself runs elevated. A Mac host passes `Some(false)`.
+    pub elevated: Option<bool>,
 }
 
 /// None = go ahead. Checked in this order so a host that has it off says nothing about its processes.
@@ -199,6 +203,11 @@ pub fn decide(
         return Some(SignalState::Refused);
     }
     if target.owner.as_deref() != Some(own_owner) || own_owner.is_empty() {
+        return Some(SignalState::NotOwned);
+    }
+    // Same user, but elevated (or not known): nobody can approve a UAC prompt from another computer,
+    // so another computer never gets more than an unelevated user would.
+    if target.elevated != Some(false) {
         return Some(SignalState::NotOwned);
     }
     None
@@ -269,6 +278,10 @@ pub fn summary(
         Some(SignalState::Gone) => t(
             format!("{who} is no longer running"),
             format!("{who} už neběží"),
+        ),
+        Some(SignalState::NotOwned) if platform == HostPlatform::Windows => t(
+            format!("{who} belongs to another user or runs as administrator there; end it on {machine}"),
+            format!("{who} tam patří jinému uživateli nebo běží jako správce; ukonči ho přímo na {machine}"),
         ),
         Some(SignalState::NotOwned) => t(
             format!("{who} belongs to another user there; quit it on {machine}"),
@@ -341,6 +354,7 @@ mod tests {
             start,
             owner: owner.map(str::to_string),
             name: Some(name.into()),
+            elevated: Some(false),
         }
     }
 
@@ -438,6 +452,37 @@ mod tests {
         // Suspend and resume stay local.
         assert_eq!(
             d(&request(4242, ProcessAction::Suspend), true, &ok),
+            Some(SignalState::Refused)
+        );
+    }
+
+    /// Review round 1, finding 2: a same-user process above medium integrity (elevated) is never
+    /// quit remotely, even when this app itself runs elevated and Windows would allow it; an
+    /// unknown integrity fails closed.
+    #[test]
+    fn elevated_targets_are_never_quit_remotely() {
+        let r = SignalRequest::new(4242, BIRTH, ProcessAction::ForceQuit);
+        let mut t = target(Some(BIRTH), Some(ME), "notepad.exe");
+        assert_eq!(decide(&r, true, 100, ME, &t, W), None);
+        t.elevated = Some(true);
+        assert_eq!(
+            decide(&r, true, 100, ME, &t, W),
+            Some(SignalState::NotOwned)
+        );
+        t.elevated = None;
+        assert_eq!(
+            decide(&r, true, 100, ME, &t, W),
+            Some(SignalState::NotOwned)
+        );
+        // Off still says nothing, protected names still come first.
+        assert_eq!(
+            decide(&r, false, 100, ME, &t, W),
+            Some(SignalState::Disabled)
+        );
+        let mut csrss = target(Some(BIRTH), Some(ME), "csrss.exe");
+        csrss.elevated = Some(true);
+        assert_eq!(
+            decide(&r, true, 100, ME, &csrss, W),
             Some(SignalState::Refused)
         );
     }
