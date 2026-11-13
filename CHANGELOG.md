@@ -98,6 +98,9 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   counted from before the upload or rollback lock is released, and a runner acts only once its own
   start is on record — a start that cannot be recorded fails, and a runner without a record ends
   without acting — so no runner can act unseen by the status (finding 14; completes 5 and 11).
+  `thermo update status` names what runs ("run <id>: runner pid <pid> since <time>"), and Docs/UPDATES.md
+  "When this PC stays busy" now covers a runner that stays alive without progress: restart Windows,
+  then confirm "Running now: no" and "Pending recovery: no" (finding 13).
 - **Review rounds 3 and 4 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round3-sol.md`,
   `-round4-sol.md`): whether an update runs on this PC is now only the ThermoCollector service's answer.
   Its status counts a runner it started as busy until the runner published its result or its process

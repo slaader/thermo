@@ -592,7 +592,7 @@ mod imp {
                 "feed": s.envelope_url(), "trusted_keys": st.trusted_keys, "keys_problem": st.keys_problem,
                 "installed": st.installed, "service": {"version": st.service_version, "build": st.service_build},
                 "last_check": last, "last_result": st.journal, "recovery": recovery, "pending": st.pending,
-                "busy": st.busy, "quarantine": st.policy.quarantine, "highest_seen_build": st.policy.highest_seen_build,
+                "busy": st.busy, "activity": st.activity, "quarantine": st.policy.quarantine, "highest_seen_build": st.policy.highest_seen_build,
                 "store": st.store, "log": st.log, "simulate": st.simulate, "store_problem": st.store_problem,
             }));
             return Ok(incomplete);
@@ -648,7 +648,12 @@ mod imp {
             vec![
                 "Running now".into(),
                 if st.busy {
-                    "yes — an update, rollback or recovery (or its runner, starting); installs and update-center rounds wait for it".into()
+                    format!(
+                        "yes — {}; installs and update-center rounds wait for it",
+                        st.activity
+                            .as_deref()
+                            .unwrap_or("an update, rollback or recovery")
+                    )
                 } else {
                     "no".into()
                 },

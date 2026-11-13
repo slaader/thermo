@@ -991,9 +991,11 @@ started, and `thermo update apply` adds the same to its unchanged exit code.
 **When this PC stays busy** — the panel, an inbound reply or `thermo update apply` (exit 5) keep saying
 that an update is running or pending, or that the service cannot be asked:
 
-1. `thermo update status` shows "Running now" (the lock or a runner), "Pending recovery" and the last
-   transaction. A runner finishes or is detected as dead by its process identity; a dead one leaves
-   either a pending journal (2) or nothing (then nothing is running and the next round starts).
+1. `thermo update status` shows "Running now" — what runs: the lock, or "run <id>: runner pid <pid>
+   since <time>" — "Pending recovery" and the last transaction; the updater log (its path is shown;
+   administrators can read it) has the run's steps. A runner finishes or is detected as dead by its
+   process identity; a dead one leaves either a pending journal (2) or nothing (then nothing is
+   running and the next round starts). An install normally finishes within minutes.
 2. Pending: run `thermo update status` **as administrator** — it recovers the interrupted transaction,
    also when the service does not run (the protected recovery entry point; exit 16 = still pending,
    retried by the next status or service start). Recovery is the only way to clear a pending journal;
@@ -1002,6 +1004,16 @@ that an update is running or pending, or that the service cannot be asked:
    `sc start ThermoCollector` as administrator), or repair Thermo with its MSI; then 1–2. Settings that
    cannot be used (an update feed URL that is not `https://` or `file://`; the panel quotes it):
    correct or clear it in Settings → Updates.
+4. A runner that stays alive without progress — "Running now" names the same run and pid for a long
+   time and the updater log has no new step for that run (a hung installer, a suspended process):
+   **restart Windows.** Do not end processes by hand, delete anything under
+   `%ProgramData%\Thermo\Updates`, restart only Thermo or the service, or repair Thermo while it is
+   busy — none of them stops a runner or an installer that can still act. A restart ends every runner
+   and installer process of that run; for the transaction that is a crash at some step, which it is
+   built to recover from: the lock is free, the run's record names no living process, and a pending
+   journal is recovered by the service when it starts (or by `thermo update status` as administrator,
+   2). Then check that `thermo update status` shows "Running now: no" and "Pending recovery: no"; only
+   then does a round with this PC start again.
 
 Settings → Updates also has "Instalovat nové verze
 automaticky" (`autoUpdate`, off; the scheduled check 2 minutes after start and every 4 hours then
