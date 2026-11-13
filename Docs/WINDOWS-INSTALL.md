@@ -142,14 +142,17 @@ and it starts that path with the install directory as working directory. The The
 is never used for these actions.
 
 The elevated helper checks that the process with that creation time still runs and is not on the
-refused list, and only then enables **SeDebugPrivilege** in its own token (the Windows rule for an
+refused list — an unreadable process list or name refuses (exit 9, review round 2, finding 10) — and
+only then enables **SeDebugPrivilege** in its own token (the Windows rule for an
 administrator to open another user's process, whose access rules admit only that user and SYSTEM;
 review round 1, finding 6). Every action except Resume first asks Windows whether the process is
 **critical** (`IsProcessCritical` on the action's handle) and refuses when it is or when that cannot be
 answered — the name list alone does not cover, for example, the svchost instances of RPCSS and
-DcomLaunch. The outcome names the reason: "the approving administrator may not debug programs" when the
-account lacks the privilege by policy, "a protected process, or its access rules" when Windows still
-refuses.
+DcomLaunch. Every action also reads the image name on its own handle and applies the refused list to it again,
+refusing when the name cannot be read. The outcome names the reason: "the approving administrator may
+not debug programs" when the account lacks the privilege by policy, "a protected process, or its
+access rules" when Windows still refuses, a plain failure when the privilege call itself failed. The
+exit codes are listed in Docs/CLI.md.
 
 ## Uninstall
 

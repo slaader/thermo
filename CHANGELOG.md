@@ -92,6 +92,11 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     after its refusal checks, never in the app or the service, and says when the administrator lacks
     it; every action except Resume refuses a process Windows marks critical (checked on its handle,
     failing closed), and `LogonUI.exe` joins the refused list (finding 6 and the reviewer's notes).
+- **Review round 2 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round2-sol.md`):
+  - A process whose name cannot be read is never acted on: the process list is checked before any
+    privilege (unreadable = refused, exit 9) and the name is checked again on the action's own handle,
+    for the menu, the elevated helper and remote quit (finding 10). A failed privilege call is reported
+    as a failure, not as a missing "Debug programs" right; the helper's exit codes are in Docs/CLI.md.
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
   a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,

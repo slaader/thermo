@@ -163,6 +163,25 @@ service keeps (at most 3) instead of a single previous copy, with the same roll-
 `update _validate-feed` (every OS; publish-windows-release.sh), `update _sim-app` (simulation),
 test hooks `--test-inject`, `--test-fail-health`, `--test-health-delay` (simulation only).
 
+#### `Thermo.exe --process-action` (the app's one-action elevated helper, not `thermo.exe`)
+
+The process menu starts the **installed** `Thermo.exe` through UAC with exactly
+`--process-action <quit|forceQuit|suspend|resume> --pid <n> --birth <µs>` (Docs/WINDOWS-INSTALL.md,
+"Administrator actions in the process menu"). It runs before the app starts anything, acts at most once
+and exits with its own codes, which are **not** the `thermo.exe` codes above:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done (End Task: the close request was posted to the process's windows) |
+| 2 | Usage: not exactly the three options, an unknown action, PID ≤ 1 or a start time that is 0 or has bit 63 set |
+| 3 | Gone: no process with that PID and start time (also one that exited while its object stayed open) |
+| 4 | Refused: a protected name, Thermo itself (incl. the updater's runner and recovery copies) or a process Windows marks critical — checked on the live list before any privilege and again on the action's own handle |
+| 5 | No window: End Task found no window of the process to close (nothing was done; Force End ends it) |
+| 6 | Denied with SeDebugPrivilege enabled: a protected process, or its access rules refuse even an administrator |
+| 7 | Failed (including a failed privilege call followed by a refusal) |
+| 8 | Denied, and the approving administrator's token does not hold SeDebugPrivilege ("Debug programs" policy) |
+| 9 | Unverified: the process list or the image name could not be read, so nothing was done (fail closed) |
+
 ### Linux (`/usr/bin/thermo`, headless v1)
 
 The same command tree and codes ([LINUX-INSTALL.md](LINUX-INSTALL.md)). `status` and `doctor` read

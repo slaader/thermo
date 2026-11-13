@@ -10,6 +10,11 @@ use thermo_sys::ntinfo::filetime_to_unix_us;
 use thermo_sys::windows::control::{self, Failure, Op};
 
 const HELPER: &str = "THERMO_TEST_HELPER";
+/// A name policy that allows every image (the tests act only on their own children).
+fn any_name(_: &str) -> bool {
+    true
+}
+const ANY: &dyn Fn(&str) -> bool = &any_name;
 
 fn window_helper() -> ! {
     use windows::core::w;
@@ -128,8 +133,11 @@ fn close_suspend_resume_and_identity_on_own_children() {
     let b = birth(pid);
     assert!(control::alive(pid, b));
     // A recycled PID: another creation time is never acted on.
-    assert_eq!(control::act(pid, b + 1, Op::Terminate), Err(Failure::Gone));
-    assert_eq!(control::act(pid, b - 1, Op::Close), Err(Failure::Gone));
+    assert_eq!(
+        control::act(pid, b + 1, Op::Terminate, ANY),
+        Err(Failure::Gone)
+    );
+    assert_eq!(control::act(pid, b - 1, Op::Close, ANY), Err(Failure::Gone));
     assert!(!control::alive(pid, b + 1));
     // Details of an own process.
     let d = control::details(pid, b).expect("details");
@@ -170,15 +178,27 @@ fn close_suspend_resume_and_identity_on_own_children() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    assert_eq!(control::act(pid, b, Op::Suspend), Ok(1));
+    assert_eq!(control::act(pid, b, Op::Suspend, ANY), Ok(1));
     assert!(shows(true), "suspended");
-    assert_eq!(control::act(pid, b, Op::Resume), Ok(1));
+    assert_eq!(control::act(pid, b, Op::Resume, ANY), Ok(1));
     assert!(!shows(false), "resumed");
+    // Review round 2, finding 10: the name policy is applied on the action's own handle, before the
+    // action — a refusing policy leaves the child running and suspended state untouched.
+    let refuse: &dyn Fn(&str) -> bool = &|name: &str| !name.to_lowercase().ends_with(".exe");
+    assert_eq!(
+        control::act(pid, b, Op::Terminate, refuse),
+        Err(Failure::Refused)
+    );
+    assert_eq!(
+        control::act(pid, b, Op::Suspend, refuse),
+        Err(Failure::Refused)
+    );
+    assert!(control::alive(pid, b) && !control::details(pid, b).unwrap().suspended);
     // The polite close: WM_CLOSE to its window, the helper exits by itself with 42.
-    assert_eq!(control::act(pid, b, Op::Close), Ok(1));
+    assert_eq!(control::act(pid, b, Op::Close, ANY), Ok(1));
     assert_eq!(wait_exit(&mut child, 10), Some(42));
     assert!(!control::alive(pid, b));
-    assert_eq!(control::act(pid, b, Op::Terminate), Err(Failure::Gone));
+    assert_eq!(control::act(pid, b, Op::Terminate, ANY), Err(Failure::Gone));
     assert!(control::details(pid, b).is_none());
 }
 
@@ -189,14 +209,14 @@ fn a_process_without_a_window_is_not_closed_but_can_be_terminated() {
     std::thread::sleep(Duration::from_millis(300));
     let b = birth(pid);
     // No window: End task says so and does nothing.
-    assert_eq!(control::act(pid, b, Op::Close), Err(Failure::NoWindow));
+    assert_eq!(control::act(pid, b, Op::Close, ANY), Err(Failure::NoWindow));
     assert!(control::alive(pid, b));
     assert_eq!(
         control::bring_to_front(pid, b),
         Err(Failure::NoWindow),
         "nothing to bring to front"
     );
-    assert_eq!(control::act(pid, b, Op::Terminate), Ok(1));
+    assert_eq!(control::act(pid, b, Op::Terminate, ANY), Ok(1));
     assert_eq!(wait_exit(&mut child, 10), Some(1));
     assert!(!control::alive(pid, b));
 }
@@ -236,7 +256,7 @@ fn an_exited_process_with_an_open_handle_is_gone() {
         "an exited process object is not running"
     );
     for op in [Op::Terminate, Op::Suspend, Op::Resume, Op::Close] {
-        assert_eq!(control::act(pid, b, op), Err(Failure::Gone), "{op:?}");
+        assert_eq!(control::act(pid, b, op, ANY), Err(Failure::Gone), "{op:?}");
     }
     assert!(control::details(pid, b).is_none());
     assert!(control::owner(pid, b).is_none());

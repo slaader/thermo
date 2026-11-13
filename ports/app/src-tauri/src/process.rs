@@ -39,7 +39,14 @@ pub mod exit {
     pub const FAILED: i32 = 7;
     /// The approving administrator's token has no SeDebugPrivilege (review round 1, finding 6).
     pub const NO_DEBUG_PRIVILEGE: i32 = 8;
+    /// The process list or its name could not be read: nothing was done (review round 2, finding 10).
+    pub const UNVERIFIED: i32 = 9;
 }
+
+/// The banner text when a process could not be verified (fail closed).
+#[cfg_attr(not(windows), allow(dead_code))]
+const UNVERIFIED_TEXT: &str =
+    "Thermo could not verify this process (its name could not be read), so it did nothing";
 
 /// How long the UAC prompt plus the helper may take.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -169,20 +176,54 @@ fn op(a: ProcessAction) -> thermo_sys::windows::control::Op {
     }
 }
 
-/// The refused list again, from the process's current name (the elevated helper and every action).
+/// The live list's verdict on `(pid, birth)` before anything is done (review round 2, finding 10):
+/// an unreadable list or name is refused, never treated as permission.
 #[cfg(windows)]
-fn refused_now(pid: u32, birth: u64) -> Option<Refusal> {
-    let name = thermo_sys::windows::control::entry(pid)
-        .filter(|p| thermo_sys::ntinfo::filetime_to_unix_us(p.create_time) == birth)
-        .map(|p| p.name)?;
-    pc::refusal(
+fn verified_now(pid: u32, birth: u64) -> pc::Verification {
+    let entry = thermo_sys::windows::control::snapshot().map(|all| {
+        all.into_iter().find(|p| p.pid == pid).map(|p| {
+            (
+                p.name,
+                thermo_sys::ntinfo::filetime_to_unix_us(p.create_time),
+            )
+        })
+    });
+    verify_entry(entry.map_err(|_| ()), pid, birth)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn verify_entry(
+    entry: Result<Option<(String, u64)>, ()>,
+    pid: u32,
+    birth: u64,
+) -> pc::Verification {
+    pc::verify(
+        entry
+            .as_ref()
+            .map(|e| e.as_ref().map(|(n, b)| (n.as_str(), *b)))
+            .map_err(|_| ()),
         pid as i64,
         birth,
-        "application",
-        &name,
         std::process::id() as i64,
         HostPlatform::Windows,
     )
+}
+
+/// The same name policy for the image name read on the action's own handle (`control::act`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn name_allowed(pid: u32, birth: u64) -> impl Fn(&str) -> bool {
+    let own = std::process::id() as i64;
+    move |name: &str| {
+        pc::refusal(
+            pid as i64,
+            birth,
+            "application",
+            name,
+            own,
+            HostPlatform::Windows,
+        )
+        .is_none()
+    }
 }
 
 /// End task, Force end, Suspend, Resume on a process of this PC, as this user.
@@ -205,14 +246,18 @@ fn act_local(pid: i64, birth: u64, a: ProcessAction) -> Value {
     if !(2..=u32::MAX as i64).contains(&pid) || birth == 0 || birth >> 63 != 0 {
         return outcome("refused", None);
     }
-    if refused_now(pid as u32, birth).is_some() {
-        return outcome("refused", None);
+    match verified_now(pid as u32, birth) {
+        pc::Verification::Allowed => {}
+        pc::Verification::Gone => return outcome("gone", None),
+        pc::Verification::Refused(_) => return outcome("refused", None),
+        pc::Verification::Unreadable => return outcome("failed", Some(UNVERIFIED_TEXT.into())),
     }
-    match control::act(pid as u32, birth, op(a)) {
+    match control::act(pid as u32, birth, op(a), &name_allowed(pid as u32, birth)) {
         Ok(_) => outcome("done", None),
         Err(Failure::Gone) => outcome("gone", None),
         Err(Failure::NoWindow) => outcome("noWindow", None),
-        Err(Failure::Critical) => outcome("refused", None),
+        Err(Failure::Critical | Failure::Refused) => outcome("refused", None),
+        Err(Failure::Unverified) => outcome("failed", Some(UNVERIFIED_TEXT.into())),
         Err(Failure::Denied) => outcome("denied", None),
         Err(Failure::Other(m)) => outcome("failed", Some(m)),
     }
@@ -314,6 +359,7 @@ fn helper_outcome(code: i32) -> Value {
             "failed",
             Some("Windows refuses it even with administrator rights and the debug privilege (a protected process, or its access rules)".into()),
         ),
+        exit::UNVERIFIED => outcome("failed", Some(UNVERIFIED_TEXT.into())),
         exit::NO_DEBUG_PRIVILEGE => outcome(
             "failed",
             Some("the approving administrator may not debug programs (SeDebugPrivilege is not granted by policy), which another user's process needs".into()),
@@ -350,29 +396,118 @@ pub fn elevated_helper(args: &[String]) -> Option<i32> {
     Some(helper_act(pid, birth, a))
 }
 
-#[cfg(windows)]
-fn helper_act(pid: u32, birth: u64, a: ProcessAction) -> i32 {
-    use thermo_sys::windows::control::{self, Failure, Privilege};
-    if !control::alive(pid, birth) {
+/// Outcome of the OS action as the helper flow sees it (OS-neutral, so the flow is tested on every
+/// system with fake operations).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Act {
+    Done,
+    Gone,
+    NoWindow,
+    /// Critical, or refused by the name policy on the action's handle.
+    Refused,
+    /// The name could not be read on the action's handle.
+    Unverified,
+    Denied,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum DebugPrivilege {
+    Enabled,
+    /// The token does not hold it (policy).
+    NotHeld,
+    /// The privilege API failed.
+    Failed,
+}
+
+/// What the elevated helper does to the system, in the order [`helper_flow`] calls it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) trait HelperOps {
+    fn alive(&self, pid: u32, birth: u64) -> bool;
+    /// The live list's entry for `pid`: `(name, birth)`; `Err` = the list could not be read.
+    fn entry(&self, pid: u32) -> Result<Option<(String, u64)>, ()>;
+    fn enable_debug(&self) -> DebugPrivilege;
+    fn act(&self, pid: u32, birth: u64, a: ProcessAction) -> Act;
+}
+
+/// The elevated helper: alive → verified by name (fail closed) → only then the debug privilege →
+/// the action, which checks name and criticality again on its own handle (review round 2,
+/// finding 10; round 1, finding 6).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn helper_flow(ops: &dyn HelperOps, pid: u32, birth: u64, a: ProcessAction) -> i32 {
+    if !ops.alive(pid, birth) {
         return exit::GONE;
     }
-    // Every refusal before any privilege is used.
-    if refused_now(pid, birth).is_some() {
-        return exit::REFUSED;
+    match verify_entry(ops.entry(pid), pid, birth) {
+        pc::Verification::Allowed => {}
+        pc::Verification::Gone => return exit::GONE,
+        pc::Verification::Refused(_) => return exit::REFUSED,
+        pc::Verification::Unreadable => return exit::UNVERIFIED,
     }
-    // Another user's process admits only that user and SYSTEM: an administrator reaches it through
-    // SeDebugPrivilege, enabled here only (review round 1, finding 6). Critical processes are still
-    // refused on the action's handle (`control::act`).
-    let privilege = control::enable_debug_privilege();
-    match control::act(pid, birth, op(a)) {
-        Ok(_) => exit::DONE,
-        Err(Failure::Gone) => exit::GONE,
-        Err(Failure::NoWindow) => exit::NO_WINDOW,
-        Err(Failure::Critical) => exit::REFUSED,
-        Err(Failure::Denied) if privilege != Privilege::Enabled => exit::NO_DEBUG_PRIVILEGE,
-        Err(Failure::Denied) => exit::DENIED,
-        Err(Failure::Other(_)) => exit::FAILED,
+    let privilege = ops.enable_debug();
+    match ops.act(pid, birth, a) {
+        Act::Done => exit::DONE,
+        Act::Gone => exit::GONE,
+        Act::NoWindow => exit::NO_WINDOW,
+        Act::Refused => exit::REFUSED,
+        Act::Unverified => exit::UNVERIFIED,
+        Act::Denied => match privilege {
+            DebugPrivilege::Enabled => exit::DENIED,
+            DebugPrivilege::NotHeld => exit::NO_DEBUG_PRIVILEGE,
+            // A failed privilege call is not a policy answer (round 2 note): plain failure.
+            DebugPrivilege::Failed => exit::FAILED,
+        },
+        Act::Other => exit::FAILED,
     }
+}
+
+#[cfg(windows)]
+struct WindowsHelper;
+
+#[cfg(windows)]
+impl HelperOps for WindowsHelper {
+    fn alive(&self, pid: u32, birth: u64) -> bool {
+        thermo_sys::windows::control::alive(pid, birth)
+    }
+    fn entry(&self, pid: u32) -> Result<Option<(String, u64)>, ()> {
+        thermo_sys::windows::control::snapshot()
+            .map(|all| {
+                all.into_iter().find(|p| p.pid == pid).map(|p| {
+                    (
+                        p.name,
+                        thermo_sys::ntinfo::filetime_to_unix_us(p.create_time),
+                    )
+                })
+            })
+            .map_err(|_| ())
+    }
+    fn enable_debug(&self) -> DebugPrivilege {
+        use thermo_sys::windows::control::Privilege;
+        match thermo_sys::windows::control::enable_debug_privilege() {
+            Privilege::Enabled => DebugPrivilege::Enabled,
+            Privilege::NotHeld => DebugPrivilege::NotHeld,
+            Privilege::Failed(_) => DebugPrivilege::Failed,
+        }
+    }
+    fn act(&self, pid: u32, birth: u64, a: ProcessAction) -> Act {
+        use thermo_sys::windows::control::{self, Failure};
+        match control::act(pid, birth, op(a), &name_allowed(pid, birth)) {
+            Ok(_) => Act::Done,
+            Err(Failure::Gone) => Act::Gone,
+            Err(Failure::NoWindow) => Act::NoWindow,
+            Err(Failure::Critical | Failure::Refused) => Act::Refused,
+            Err(Failure::Unverified) => Act::Unverified,
+            Err(Failure::Denied) => Act::Denied,
+            Err(Failure::Other(_)) => Act::Other,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn helper_act(pid: u32, birth: u64, a: ProcessAction) -> i32 {
+    helper_flow(&WindowsHelper, pid, birth, a)
 }
 
 #[cfg(not(windows))]
@@ -410,7 +545,7 @@ fn front(pid: i64, birth: u64) -> Value {
         Ok(()) => outcome("done", None),
         Err(Failure::Gone) => outcome("gone", None),
         Err(Failure::NoWindow) => outcome("noWindow", None),
-        Err(Failure::Critical) => outcome("refused", None),
+        Err(Failure::Critical | Failure::Refused | Failure::Unverified) => outcome("refused", None),
         Err(Failure::Denied) => outcome("denied", None),
         Err(Failure::Other(m)) => outcome("failed", Some(m)),
     }
@@ -585,10 +720,12 @@ fn answer(r: &SignalRequest, allowed: bool) -> (SignalReply, Option<String>) {
     } else {
         Op::Close
     };
-    let reply = match control::act(pid, r.birth, op) {
+    let reply = match control::act(pid, r.birth, op, &name_allowed(pid, r.birth)) {
         Ok(_) => SignalReply::new(SignalState::Sent, name.clone(), None),
         Err(Failure::Gone) => SignalReply::of(SignalState::Gone),
-        Err(Failure::Critical) => SignalReply::of(SignalState::Refused),
+        Err(Failure::Critical | Failure::Refused | Failure::Unverified) => {
+            SignalReply::of(SignalState::Refused)
+        }
         Err(Failure::NoWindow) => SignalReply::new(
             SignalState::NoWindow,
             name.clone(),
@@ -705,6 +842,101 @@ mod tests {
         assert_ne!(no_debug, denied);
         assert_eq!(helper_outcome(exit::REFUSED)["result"], "refused");
         assert_eq!(helper_outcome(exit::GONE)["result"], "gone");
+    }
+
+    /// Fault injection for the elevated helper's control flow (review round 2, finding 10).
+    struct Fake {
+        alive: bool,
+        entry: Result<Option<(String, u64)>, ()>,
+        privilege: DebugPrivilege,
+        act: Act,
+        calls: std::sync::Mutex<Vec<&'static str>>,
+    }
+    impl HelperOps for Fake {
+        fn alive(&self, _: u32, _: u64) -> bool {
+            self.calls.lock().unwrap().push("alive");
+            self.alive
+        }
+        fn entry(&self, _: u32) -> Result<Option<(String, u64)>, ()> {
+            self.calls.lock().unwrap().push("entry");
+            self.entry.clone()
+        }
+        fn enable_debug(&self) -> DebugPrivilege {
+            self.calls.lock().unwrap().push("debug");
+            self.privilege
+        }
+        fn act(&self, _: u32, _: u64, _: ProcessAction) -> Act {
+            self.calls.lock().unwrap().push("act");
+            self.act
+        }
+    }
+    const B: u64 = 1_763_000_000_123_456;
+    fn fake(entry: Result<Option<(&str, u64)>, ()>) -> Fake {
+        Fake {
+            alive: true,
+            entry: entry.map(|e| e.map(|(n, b)| (n.to_string(), b))),
+            privilege: DebugPrivilege::Enabled,
+            act: Act::Done,
+            calls: Default::default(),
+        }
+    }
+    fn run(f: &Fake) -> (i32, Vec<&'static str>) {
+        let code = helper_flow(f, 4242, B, ProcessAction::ForceQuit);
+        (code, f.calls.lock().unwrap().clone())
+    }
+
+    /// Review round 2, finding 10: a process list or name that cannot be read after the liveness
+    /// check refuses before the debug privilege is enabled and before any action; an updater runner
+    /// and a protected name are refused the same way; an ordinary process goes ahead.
+    #[test]
+    fn the_helper_fails_closed_before_any_privilege() {
+        for (entry, want) in [
+            (Err(()), exit::UNVERIFIED),
+            (Ok(Some(("", B))), exit::UNVERIFIED),
+            (Ok(Some(("thermo-update-runner-r1.exe", B))), exit::REFUSED),
+            (Ok(Some(("csrss.exe", B))), exit::REFUSED),
+            (Ok(None), exit::GONE),
+        ] {
+            let f = fake(entry);
+            let (code, calls) = run(&f);
+            assert_eq!(code, want, "{entry:?}");
+            assert!(
+                !calls.contains(&"debug") && !calls.contains(&"act"),
+                "{entry:?}: {calls:?}"
+            );
+        }
+        let f = fake(Ok(Some(("notepad.exe", B))));
+        assert_eq!(
+            run(&f),
+            (exit::DONE, vec!["alive", "entry", "debug", "act"])
+        );
+        // Gone before anything else.
+        let mut gone = fake(Ok(Some(("notepad.exe", B))));
+        gone.alive = false;
+        assert_eq!(run(&gone), (exit::GONE, vec!["alive"]));
+        // The handle-side name policy refused at the action, or could not read the name there.
+        let mut refused = fake(Ok(Some(("notepad.exe", B))));
+        refused.act = Act::Refused;
+        assert_eq!(run(&refused).0, exit::REFUSED);
+        let mut unverified = fake(Ok(Some(("notepad.exe", B))));
+        unverified.act = Act::Unverified;
+        assert_eq!(run(&unverified).0, exit::UNVERIFIED);
+    }
+
+    /// Review round 2, note to finding 6: only a token that lacks the privilege is "may not debug";
+    /// a failed privilege API call followed by a refusal is a plain failure (7).
+    #[test]
+    fn denied_is_diagnosed_by_the_privilege_result() {
+        for (p, want) in [
+            (DebugPrivilege::Enabled, exit::DENIED),
+            (DebugPrivilege::NotHeld, exit::NO_DEBUG_PRIVILEGE),
+            (DebugPrivilege::Failed, exit::FAILED),
+        ] {
+            let mut f = fake(Ok(Some(("notepad.exe", B))));
+            f.privilege = p;
+            f.act = Act::Denied;
+            assert_eq!(run(&f).0, want, "{p:?}");
+        }
     }
 
     #[test]

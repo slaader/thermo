@@ -101,7 +101,25 @@ pub enum Failure {
     NoWindow,
     /// Windows marks it critical (ending it stops the system), or that could not be checked.
     Critical,
+    /// The caller's name policy refuses the image this handle runs (Thermo itself, a protected name).
+    Refused,
+    /// The image name could not be read on the action's handle: nothing is done (fail closed).
+    Unverified,
     Other(String),
+}
+
+/// The caller's name policy, applied to the image name read **on the action's own handle** just
+/// before the action (review round 2, finding 10); an unreadable name refuses.
+fn allowed_image(h: HANDLE, allow: &dyn Fn(&str) -> bool) -> Result<(), Failure> {
+    let name = image_path(h)
+        .and_then(|p| p.rsplit(['\\', '/']).next().map(str::to_string))
+        .filter(|n| !n.trim().is_empty())
+        .ok_or(Failure::Unverified)?;
+    if allow(&name) {
+        Ok(())
+    } else {
+        Err(Failure::Refused)
+    }
 }
 
 /// Refuses an action on a critical process, checked on the action's own handle; fails closed.
@@ -336,13 +354,14 @@ fn nt_failure(status: i32, what: &str) -> Failure {
     }
 }
 
-/// Does `op` to the process `(pid, birth)`. Ok = the number of windows asked to close ([`Op::Close`])
-/// or 1.
-pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
+/// Does `op` to the process `(pid, birth)` if `allow` accepts the image name read on the action's
+/// handle. Ok = the number of windows asked to close ([`Op::Close`]) or 1.
+pub fn act(pid: u32, birth: u64, op: Op, allow: &dyn Fn(&str) -> bool) -> Result<usize, Failure> {
     match op {
         Op::Close => {
             // The handle pins the process (and its PID) while the windows are found and asked.
             let pinned = open_same(pid, birth, PROCESS_SYNCHRONIZE)?;
+            allowed_image(pinned.raw(), allow)?;
             not_critical(pinned.raw())?;
             let windows = windows_of(pid);
             if windows.is_empty() {
@@ -365,6 +384,7 @@ pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
         }
         Op::Terminate => {
             let h = open_same(pid, birth, PROCESS_TERMINATE)?;
+            allowed_image(h.raw(), allow)?;
             not_critical(h.raw())?;
             unsafe { TerminateProcess(h.raw(), 1) }.map_err(|e| {
                 if hresult_is(&e, ERROR_ACCESS_DENIED) {
@@ -378,6 +398,7 @@ pub fn act(pid: u32, birth: u64, op: Op) -> Result<usize, Failure> {
         }
         Op::Suspend | Op::Resume => {
             let h = open_same(pid, birth, PROCESS_SUSPEND_RESUME)?;
+            allowed_image(h.raw(), allow)?;
             // Resuming is always safe; stopping a critical process is not.
             if op == Op::Suspend {
                 not_critical(h.raw())?;

@@ -203,6 +203,39 @@ pub fn refusal(
     None
 }
 
+/// What the live process list says about a PID before anything is done to it (review round 2,
+/// finding 10): an unreadable list or name is **not** permission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verification {
+    Allowed,
+    Refused(Refusal),
+    /// No process with this PID and start time.
+    Gone,
+    /// The list or the name could not be read: refuse.
+    Unreadable,
+}
+
+/// `entry`: `Ok(Some((name, birth)))` = the PID is listed, `Ok(None)` = not listed, `Err` = the list
+/// could not be read.
+pub fn verify(
+    entry: Result<Option<(&str, u64)>, ()>,
+    pid: i64,
+    birth: u64,
+    own_pid: i64,
+    platform: HostPlatform,
+) -> Verification {
+    match entry {
+        Err(()) => Verification::Unreadable,
+        Ok(None) => Verification::Gone,
+        Ok(Some((_, b))) if b != birth => Verification::Gone,
+        Ok(Some((name, _))) if name.trim().is_empty() => Verification::Unreadable,
+        Ok(Some((name, _))) => match refusal(pid, birth, "application", name, own_pid, platform) {
+            Some(r) => Verification::Refused(r),
+            None => Verification::Allowed,
+        },
+    }
+}
+
 /// What the asked host knows about the PID right now (Swift `RemoteProcessControl.Target`, with the
 /// owner as a string: a Mac UID or a Windows SID).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -531,6 +564,26 @@ mod tests {
         assert_eq!(
             decide(&r, true, 100, ME, &csrss, W),
             Some(SignalState::Refused)
+        );
+    }
+
+    /// Review round 2, finding 10: an unreadable process list or name is not permission.
+    #[test]
+    fn verification_fails_closed() {
+        let v = |e: Result<Option<(&str, u64)>, ()>| verify(e, 4242, BIRTH, 100, W);
+        assert_eq!(v(Ok(Some(("notepad.exe", BIRTH)))), Verification::Allowed);
+        assert_eq!(v(Err(())), Verification::Unreadable);
+        assert_eq!(v(Ok(Some(("", BIRTH)))), Verification::Unreadable);
+        assert_eq!(v(Ok(Some(("   ", BIRTH)))), Verification::Unreadable);
+        assert_eq!(v(Ok(None)), Verification::Gone);
+        assert_eq!(v(Ok(Some(("notepad.exe", BIRTH + 1)))), Verification::Gone);
+        assert_eq!(
+            v(Ok(Some(("thermo-update-runner-run1.exe", BIRTH)))),
+            Verification::Refused(Refusal::Thermo)
+        );
+        assert_eq!(
+            v(Ok(Some(("csrss.exe", BIRTH)))),
+            Verification::Refused(Refusal::Protected)
         );
     }
 
