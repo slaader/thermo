@@ -620,6 +620,19 @@ pub fn apply(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     Ok(report(ctx, a, &r))
 }
 
+/// `thermo update _recover`: recovery only (review round 1, finding 2).
+pub fn recover_entry(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    let s = load(a)?;
+    let quiet = a.json();
+    let say = |m: &str| {
+        if !quiet {
+            println!("{m}");
+        }
+    };
+    let r = up::recover_entry(&s, &say);
+    Ok(report(ctx, a, &r))
+}
+
 pub fn rollback(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     let s = load(a)?;
     let to = match a.opt("--to") {

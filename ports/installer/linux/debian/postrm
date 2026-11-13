@@ -13,7 +13,7 @@ fi
 
 if [ "$1" = purge ]; then
     if command -v deb-systemd-helper >/dev/null; then
-        deb-systemd-helper purge thermo.service thermo-update.path >/dev/null 2>&1 || true
+        deb-systemd-helper purge thermo.service thermo-update.path thermo-update-recover.timer >/dev/null 2>&1 || true
         deb-systemd-helper unmask thermo.service >/dev/null 2>&1 || true
     fi
     rm -rf /var/lib/thermo /var/lib/thermo-update /run/thermo

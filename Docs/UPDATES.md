@@ -1116,6 +1116,34 @@ dpkg orders exactly as Thermo does.
   `thermo update apply --unattended` from scratch. The daemon is restarted by the package and the
   viewer reconnects to the new build.
 
+### Recovery of an interrupted update (Linux)
+
+Recovery must not depend on the build being installed, on the daemon, or on `/usr/bin/thermo` (an
+interrupted unpack or a broken new package may take any of them away). Before a transaction changes
+anything, the root updater
+
+1. copies the current, root-owned `/usr/bin/thermo` (checked: regular file, uid 0, not
+   group/other-writable) to `/var/lib/thermo-update/bin/thermo-recover` (directory 0700), outside
+   the files dpkg manages, and
+2. writes `/var/lib/thermo-update/recovery-needed` durably (run id).
+
+The marker is removed only when the journal is terminal **and** its policy is saved.
+`thermo-update-recover.service` (root oneshot, `ConditionPathExists=` the marker,
+`ConditionFileIsExecutable=` the runner) runs `thermo-recover update _recover`:
+
+* at boot and every 5 minutes (`thermo-update-recover.timer`; without the marker the conditions
+  fail and no process starts);
+* at once when `thermo-update.service` (a remote request's run) fails or is killed (`OnFailure=`).
+
+`update _recover` only recovers: it takes the update lock (held = a live run that finishes its own
+transaction; exit 0), waits while dpkg's frontend lock is held (the journal stays pending, retried),
+restores or finishes the journaled transaction, applies its terminal policy, clears the marker, and
+never checks a feed or installs anything new. A root `thermo update status`, `apply` or `rollback`
+still recovers first as before. While a transaction is pending, the daemon answers a remote `update`
+with `busy` ("an interrupted update is being recovered first") and touches the request file, so
+the root oneshot recovers before it does anything else; it never says `upToDate` because dpkg
+already lists the offered build (review round 1, finding 2).
+
 ### Transaction and health check (Linux)
 
 The Windows transaction and journal (`txn::Transaction`, `journal.json` in
@@ -1186,6 +1214,18 @@ Windows manifest; feed missing 14, no keys 15); stale feed (12); no rollback pac
 `disabled`); a crash after every step (journal, stop-apps, install, start, health, commit,
 undo-install, undo-start) recovered by `update status`; prefix rules; and a real `apply` as a normal
 user (11, nothing changed).
+
+Round 1 cases (`Reports/ports/review-phase4-linux-sol.md`): an update interrupted after `install`
+and after `undo-install`, with the new daemon and the new CLI both unable to run, recovered only by
+running the shipped `thermo-update-recover.service`'s own `ExecStart` (mapped into the simulation
+root) once its conditions hold — the "boot" — and a remote request meanwhile answered `busy`, not
+`upToDate`; a crash between the terminal journal and the policy write, after a failed health check
+and after a manual rollback, and a failed policy write, each keeping the quarantine; a damaged
+retained rollback package repaired from the feed before an unhealthy update that then rolls back
+(13); an unreadable, oversized, non-UTF-8 or invalid-valued `update.conf` refusing remote requests,
+and `--unattended` honouring `remote-updates = no` while a manual apply still installs. The wrapper
+builds the real `thermo` CLI (`THERMO_SIM_CLI`) and installs it into every simulation root, so the
+recovery runner is the real binary.
 
 Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
 `exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now

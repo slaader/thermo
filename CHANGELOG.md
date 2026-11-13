@@ -49,6 +49,14 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     failed its health check or was rolled back) is applied again before any offer is evaluated, at
     recovery and before a rollback; a failed policy write is reported and blocks a new transaction
     instead of being ignored (finding 3).
+  - Interrupted updates recover on their own: before changing anything the updater keeps a
+    root-owned copy of the CLI (`/var/lib/thermo-update/bin/thermo-recover`, outside the files dpkg
+    replaces) and a `recovery-needed` marker; `thermo-update-recover.service` runs it at boot, every 5
+    minutes (`thermo-update-recover.timer`) and when `thermo-update.service` fails, and only
+    recovers. A remote request meanwhile answers `busy` (and asks the root side, which recovers
+    first) instead of `upToDate` (finding 2).
+  - The Linux simulation example is now `linux-update-sim` (it collided with the Windows
+    `update-sim` after the merge).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

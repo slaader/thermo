@@ -33,6 +33,8 @@ struct Pkg {
     keys: Option<Vec<String>>,
     /// Debian Version field override (a package that lies about itself).
     deb_version: Option<String>,
+    /// The package ships a `usr/bin/thermo` that cannot run (exit 127).
+    broken_cli: bool,
 }
 
 fn pkg(version: &'static str, build: i64) -> Pkg {
@@ -42,6 +44,7 @@ fn pkg(version: &'static str, build: i64) -> Pkg {
         daemon: Daemon::Healthy,
         keys: None,
         deb_version: None,
+        broken_cli: false,
     }
 }
 
@@ -99,9 +102,10 @@ impl Case {
 
     /// A .deb with the shell-script daemon.
     fn build_deb(&self, p: &Pkg) -> PathBuf {
-        let tree = self
-            .dir
-            .join(format!("pkg-{}-{:?}", p.build, p.daemon as u8));
+        let tree = self.dir.join(format!(
+            "pkg-{}-{:?}-{}",
+            p.build, p.daemon as u8, p.broken_cli
+        ));
         let _ = std::fs::remove_dir_all(&tree);
         let bin = tree.join("usr/libexec/thermo");
         std::fs::create_dir_all(&bin).unwrap();
@@ -127,6 +131,12 @@ impl Case {
         std::fs::write(&d, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if p.broken_cli {
+            let cli = tree.join("usr/bin/thermo");
+            std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+            std::fs::write(&cli, "#!/bin/sh\nexit 127\n").unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let keys = p.keys.clone().unwrap_or_else(|| self.keys());
         std::fs::write(
             tree.join("usr/share/thermo/keys/UpdatePublicKeys.txt"),
@@ -147,9 +157,10 @@ impl Case {
             format!("Package: thermo\nVersion: {version}\nArchitecture: amd64\nMaintainer: sim <sim@example.org>\nDescription: simulated Thermo\n"),
         )
         .unwrap();
-        let out = self
-            .dir
-            .join(format!("thermo-{}-{}.deb", p.build, p.daemon as u8));
+        let out = self.dir.join(format!(
+            "thermo-{}-{}-{}.deb",
+            p.build, p.daemon as u8, p.broken_cli
+        ));
         sh(Command::new("dpkg-deb")
             .args(["--root-owner-group", "-Zxz", "--build"])
             .arg(&tree)
@@ -207,6 +218,12 @@ impl Case {
         std::fs::create_dir_all(&l.root).unwrap();
         std::fs::create_dir_all(l.state()).unwrap();
         sh(Command::new("dpkg-deb").arg("-x").arg(&deb).arg(&l.root));
+        // The installed CLI (the updater copies it as its recovery runner): the real `thermo`
+        // built for this run (THERMO_SIM_CLI, set by Tools/test-update-sim-linux.sh).
+        if let Some(cli) = std::env::var_os("THERMO_SIM_CLI") {
+            std::fs::create_dir_all(l.cli().parent().unwrap()).unwrap();
+            std::fs::copy(cli, l.cli()).unwrap();
+        }
         std::fs::create_dir_all(l.sim_installed().parent().unwrap()).unwrap();
         std::fs::write(
             l.sim_installed(),
@@ -264,6 +281,13 @@ impl Case {
                 }
             }
         }
+    }
+}
+
+/// A case that returns early (a failed check) still stops the daemon it started.
+impl Drop for Case {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -615,6 +639,128 @@ fn remote_request() -> Result<(), String> {
     Ok(())
 }
 
+/// Review round 1, finding 2: an update interrupted after dpkg changed the system — with the new
+/// daemon and the new CLI unable to run — is recovered by the registered entry point alone
+/// (`thermo-update-recover.service`, started at boot, by its timer and on the runner's failure),
+/// never by a manual `update status`. A remote request meanwhile does not call it up to date.
+fn interrupted_update_recovers_without_a_manual_call() -> Result<(), String> {
+    let cli = std::env::var_os("THERMO_SIM_CLI")
+        .ok_or("THERMO_SIM_CLI is not set (run Tools/test-update-sim-linux.sh)")?;
+    let units = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../installer/linux/systemd");
+    for (point, daemon) in [
+        ("install", Daemon::Crash),
+        ("undo-install", Daemon::WrongBuild),
+    ] {
+        let c = Case::new(&format!("boot-{point}"));
+        c.install_initial(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.17.1", 100));
+        c.publish(&Pkg {
+            daemon,
+            broken_cli: true,
+            ..pkg("0.18.0", 101)
+        });
+        let s = c.settings();
+        let o = ApplyOptions {
+            faults: Faults::parse(&format!("crash-after:{point}")).unwrap(),
+            ..opts()
+        };
+        let r = run::apply(&s, &o, &quiet);
+        check(
+            r.message.contains("simulated crash"),
+            &format!("{point}: crash: {r:?}"),
+        )?;
+        let cli_runs = Command::new(c.layout().cli()).arg("--version").output();
+        check(
+            cli_runs.map(|o| !o.status.success()).unwrap_or(true),
+            &format!("{point}: the installed CLI is the broken new one"),
+        )?;
+        let rr = run::remote(&s, "test");
+        check(
+            rr.state != "upToDate",
+            &format!("{point}: a remote request must not call a pending update up to date: {rr:?}"),
+        )?;
+        // "Reboot": the daemon is gone; systemd starts the recovery unit when its conditions hold.
+        c.stop();
+        let unit = std::fs::read_to_string(units.join("thermo-update-recover.service"))
+            .map_err(|e| format!("thermo-update-recover.service: {e}"))?;
+        let value = |k: &str| {
+            unit.lines()
+                .filter_map(|l| l.strip_prefix(&format!("{k}=")))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        for cond in value("ConditionPathExists")
+            .into_iter()
+            .chain(value("ConditionFileIsExecutable"))
+        {
+            check(
+                c.layout().p(&cond).exists(),
+                &format!("{point}: the recovery unit's condition {cond} holds"),
+            )?;
+        }
+        let exec = value("ExecStart");
+        let argv: Vec<&str> = exec
+            .first()
+            .ok_or("no ExecStart")?
+            .split_whitespace()
+            .collect();
+        let runner = c.layout().p(argv[0]);
+        check(
+            std::fs::read(&runner).ok() == std::fs::read(&cli).ok(),
+            &format!(
+                "{point}: the runner is the root-owned copy of the CLI from before the update"
+            ),
+        )?;
+        let out = Command::new(&runner)
+            .args(&argv[1..])
+            .args(["--simulate", "--prefix"])
+            .arg(&c.prefix)
+            .output()
+            .map_err(|e| e.to_string())?;
+        check(
+            out.status.success(),
+            &format!(
+                "{point}: recovery entry point exit {:?}: {}{}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )?;
+        check(
+            c.installed() == Some(100),
+            &format!("{point}: 100 restored"),
+        )?;
+        check(!c.pending(), &format!("{point}: journal terminal"))?;
+        check(
+            !c.layout().p(&value("ConditionPathExists")[0]).exists(),
+            &format!("{point}: the recovery condition is cleared"),
+        )?;
+        check(
+            c.running_build() == Some(100),
+            &format!("{point}: the daemon runs 100"),
+        )?;
+        if point == "undo-install" {
+            check(
+                c.policy().is_quarantined(101),
+                "the unhealthy 101 is quarantined",
+            )?;
+        }
+        c.stop();
+    }
+    let timer = std::fs::read_to_string(units.join("thermo-update-recover.timer"))
+        .map_err(|e| format!("thermo-update-recover.timer: {e}"))?;
+    check(
+        timer.contains("OnBootSec="),
+        "the timer runs the recovery at boot",
+    )?;
+    let updater = std::fs::read_to_string(units.join("thermo-update.service")).unwrap();
+    check(
+        updater.contains("OnFailure=thermo-update-recover.service"),
+        "a failed remote run starts the recovery at once",
+    )?;
+    Ok(())
+}
+
 /// Review round 1, finding 3: the terminal journal is durable before the policy is written. A
 /// crash in between (failed-health undo, manual rollback) or a failed policy write must not lose
 /// the quarantine: the next run repairs the policy before it evaluates an offer.
@@ -931,6 +1077,10 @@ fn main() {
         (
             "remote request: upToDate, started + trigger file, disabled",
             remote_request,
+        ),
+        (
+            "interrupted update recovered by the boot/failure entry point, not a manual call",
+            interrupted_update_recovers_without_a_manual_call,
         ),
         (
             "terminal journal keeps its quarantine (crash or failed policy write)",

@@ -15,13 +15,14 @@ TCP 49286; on the host itself there is the `thermo` command line. Debian 12+/Ubu
 | `/usr/libexec/thermo/thermod` | the daemon |
 | `/usr/lib/systemd/system/thermo.service` | the daemon's unit (enabled and started on install) |
 | `/usr/lib/systemd/system/thermo-update.path`, `thermo-update.service` | the remote-update trigger and the root oneshot it may start |
+| `/usr/lib/systemd/system/thermo-update-recover.service`, `.timer` | recovers an interrupted update at boot, every 5 min and when the update unit fails (enabled on install) |
 | `/usr/lib/sysusers.d/thermo.conf` | the system user and group `thermo` |
 | `/usr/share/thermo/keys/UpdatePublicKeys.txt` | the update trust anchor (package-managed) |
 | `/usr/share/thermo/update-feed.txt` | the default feed: `Config/UpdateFeedURL.txt` + `/linux/` |
 | `/etc/thermo/update.conf` | conffile: `feed =` override, `remote-updates = yes/no` |
 | `/var/lib/thermo/` (thermo, 0750) | `Sharing/` (accounts, device tokens, TLS identity; 0700), `History/` (minute files, 8 UTC days), `update-request` |
 | `/run/thermo/status.json` (0644) | the daemon's status, read by `thermo status` and the update health check |
-| `/var/lib/thermo-update/` (root) | the updater: journal, policy, last check/run, log (0644), `store/` and `incoming/` (0700) |
+| `/var/lib/thermo-update/` (root) | the updater: journal, policy, last check/run, log (0644), `store/`, `incoming/`, `bin/thermo-recover` (0700; the recovery runner, a copy of the CLI from before the last update), `recovery-needed` (only while an update is unfinished) |
 
 Dependencies: `libc6 (>= 2.34)` (the highest non-weak glibc symbol version of the binaries), `systemd`,
 `curl` (https feeds).

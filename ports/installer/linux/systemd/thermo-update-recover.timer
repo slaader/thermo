@@ -1,0 +1,12 @@
+# Runs thermo-update-recover.service at boot and every 5 minutes; the service's conditions make it a
+# no-op (no process started) unless an update was interrupted.
+[Unit]
+Description=Thermo update recovery check
+
+[Timer]
+OnBootSec=1min
+OnCalendar=*:0/5
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

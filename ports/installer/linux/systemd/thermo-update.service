@@ -7,6 +7,8 @@ Description=Thermo update (requested by another computer)
 Documentation=man:thermo(1) file:///usr/share/doc/thermo/README.Debian.gz
 After=network-online.target
 Wants=network-online.target
+# A run that dies or fails hands over to the recovery at once (review round 1, finding 2).
+OnFailure=thermo-update-recover.service
 
 [Service]
 Type=oneshot

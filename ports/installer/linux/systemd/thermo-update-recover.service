@@ -1,0 +1,19 @@
+# Recovers an interrupted Thermo update (review round 1, finding 2): at boot and every 5 minutes
+# (thermo-update-recover.timer) while /var/lib/thermo-update/recovery-needed exists, and at once when
+# thermo-update.service fails. It runs the root-owned copy of the CLI that the updater kept from
+# *before* the update changed anything (not /usr/bin/thermo, which an interrupted unpack or a broken
+# new build may have taken away). Recovery only: it takes the update lock (a live run finishes its own
+# transaction), waits while dpkg is busy, restores or finishes the journaled transaction, applies its
+# quarantine, and never checks a feed or installs anything new.
+[Unit]
+Description=Thermo update recovery (an interrupted update)
+Documentation=man:thermo(1) file:///usr/share/doc/thermo/README.Debian.gz
+ConditionPathExists=/var/lib/thermo-update/recovery-needed
+ConditionFileIsExecutable=/var/lib/thermo-update/bin/thermo-recover
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/var/lib/thermo-update/bin/thermo-recover update _recover
+TimeoutStartSec=20min
+KillMode=process
