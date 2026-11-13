@@ -53,8 +53,10 @@ unelevated user could do, even when the Windows app itself runs elevated (review
 top-level windows (what Task Manager's End task tries first; the app may ask to save), and `forceQuit`
 calls `TerminateProcess`, both on a handle opened and checked for the creation time first. A process with
 no such window is **not** force-ended instead: the reply is the Windows-only state **`noWindow`** with a
-`message` ("… has no window to close, so it was not quit; Force Quit ends it"), which a Mac shows as is
-(an unknown `SignalReply.state` is shown through `message`, by design). An elevated process of the same
+`message` ("… has no window to close, so it was not quit; Force Quit ends it"). A Mac from the next
+release knows the state (`SignalReply.State.noWindow`) and words it in Czech and English, as it words
+`refused` / `notOwned` for the asked host's platform (`RemoteProcessControl.summary(…, platform:)`); an
+older Mac shows the `message` as is (an unknown `SignalReply.state` is shown through `message`). An elevated process of the same
 user is therefore answered `notOwned`, since nobody can approve a UAC prompt remotely. At most 5 requests per 10 s (`busy`); each is logged in the app's `thermo.log`, and
 one that was carried out is shown in its dashboard banner. A Windows app asks a Mac from build 119 and a
 Windows PC from build 121 ("End Task on <host>…" / "Force End on <host>…").

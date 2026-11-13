@@ -69,6 +69,22 @@ final class RemoteProcessControlTests:XCTestCase {
   // An old ServerMessage without the field still decodes.
   let m=try JSONDecoder().decode(ServerMessage.self,from:Data(#"{"major":1,"type":"pong"}"#.utf8));XCTAssertNil(m.signal)
  }
+ func testRepliesFromAWindowsHostAreWordedForWindows()throws{
+  func s(_ st:SignalReply.State,_ en:Bool=true,_ p:HostPlatform = .windows)->String{RemoteProcessControl.summary(reply:SignalReply(state:st),action:.quit,host:"win",process:"notepad.exe (PID 4242)",english:en,platform:p)}
+  XCTAssertEqual(s(.refused),"win does not quit notepad.exe (PID 4242): Windows needs it")
+  XCTAssertEqual(s(.refused,false),"win neukončí notepad.exe (PID 4242): Windows ho potřebuje")
+  XCTAssertEqual(s(.notOwned),"notepad.exe (PID 4242) on win belongs to another user or runs as administrator there; quit it on that computer")
+  XCTAssertEqual(s(.notOwned,false),"notepad.exe (PID 4242) na win tam patří jinému uživateli nebo běží jako správce; ukonči ho přímo na tom počítači")
+  XCTAssertEqual(s(.noWindow),"notepad.exe (PID 4242) on win has no window to close, so it was not quit; use Force Quit")
+  XCTAssertEqual(s(.noWindow,false),"notepad.exe (PID 4242) na win nemá okno, které by šlo zavřít, takže nebyl ukončen; použij Vynutit ukončení")
+  // What Thermo for Windows sends decodes as the known state.
+  let reply=try JSONDecoder().decode(SignalReply.self,from:Data(#"{"state":"noWindow","name":"ping.exe","message":"ping.exe (PID 7) has no window to close"}"#.utf8))
+  XCTAssertEqual(reply.known,.noWindow);try reply.validate()
+  // Another non-Mac host says "that computer"; a Mac's wording is unchanged (the default platform).
+  XCTAssertTrue(s(.notOwned,true,.linux).hasSuffix("quit it on that computer"))
+  XCTAssertEqual(RemoteProcessControl.summary(reply:SignalReply(state:.refused),action:.quit,host:"mini",process:"x",english:true),"mini does not quit x: macOS needs it")
+  XCTAssertEqual(RemoteProcessControl.summary(reply:SignalReply(state:.notOwned),action:.quit,host:"mini",process:"x",english:true),"x on mini belongs to another user there; quit it on that Mac")
+ }
  func testSummaryLines(){
   func s(_ st:SignalReply.State?,_ a:ProcessAction = .quit)->String{RemoteProcessControl.summary(reply:st.map{SignalReply(state:$0)},action:a,host:"mini",process:"ChatGPT (PID 2523)",english:true)}
   XCTAssertEqual(s(.sent),"ChatGPT (PID 2523) on mini was asked to quit")

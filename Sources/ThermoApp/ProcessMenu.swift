@@ -372,7 +372,11 @@ extension AppDelegate {
   let platform=HostPlatform.classify(os:remoteOS[hostID])
   func note(_ s:String){let n=NSMenuItem(title:s,action:nil,keyEquivalent:"");n.isEnabled=false;menu.addItem(n)}
   guard RemoteProcessControl.supported(platform:platform,build:remoteVersions[hostID]?.build) else{
-   note(platform == .mac || platform == .unknown ? tr("Ukončení na \(host) potřebuje Thermo 0.17 tam","Quitting on \(host) needs Thermo 0.17 there"):tr("Procesy tohoto hostitele odsud ukončit nejde","This host's processes cannot be quit from here"))
+   switch platform{
+   case .mac,.unknown:note(tr("Ukončení na \(host) potřebuje Thermo 0.17 tam","Quitting on \(host) needs Thermo 0.17 there"))
+   case .windows:note(tr("Ukončení na \(host) potřebuje Thermo pro Windows build \(RemoteProcessControl.minimumPortBuild) nebo novější","Quitting on \(host) needs Thermo for Windows build \(RemoteProcessControl.minimumPortBuild) or newer there"))
+   default:note(tr("Procesy tohoto hostitele odsud ukončit nejde","This host's processes cannot be quit from here"))
+   }
    return
   }
   let refusal=ProcessControl.refusal(pid:key.pid,birth:key.task,kind:key.kind,name:name,ownPID:-1)
@@ -390,11 +394,15 @@ extension AppDelegate {
   let a=NSAlert()
   if action == .quit{
    a.messageText=tr("Ukončit „\(name)“ (PID \(key.pid)) na \(host)?","Quit “\(name)” (PID \(key.pid)) on \(host)?")
-   a.informativeText=tr("\(host) pošle aplikaci stejný pokyn jako Ukončit v Docku (jinému procesu SIGTERM); může se zeptat na uložení dokumentů — na obrazovce toho Macu. Vynutit ukončení ji zavře hned.","\(host) sends the app the same request as Quit in the Dock (another process gets SIGTERM); it may ask to save documents — on that Mac's screen. Force Quit ends it at once.")
+   a.informativeText=HostPlatform.classify(os:remoteOS[hostID]) == .windows
+    ? tr("\(host) požádá okna aplikace o zavření, stejně jako Ukončit úlohu ve Správci úloh; může se zeptat na uložení dokumentů — na obrazovce toho počítače. Proces bez okna takto neukončí. Vynutit ukončení ho zavře hned.","\(host) asks the app's windows to close, as End task in Task Manager does; it may ask to save documents — on that computer's screen. A process without a window is not ended that way. Force Quit ends it at once.")
+    : tr("\(host) pošle aplikaci stejný pokyn jako Ukončit v Docku (jinému procesu SIGTERM); může se zeptat na uložení dokumentů — na obrazovce toho Macu. Vynutit ukončení ji zavře hned.","\(host) sends the app the same request as Quit in the Dock (another process gets SIGTERM); it may ask to save documents — on that Mac's screen. Force Quit ends it at once.")
    a.addButton(withTitle:tr("Ukončit","Quit"));a.addButton(withTitle:tr("Vynutit ukončení","Force Quit"));a.addButton(withTitle:tr("Zrušit","Cancel"))
   }else{
    a.messageText=tr("Vynutit ukončení „\(name)“ (PID \(key.pid)) na \(host)?","Force quit “\(name)” (PID \(key.pid)) on \(host)?")
-   a.informativeText=tr("Proces na \(host) skončí okamžitě (SIGKILL). Neuložené změny se ztratí.","The process on \(host) ends at once (SIGKILL). Unsaved changes are lost.")
+   a.informativeText=HostPlatform.classify(os:remoteOS[hostID]) == .windows
+    ? tr("Proces na \(host) skončí okamžitě. Neuložené změny se ztratí.","The process on \(host) ends at once. Unsaved changes are lost.")
+    : tr("Proces na \(host) skončí okamžitě (SIGKILL). Neuložené změny se ztratí.","The process on \(host) ends at once (SIGKILL). Unsaved changes are lost.")
    a.addButton(withTitle:tr("Vynutit ukončení","Force Quit"));a.addButton(withTitle:tr("Zrušit","Cancel"));a.buttons.first?.hasDestructiveAction=true
   }
   let done:(NSApplication.ModalResponse)->Void={[weak self] r in
@@ -405,15 +413,15 @@ extension AppDelegate {
   if let w=main?.window,w.isVisible{a.beginSheetModal(for:w,completionHandler:done)}else{NSApp.activate(ignoringOtherApps:true);done(a.runModal())}
  }
  private func sendRemoteSignal(_ action:ProcessAction,_ key:OwnerKey,_ name:String,_ hostID:String,_ host:String){
-  let process="\(name) (PID \(key.pid))"
-  guard let peer=remotePeers[hostID] else{processNotice(RemoteProcessControl.summary(reply:nil,action:action,host:host,process:process,english:L.language=="en"));return}
+  let process="\(name) (PID \(key.pid))",platform=HostPlatform.classify(os:remoteOS[hostID])
+  guard let peer=remotePeers[hostID] else{processNotice(RemoteProcessControl.summary(reply:nil,action:action,host:host,process:process,english:L.language=="en",platform:platform));return}
   var r=Subscription();r.type="signal";r.cadenceMS=0;r.signal=SignalRequest(pid:key.pid,birth:key.task,action:action)
   processNotice(tr("Posílám na \(host)…","Sending to \(host)…"))
   peer.request(r,timeout:10){[weak self] m in
    guard let self else{return}
    let reply=m?.signal ?? (m?.type=="busy" ? SignalReply(state:.busy):nil)
    Updater.log(Updater.Settings(args:CLIArgs()),"gui: asked \(host) to \(action.rawValue) pid \(key.pid) (\(name)): \(reply?.state ?? "no answer")")
-   self.processNotice(RemoteProcessControl.summary(reply:reply,action:action,host:host,process:process,english:L.language=="en"))
+   self.processNotice(RemoteProcessControl.summary(reply:reply,action:action,host:host,process:process,english:L.language=="en",platform:platform))
   }
  }
  /// The asked side: called on main for a "signal" request from another computer.

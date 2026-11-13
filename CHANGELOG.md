@@ -7,6 +7,13 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 
 ## [Unreleased]
 
+### Changed
+- **Quitting a process on a Thermo for Windows host is worded for Windows on the Mac.** The banner
+  says "… Windows needs it", "belongs to another user or runs as administrator there; quit it on that
+  computer", and the new Windows reply "has no window to close, so it was not quit; use Force Quit" is
+  shown in Czech and English (`SignalReply.State.noWindow`). The confirmation and the menu note for a
+  Windows host below build 121 name Windows too. Replies from a Mac read as before.
+
 ### Linux (headless v1, not yet released)
 - **Thermo for Linux, headless** (Docs/LINUX-INSTALL.md, `Reports/ports/phase4-linux-headless.md`):
   a Debian package (`ports/installer/linux/build-deb.sh`, plain `dpkg-deb`, lintian clean) with the

@@ -33,6 +33,9 @@ public struct SignalReply:Codable,Sendable,Equatable {
   /// Too many requests just now.
   case busy
   case failed
+  /// Sent by Thermo for Windows only: End Task found no window of the process to close, so nothing
+  /// was done (it never force-ends instead); Force Quit ends it.
+  case noWindow
  }
  /// A `State` raw value; a string so a newer state still decodes (shown through `message`).
  public var state:String
@@ -92,15 +95,20 @@ public enum RemoteProcessControl {
    times.append(now);return true
   }
  }
- /// The asking Mac's banner line. `reply` nil = no answer within the timeout.
- public static func summary(reply:SignalReply?,action:ProcessAction,host:String,process:String,english en:Bool)->String{
+ /// The asking Mac's banner line. `reply` nil = no answer within the timeout. `platform` is the asked
+ /// host's (`HostPlatform.classify` of its snapshots): a Windows host gets Windows wording.
+ public static func summary(reply:SignalReply?,action:ProcessAction,host:String,process:String,english en:Bool,platform:HostPlatform = .mac)->String{
   let who=en ? "\(process) on \(host)":"\(process) na \(host)"
+  let system=platform == .windows ? "Windows":"macOS"
+  let machine=platform == .mac || platform == .unknown ? (en ? "that Mac":"tom Macu"):(en ? "that computer":"tom počítači")
   guard let reply else{return en ? "\(host) did not answer; \(process) was not quit":"\(host) neodpověděl; \(process) nebyl ukončen"}
   switch reply.known{
   case .sent:return action == .forceQuit ? (en ? "\(who) was force quit":"\(who) byl ukončen"):(en ? "\(who) was asked to quit":"\(who) dostal pokyn k ukončení")
   case .gone:return en ? "\(who) is no longer running":"\(who) už neběží"
-  case .notOwned:return en ? "\(who) belongs to another user there; quit it on that Mac":"\(who) tam patří jinému uživateli; ukonči ho přímo na tom Macu"
-  case .refused:return en ? "\(host) does not quit \(process): macOS needs it":"\(host) neukončí \(process): macOS ho potřebuje"
+  case .notOwned where platform == .windows:return en ? "\(who) belongs to another user or runs as administrator there; quit it on \(machine)":"\(who) tam patří jinému uživateli nebo běží jako správce; ukonči ho přímo na \(machine)"
+  case .notOwned:return en ? "\(who) belongs to another user there; quit it on \(machine)":"\(who) tam patří jinému uživateli; ukonči ho přímo na \(machine)"
+  case .refused:return en ? "\(host) does not quit \(process): \(system) needs it":"\(host) neukončí \(process): \(system) ho potřebuje"
+  case .noWindow:return en ? "\(who) has no window to close, so it was not quit; use Force Quit":"\(who) nemá okno, které by šlo zavřít, takže nebyl ukončen; použij Vynutit ukončení"
   case .disabled:return en ? "Quitting from other computers is off on \(host): turn on Settings → General → “Let my other computers quit my processes here” there":"Ukončování z jiných počítačů je na \(host) vypnuté: zapni tam Nastavení → Obecné → „Moje ostatní počítače tu smí ukončovat moje procesy“"
   case .busy:return en ? "\(host) is busy; try again in a few seconds":"\(host) je zaneprázdněný; zkus to za pár sekund"
   case .failed:return (en ? "\(who): did not work":"\(who): nepodařilo se")+(reply.message.map{" ("+$0+")"} ?? "")
