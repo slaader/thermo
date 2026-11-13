@@ -52,7 +52,7 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   - Interrupted updates recover on their own: before changing anything the updater keeps a
     root-owned copy of the CLI (`/var/lib/thermo-update/bin/thermo-recover`, outside the files dpkg
     replaces) and a `recovery-needed` marker; `thermo-update-recover.service` runs it at boot, every 5
-    minutes (`thermo-update-recover.timer`) and when `thermo-update.service` fails, and only
+    minutes (`thermo-update-recover.timer`; since round 2 the updater's own `thermo-recover.*`) and when `thermo-update.service` fails, and only
     recovers. A remote request meanwhile answers `busy` (and asks the root side, which recovers
     first) instead of `upToDate` (finding 2).
   - The Linux simulation example is now `linux-update-sim` (it collided with the Windows
@@ -74,6 +74,12 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     journal — nothing changed) is cleared by the recovery instead of failing every 5 minutes and
     keeping remote updates `busy`; a journal that exists but cannot be read keeps the marker and
     blocks updates (`recovery_failed`, 16) (finding 9).
+  - Recovery survives the package: its units are now the updater's own
+    (`/etc/systemd/system/thermo-recover.{service,timer}`, written before the marker, removed with
+    it), not package files, so the downgrade fallback's `dpkg --remove` or an older package without
+    them cannot delete them; the updater marks its own dpkg runs (`THERMO_UPDATE_TRANSACTION=1`),
+    and only a deliberate `apt remove`/`purge` cancels a pending recovery, under the update lock
+    (finding 8).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

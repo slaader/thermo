@@ -439,7 +439,7 @@ fn reapply_journal_policy(s: &Settings) -> Result<(), ClientError> {
 
 /// Before a transaction changes anything: keep a root-owned copy of the CLI as the recovery runner
 /// (outside the files dpkg replaces, so an interrupted unpack or an unstartable new build cannot
-/// take it away) and write the marker that makes `thermo-update-recover.service` run it at boot,
+/// take it away) and write the marker that makes `thermo-recover.service` run it at boot,
 /// every 5 minutes and when the update unit fails (review round 1, finding 2).
 fn prepare_recovery(s: &Settings, run_id: &str) -> Result<(), ClientError> {
     let fail = |e: String| {
@@ -488,14 +488,123 @@ fn prepare_recovery(s: &Settings, run_id: &str) -> Result<(), ClientError> {
         let _ = std::fs::remove_file(&tmp);
         return Err(fail(format!("{}: {e}", runner.display())));
     }
+    // The registration exists before the marker that activates it.
+    register_recovery(s).map_err(fail)?;
     let body = serde_json::to_vec(&json!({"runId": run_id, "at": now_iso()})).unwrap_or_default();
     thermo_service::update::fsutil::write_durably(&s.layout.recovery_marker(), &body)
         .map_err(|e| fail(format!("{}: {e}", s.layout.recovery_marker().display())))
 }
 
-/// The transaction is terminal and its policy saved: nothing left for the recovery unit.
+/// The updater's own recovery units (not package files; review round 2, finding 8).
+const RECOVER_SERVICE_TEXT: &str = "\
+# Written by the Thermo updater while an update is unfinished (not a package file, so no package
+# removal or downgrade can delete it); removed when the update is finished, or cancelled by a
+# deliberate apt remove/purge. Runs the root-owned copy of the CLI kept from before the update.
+# Recovery only. Docs/UPDATES.md, \"Linux: recovery of an interrupted update\".
+[Unit]
+Description=Thermo update recovery (an interrupted update)
+Documentation=man:thermo(1)
+ConditionPathExists=/var/lib/thermo-update/recovery-needed
+ConditionFileIsExecutable=/var/lib/thermo-update/bin/thermo-recover
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/var/lib/thermo-update/bin/thermo-recover update _recover
+TimeoutStartSec=20min
+KillMode=process
+";
+
+const RECOVER_TIMER_TEXT: &str = "\
+# Written by the Thermo updater while an update is unfinished (see thermo-recover.service).
+[Unit]
+Description=Thermo update recovery check
+
+[Timer]
+OnBootSec=1min
+OnCalendar=*:0/5
+AccuracySec=30s
+Unit=thermo-recover.service
+
+[Install]
+WantedBy=timers.target
+";
+
+/// Registers the recovery units in `/etc/systemd/system` and enables and starts the timer.
+fn register_recovery(s: &Settings) -> Result<(), String> {
+    let dir = s.layout.unit_dir();
+    let wants = dir.join("timers.target.wants");
+    std::fs::create_dir_all(&wants).map_err(|e| format!("{}: {e}", wants.display()))?;
+    let svc = dir.join(crate::layout::RECOVER_UNIT);
+    let timer = dir.join(crate::layout::RECOVER_TIMER);
+    thermo_service::update::fsutil::write_durably(&svc, RECOVER_SERVICE_TEXT.as_bytes())
+        .map_err(|e| format!("{}: {e}", svc.display()))?;
+    thermo_service::update::fsutil::write_durably(&timer, RECOVER_TIMER_TEXT.as_bytes())
+        .map_err(|e| format!("{}: {e}", timer.display()))?;
+    #[cfg(unix)]
+    for f in [&svc, &timer] {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o644));
+    }
+    let link = wants.join(crate::layout::RECOVER_TIMER);
+    let _ = std::fs::remove_file(&link);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        format!("/etc/systemd/system/{}", crate::layout::RECOVER_TIMER),
+        &link,
+    )
+    .map_err(|e| format!("{}: {e}", link.display()))?;
+    if let Ok(d) = std::fs::File::open(&wants) {
+        let _ = d.sync_all();
+    }
+    if !s.layout.simulate() {
+        for args in [
+            &["daemon-reload"][..],
+            &["start", crate::layout::RECOVER_TIMER],
+        ] {
+            let mut c = super::effects::command(super::effects::SYSTEMCTL);
+            c.args(args);
+            let (ok, _, err) = super::effects::run(c, Duration::from_secs(60))?;
+            if !ok {
+                return Err(format!("systemctl {}: {}", args.join(" "), err.trim()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes the recovery units again (best effort; the conditions make leftovers inert).
+fn unregister_recovery(s: &Settings) {
+    let dir = s.layout.unit_dir();
+    let link = dir
+        .join("timers.target.wants")
+        .join(crate::layout::RECOVER_TIMER);
+    let present = std::fs::symlink_metadata(&link).is_ok()
+        || dir.join(crate::layout::RECOVER_TIMER).exists()
+        || dir.join(crate::layout::RECOVER_UNIT).exists();
+    if !present {
+        return;
+    }
+    let _ = std::fs::remove_file(&link);
+    if !s.layout.simulate() {
+        let mut c = super::effects::command(super::effects::SYSTEMCTL);
+        c.args(["stop", crate::layout::RECOVER_TIMER]);
+        let _ = super::effects::run(c, Duration::from_secs(60));
+    }
+    let _ = std::fs::remove_file(dir.join(crate::layout::RECOVER_TIMER));
+    let _ = std::fs::remove_file(dir.join(crate::layout::RECOVER_UNIT));
+    if !s.layout.simulate() {
+        let mut c = super::effects::command(super::effects::SYSTEMCTL);
+        c.arg("daemon-reload");
+        let _ = super::effects::run(c, Duration::from_secs(60));
+    }
+}
+
+/// The transaction is terminal and its policy saved: nothing left for the recovery. The marker
+/// goes first, so a timer firing meanwhile finds nothing to do.
 fn clear_recovery(s: &Settings) {
     let _ = std::fs::remove_file(s.layout.recovery_marker());
+    unregister_recovery(s);
 }
 
 /// A run result whose policy write failed says so.
@@ -538,8 +647,9 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if s.layout.recovery_marker().exists() {
                     s.log("recovery: a marker without a journal (nothing was changed); cleared");
-                    clear_recovery(s);
                 }
+                // Also an inert registration left by a crash before its marker.
+                clear_recovery(s);
                 return None;
             }
             // Present but unreadable or corrupt: it may describe a half-done change. Keep the
@@ -609,7 +719,7 @@ pub fn recover(s: &Settings, say: &dyn Fn(&str)) -> Result<Option<RunResult>, Cl
     Ok(recover_locked(s, 60, say))
 }
 
-/// `thermo update _recover`, run as root by `thermo-update-recover.service` (from the retained
+/// `thermo update _recover`, run as root by `thermo-recover.service` (from the retained
 /// runner `/var/lib/thermo-update/bin/thermo-recover`) at boot, every 5 minutes while the marker
 /// exists and when `thermo-update.service` fails. Recovery only: it never checks a feed or starts a
 /// new transaction. A held update lock means a live run that finishes its own transaction (exit 0);

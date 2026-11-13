@@ -19,9 +19,14 @@ pub const SERVICE: &str = "thermo.service";
 pub const UPDATE_SERVICE: &str = "thermo-update.service";
 pub const UPDATE_PATH_UNIT: &str = "thermo-update.path";
 /// Recovers an interrupted update at boot, every 5 minutes and when `thermo-update.service` fails
-/// (review round 1, finding 2).
-pub const RECOVER_UNIT: &str = "thermo-update-recover.service";
-pub const RECOVER_TIMER: &str = "thermo-update-recover.timer";
+/// (review round 1, finding 2). Written by the updater into `/etc/systemd/system` while an update
+/// is unfinished — not package files, so no dpkg remove or downgrade can take them away (review
+/// round 2, finding 8).
+pub const RECOVER_UNIT: &str = "thermo-recover.service";
+pub const RECOVER_TIMER: &str = "thermo-recover.timer";
+/// Set for the maintainer scripts when the updater itself runs dpkg: a `prerm remove` then belongs
+/// to a transaction (the downgrade fallback) and must not cancel its recovery.
+pub const TRANSACTION_ENV: &str = "THERMO_UPDATE_TRANSACTION";
 /// The dedicated system user of the daemon (created by `systemd-sysusers`, `thermo.conf`).
 pub const USER: &str = "thermo";
 /// Marker file a simulation root must carry (the Mac rule).
@@ -134,9 +139,13 @@ impl Layout {
         self.update_dir().join("incoming")
     }
     /// The recovery runner: a root-owned copy of the CLI made before the system is changed, outside
-    /// the files dpkg replaces (`thermo-update-recover.service` runs it).
+    /// the files dpkg replaces (`thermo-recover.service` runs it).
     pub fn recovery_runner(&self) -> PathBuf {
         self.update_dir().join("bin/thermo-recover")
+    }
+    /// Where the updater registers its recovery units (`/etc/systemd/system`).
+    pub fn unit_dir(&self) -> PathBuf {
+        self.p("/etc/systemd/system")
     }
     /// Exists from before a transaction changes anything until it is terminal and its policy
     /// saved: the recovery unit's `ConditionPathExists=`.

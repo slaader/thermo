@@ -736,7 +736,7 @@ mod imp {
 pub use imp::{apply, check, rollback, sim_app, status};
 
 /// `thermo update _recover` (Linux only): the recovery entry point of
-/// `thermo-update-recover.service` (Docs/UPDATES.md, "Linux").
+/// `thermo-recover.service` (Docs/UPDATES.md, "Linux").
 pub fn recover_entry(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     #[cfg(unix)]
     if ctx.system.linux_host() {
@@ -744,6 +744,6 @@ pub fn recover_entry(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
     }
     let _ = (ctx, a);
     Err(CliError::Usage(
-        "update _recover is the Linux recovery entry point (thermo-update-recover.service)".into(),
+        "update _recover is the Linux recovery entry point (thermo-recover.service)".into(),
     ))
 }

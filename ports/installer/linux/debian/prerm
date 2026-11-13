@@ -1,13 +1,40 @@
 #!/bin/sh
-# Thermo prerm: stop the daemon, the update trigger and the recovery timer on removal (an upgrade
-# restarts them in postinst; thermo-update.service or thermo-update-recover.service may be the one
-# running this upgrade, so neither is ever stopped here).
+# Thermo prerm: stop the daemon and the update trigger on removal (an upgrade restarts them in
+# postinst; thermo-update.service or thermo-recover.service may be the one running this upgrade, so
+# neither is ever stopped here).
+#
+# A removal the updater runs itself (the downgrade fallback of a transaction) has
+# THERMO_UPDATE_TRANSACTION=1 and leaves the recovery alone: it is exactly what the recovery is for.
+# A deliberate removal (apt remove/purge) cancels a pending recovery, serialized with a running
+# update or recovery by their lock, so nothing reinstalls the package afterwards.
 set -e
 
-if [ -d /run/systemd/system ] && [ "$1" = remove ]; then
-    deb-systemd-invoke stop thermo-update-recover.timer >/dev/null 2>&1 || true
-    deb-systemd-invoke stop thermo-update.path >/dev/null 2>&1 || true
-    deb-systemd-invoke stop thermo.service >/dev/null 2>&1 || true
+cancel_recovery() {
+    d=/var/lib/thermo-update
+    [ -d "$d" ] || return 0
+    flock -w 1200 "$d/update.lock" sh -c '
+        d=/var/lib/thermo-update
+        rm -f "$d/recovery-needed"
+        if [ -f "$d/journal.json" ] && ! grep -q "\"phase\": \"done\"" "$d/journal.json"; then
+            mv -f "$d/journal.json" "$d/journal.cancelled.json"
+        fi
+        rm -f /etc/systemd/system/timers.target.wants/thermo-recover.timer \
+            /etc/systemd/system/thermo-recover.timer /etc/systemd/system/thermo-recover.service
+    ' || echo "thermo prerm: could not take the update lock; a pending recovery was not cancelled" >&2
+    if [ -d /run/systemd/system ]; then
+        deb-systemd-invoke stop thermo-recover.timer >/dev/null 2>&1 || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+}
+
+if [ "$1" = remove ]; then
+    if [ -z "${THERMO_UPDATE_TRANSACTION:-}" ]; then
+        cancel_recovery
+    fi
+    if [ -d /run/systemd/system ]; then
+        deb-systemd-invoke stop thermo-update.path >/dev/null 2>&1 || true
+        deb-systemd-invoke stop thermo.service >/dev/null 2>&1 || true
+    fi
 fi
 
 exit 0

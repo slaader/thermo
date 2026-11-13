@@ -68,8 +68,10 @@ install -d -m 0755 "$P"/DEBIAN "$P"/usr/bin "$P"/usr/libexec/thermo "$P"/usr/lib
   "$P"/usr/share/man/man1 "$P"/usr/share/man/man8 "$P"/etc/thermo
 install -m 0755 "$BIN/thermo" "$P/usr/bin/thermo"
 install -m 0755 "$BIN/thermod" "$P/usr/libexec/thermo/thermod"
+# The recovery units are not package files: the updater writes them while an update is
+# unfinished (review round 2, finding 8).
 install -m 0644 "$L"/systemd/thermo.service "$L"/systemd/thermo-update.service "$L"/systemd/thermo-update.path \
-  "$L"/systemd/thermo-update-recover.service "$L"/systemd/thermo-update-recover.timer "$P/usr/lib/systemd/system/"
+  "$P/usr/lib/systemd/system/"
 install -m 0644 "$L/sysusers.conf" "$P/usr/lib/sysusers.d/thermo.conf"
 grep -v '^#' "$KEYS" | sed '/^[[:space:]]*$/d' > "$STAGE/keys.txt"
 install -m 0644 "$STAGE/keys.txt" "$P/usr/share/thermo/keys/UpdatePublicKeys.txt"

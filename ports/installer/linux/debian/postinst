@@ -17,10 +17,12 @@ configure)
             deb-systemd-helper enable thermo.service >/dev/null 2>&1 || systemctl enable thermo.service
         fi
         deb-systemd-helper enable thermo-update.path >/dev/null 2>&1 || systemctl enable thermo-update.path
-        deb-systemd-helper enable thermo-update-recover.timer >/dev/null 2>&1 || systemctl enable thermo-update-recover.timer
+        # Round-1 packages shipped thermo-update-recover.{service,timer}; the recovery units are now
+        # the updater's own (thermo-recover.*, written only while an update is unfinished).
+        deb-systemd-helper purge thermo-update-recover.timer >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/timers.target.wants/thermo-update-recover.timer
         deb-systemd-invoke restart thermo.service || true
         deb-systemd-invoke restart thermo-update.path || true
-        deb-systemd-invoke restart thermo-update-recover.timer || true
     fi
     ;;
 abort-upgrade|abort-remove|abort-deconfigure)

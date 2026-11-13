@@ -38,6 +38,14 @@ pub fn command(program: &str) -> Command {
     c
 }
 
+/// dpkg run by the update transaction: the maintainer scripts see it (`prerm remove` must not
+/// cancel the transaction's own recovery; review round 2, finding 8).
+fn dpkg_for_transaction() -> Command {
+    let mut c = command(DPKG);
+    c.env(crate::layout::TRANSACTION_ENV, "1");
+    c
+}
+
 /// Runs and returns (success, stdout, stderr), with a deadline.
 pub fn run(mut c: Command, deadline: Duration) -> Result<(bool, String, String), String> {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -394,6 +402,21 @@ impl Effects for LinuxEffects<'_> {
     fn install(&self, package: &Path, _j: &Journal, step: &str) -> Result<(), String> {
         if self.simulate() {
             let root = &self.s.layout.root;
+            // A fixture package can refuse a downgrade, as a real package's preinst may: it
+            // drives the transaction's uninstall fallback.
+            let mut list = command(DPKG_DEB);
+            list.arg("-c").arg(package);
+            let (_, contents, _) = run(list, Duration::from_secs(60))?;
+            let (_, v, _) = deb_fields(package)?;
+            let target = linux_feed::parse_deb_version(&v).map(|x| x.1).unwrap_or(0);
+            if contents.contains("usr/share/thermo/sim-refuses-downgrade")
+                && self.sim_installed().is_some_and(|i| i.build > target)
+            {
+                self.s.log(&format!(
+                    "{step}: the package refuses the downgrade (simulation)"
+                ));
+                return Err("the package refuses the downgrade (simulated preinst)".into());
+            }
             let mut c = command(DPKG_DEB);
             c.arg("-x").arg(package).arg(root);
             let (ok, out, err) = run(c, Duration::from_secs(300))?;
@@ -413,7 +436,7 @@ impl Effects for LinuxEffects<'_> {
             )
             .map_err(|e| e.to_string());
         }
-        let mut c = command(DPKG);
+        let mut c = dpkg_for_transaction();
         c.args(["-i", "--force-confold"]).arg(package);
         let (ok, out, err) = run(c, Duration::from_secs(900))?;
         self.log_output(
@@ -435,10 +458,19 @@ impl Effects for LinuxEffects<'_> {
     /// The downgrade fallback: remove (not purge) the package, keeping conffiles and state.
     fn uninstall(&self, _package: &Path, _j: &Journal, step: &str) -> Result<(), String> {
         if self.simulate() {
-            let _ = std::fs::remove_file(self.s.layout.sim_installed());
+            // Like dpkg --remove: the record, the daemon (stopped) and the package's files go.
+            let l = &self.s.layout;
+            if let Some(old) = read_json::<SimService>(&l.sim_service(), 4096) {
+                if alive(old.pid) && is_sim_daemon(old.pid, &l.root) {
+                    unsafe { libc::kill(old.pid as libc::pid_t, libc::SIGKILL) };
+                }
+            }
+            for f in [l.sim_installed(), l.sim_service(), l.cli(), l.daemon()] {
+                let _ = std::fs::remove_file(f);
+            }
             return Ok(());
         }
-        let mut c = command(DPKG);
+        let mut c = dpkg_for_transaction();
         c.args(["--remove", linux_feed::PACKAGE]);
         let (ok, out, err) = run(c, Duration::from_secs(300))?;
         self.log_output(&format!("{step}: dpkg --remove"), ok, &out, &err);

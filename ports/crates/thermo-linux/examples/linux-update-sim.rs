@@ -35,6 +35,9 @@ struct Pkg {
     deb_version: Option<String>,
     /// The package ships a `usr/bin/thermo` that cannot run (exit 127).
     broken_cli: bool,
+    /// Installing it over a newer build fails (the simulated dpkg honours
+    /// `usr/share/thermo/sim-refuses-downgrade`), forcing the transaction's uninstall fallback.
+    refuse_downgrade: bool,
 }
 
 fn pkg(version: &'static str, build: i64) -> Pkg {
@@ -45,6 +48,7 @@ fn pkg(version: &'static str, build: i64) -> Pkg {
         keys: None,
         deb_version: None,
         broken_cli: false,
+        refuse_downgrade: false,
     }
 }
 
@@ -103,8 +107,8 @@ impl Case {
     /// A .deb with the shell-script daemon.
     fn build_deb(&self, p: &Pkg) -> PathBuf {
         let tree = self.dir.join(format!(
-            "pkg-{}-{:?}-{}",
-            p.build, p.daemon as u8, p.broken_cli
+            "pkg-{}-{:?}-{}-{}",
+            p.build, p.daemon as u8, p.broken_cli, p.refuse_downgrade
         ));
         let _ = std::fs::remove_dir_all(&tree);
         let bin = tree.join("usr/libexec/thermo");
@@ -131,6 +135,9 @@ impl Case {
         std::fs::write(&d, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if p.refuse_downgrade {
+            std::fs::write(tree.join("usr/share/thermo/sim-refuses-downgrade"), "").unwrap();
+        }
         if p.broken_cli {
             let cli = tree.join("usr/bin/thermo");
             std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
@@ -158,8 +165,8 @@ impl Case {
         )
         .unwrap();
         let out = self.dir.join(format!(
-            "thermo-{}-{}-{}.deb",
-            p.build, p.daemon as u8, p.broken_cli
+            "thermo-{}-{}-{}-{}.deb",
+            p.build, p.daemon as u8, p.broken_cli, p.refuse_downgrade
         ));
         sh(Command::new("dpkg-deb")
             .args(["--root-owner-group", "-Zxz", "--build"])
@@ -794,9 +801,6 @@ fn recovery_does_not_need_a_valid_feed() -> Result<(), String> {
 /// (`thermo-update-recover.service`, started at boot, by its timer and on the runner's failure),
 /// never by a manual `update status`. A remote request meanwhile does not call it up to date.
 fn interrupted_update_recovers_without_a_manual_call() -> Result<(), String> {
-    let cli = std::env::var_os("THERMO_SIM_CLI")
-        .ok_or("THERMO_SIM_CLI is not set (run Tools/test-update-sim-linux.sh)")?;
-    let units = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../installer/linux/systemd");
     for (point, daemon) in [
         ("install", Daemon::Crash),
         ("undo-install", Daemon::WrongBuild),
@@ -829,61 +833,10 @@ fn interrupted_update_recovers_without_a_manual_call() -> Result<(), String> {
             rr.state != "upToDate",
             &format!("{point}: a remote request must not call a pending update up to date: {rr:?}"),
         )?;
-        // "Reboot": the daemon is gone; systemd starts the recovery unit when its conditions hold.
-        c.stop();
-        let unit = std::fs::read_to_string(units.join("thermo-update-recover.service"))
-            .map_err(|e| format!("thermo-update-recover.service: {e}"))?;
-        let value = |k: &str| {
-            unit.lines()
-                .filter_map(|l| l.strip_prefix(&format!("{k}=")))
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        };
-        for cond in value("ConditionPathExists")
-            .into_iter()
-            .chain(value("ConditionFileIsExecutable"))
-        {
-            check(
-                c.layout().p(&cond).exists(),
-                &format!("{point}: the recovery unit's condition {cond} holds"),
-            )?;
-        }
-        let exec = value("ExecStart");
-        let argv: Vec<&str> = exec
-            .first()
-            .ok_or("no ExecStart")?
-            .split_whitespace()
-            .collect();
-        let runner = c.layout().p(argv[0]);
-        check(
-            std::fs::read(&runner).ok() == std::fs::read(&cli).ok(),
-            &format!(
-                "{point}: the runner is the root-owned copy of the CLI from before the update"
-            ),
-        )?;
-        let out = Command::new(&runner)
-            .args(&argv[1..])
-            .args(["--simulate", "--prefix"])
-            .arg(&c.prefix)
-            .output()
-            .map_err(|e| e.to_string())?;
-        check(
-            out.status.success(),
-            &format!(
-                "{point}: recovery entry point exit {:?}: {}{}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-        )?;
+        boot(&c, point)?;
         check(
             c.installed() == Some(100),
             &format!("{point}: 100 restored"),
-        )?;
-        check(!c.pending(), &format!("{point}: journal terminal"))?;
-        check(
-            !c.layout().p(&value("ConditionPathExists")[0]).exists(),
-            &format!("{point}: the recovery condition is cleared"),
         )?;
         check(
             c.running_build() == Some(100),
@@ -895,19 +848,128 @@ fn interrupted_update_recovers_without_a_manual_call() -> Result<(), String> {
                 "the unhealthy 101 is quarantined",
             )?;
         }
-        c.stop();
     }
-    let timer = std::fs::read_to_string(units.join("thermo-update-recover.timer"))
-        .map_err(|e| format!("thermo-update-recover.timer: {e}"))?;
-    check(
-        timer.contains("OnBootSec="),
-        "the timer runs the recovery at boot",
-    )?;
+    let units = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../installer/linux/systemd");
     let updater = std::fs::read_to_string(units.join("thermo-update.service")).unwrap();
     check(
-        updater.contains("OnFailure=thermo-update-recover.service"),
+        updater.contains("OnFailure=thermo-recover.service"),
         "a failed remote run starts the recovery at once",
     )?;
+    Ok(())
+}
+
+/// "Reboot" of a simulation root: the daemon is gone; systemd starts the updater's own recovery
+/// units (`/etc/systemd/system/thermo-recover.{service,timer}`, enabled through
+/// `timers.target.wants`) when their conditions hold. Runs the service's `ExecStart` mapped into
+/// the root, then requires a terminal journal and the registration removed again.
+fn boot(c: &Case, label: &str) -> Result<(), String> {
+    let cli = std::env::var_os("THERMO_SIM_CLI")
+        .ok_or("THERMO_SIM_CLI is not set (run Tools/test-update-sim-linux.sh)")?;
+    c.stop();
+    let l = c.layout();
+    let svc = l.p("/etc/systemd/system/thermo-recover.service");
+    let timer = l.p("/etc/systemd/system/thermo-recover.timer");
+    let wants = l.p("/etc/systemd/system/timers.target.wants/thermo-recover.timer");
+    let unit = std::fs::read_to_string(&svc)
+        .map_err(|e| format!("{label}: the recovery service is not registered: {e}"))?;
+    let t = std::fs::read_to_string(&timer)
+        .map_err(|e| format!("{label}: the recovery timer is not registered: {e}"))?;
+    check(
+        t.contains("OnBootSec="),
+        &format!("{label}: the timer runs at boot"),
+    )?;
+    check(
+        std::fs::symlink_metadata(&wants).is_ok(),
+        &format!("{label}: the timer is enabled (timers.target.wants)"),
+    )?;
+    let value = |k: &str| {
+        unit.lines()
+            .filter_map(|l| l.strip_prefix(&format!("{k}=")))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    for cond in value("ConditionPathExists")
+        .into_iter()
+        .chain(value("ConditionFileIsExecutable"))
+    {
+        check(
+            l.p(&cond).exists(),
+            &format!("{label}: the recovery unit's condition {cond} holds"),
+        )?;
+    }
+    let exec = value("ExecStart");
+    let argv: Vec<&str> = exec
+        .first()
+        .ok_or("no ExecStart")?
+        .split_whitespace()
+        .collect();
+    let runner = l.p(argv[0]);
+    check(
+        std::fs::read(&runner).ok() == std::fs::read(&cli).ok(),
+        &format!("{label}: the runner is the root-owned copy of the CLI from before the update"),
+    )?;
+    let out = Command::new(&runner)
+        .args(&argv[1..])
+        .args(["--simulate", "--prefix"])
+        .arg(&c.prefix)
+        .output()
+        .map_err(|e| e.to_string())?;
+    check(
+        out.status.success(),
+        &format!(
+            "{label}: recovery entry point exit {:?}: {}{}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )?;
+    check(!c.pending(), &format!("{label}: journal terminal"))?;
+    check(
+        !l.recovery_marker().exists() && !svc.exists() && !timer.exists() && !wants.exists(),
+        &format!("{label}: marker and recovery registration removed after the recovery"),
+    )?;
+    Ok(())
+}
+
+/// Review round 2, finding 8: a transaction can remove the package (the downgrade fallback) or
+/// install one without recovery units; the recovery registration must survive both, so a crash
+/// right after the removal is still recovered at boot.
+fn recovery_survives_package_removal() -> Result<(), String> {
+    let c = Case::new("removal");
+    c.install_initial(&pkg("0.17.1", 100));
+    c.publish(&Pkg {
+        refuse_downgrade: true,
+        ..pkg("0.17.1", 100)
+    });
+    c.publish(&pkg("0.18.0", 101));
+    let s = c.settings();
+    let r = run::apply(&s, &opts(), &quiet);
+    check(
+        r.result == "installed" && c.installed() == Some(101),
+        &format!("101: {r:?}"),
+    )?;
+    // The rollback target refuses the downgrade: the transaction removes the package first; it
+    // crashes right after the removal.
+    let o = ApplyOptions {
+        faults: Faults::parse("crash-after:uninstall").unwrap(),
+        ..opts()
+    };
+    let r = run::rollback(&s, None, &o, &quiet);
+    check(
+        r.message.contains("simulated crash after uninstall"),
+        &format!("crash: {r:?}"),
+    )?;
+    check(c.installed().is_none(), "no package is installed")?;
+    check(
+        !c.layout().cli().exists() && !c.layout().daemon().exists(),
+        "the package's CLI and daemon are gone",
+    )?;
+    boot(&c, "after removal")?;
+    check(
+        c.installed() == Some(101),
+        "101 reinstalled by the recovery",
+    )?;
+    check(c.running_build() == Some(101), "and running")?;
     Ok(())
 }
 
@@ -1235,6 +1297,10 @@ fn main() {
         (
             "recovery does not need a valid feed (default or update.conf)",
             recovery_does_not_need_a_valid_feed,
+        ),
+        (
+            "recovery survives the package's removal (downgrade fallback) and reboot",
+            recovery_survives_package_removal,
         ),
         (
             "interrupted update recovered by the boot/failure entry point, not a manual call",

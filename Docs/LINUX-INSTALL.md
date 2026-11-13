@@ -15,7 +15,7 @@ TCP 49286; on the host itself there is the `thermo` command line. Debian 12+/Ubu
 | `/usr/libexec/thermo/thermod` | the daemon |
 | `/usr/lib/systemd/system/thermo.service` | the daemon's unit (enabled and started on install) |
 | `/usr/lib/systemd/system/thermo-update.path`, `thermo-update.service` | the remote-update trigger and the root oneshot it may start |
-| `/usr/lib/systemd/system/thermo-update-recover.service`, `.timer` | recovers an interrupted update at boot, every 5 min and when the update unit fails (enabled on install) |
+| `/etc/systemd/system/thermo-recover.service`, `.timer` | written by the updater (not package files) only while an update is unfinished: recover it at boot, every 5 min and when the update unit fails |
 | `/usr/lib/sysusers.d/thermo.conf` | the system user and group `thermo` |
 | `/usr/share/thermo/keys/UpdatePublicKeys.txt` | the update trust anchor (package-managed) |
 | `/usr/share/thermo/update-feed.txt` | the default feed: `Config/UpdateFeedURL.txt` + `/linux/` |
@@ -118,7 +118,8 @@ history and your `update.conf`).
 ## Remove
 
 ```sh
-sudo apt remove thermo     # stops and disables the units; keeps /var/lib/thermo, the user, update.conf
+sudo apt remove thermo     # stops and disables the units; keeps /var/lib/thermo, the user, update.conf;
+                           # cancels a pending update recovery (it would otherwise reinstall the package)
 sudo apt purge thermo      # also removes /var/lib/thermo, /var/lib/thermo-update, /etc/thermo, the user and group
 ```
 

@@ -1132,12 +1132,30 @@ anything, the root updater
 2. writes `/var/lib/thermo-update/recovery-needed` durably (run id).
 
 The marker is removed only when the journal is terminal **and** its policy is saved.
-`thermo-update-recover.service` (root oneshot, `ConditionPathExists=` the marker,
-`ConditionFileIsExecutable=` the runner) runs `thermo-recover update _recover`:
 
-* at boot and every 5 minutes (`thermo-update-recover.timer`; without the marker the conditions
-  fail and no process starts);
+**Registration owned by the updater, not by the package** (review round 2, finding 8). Before the
+marker, the updater writes `/etc/systemd/system/thermo-recover.service` and
+`thermo-recover.timer`, links the timer into `timers.target.wants`, reloads systemd and starts the
+timer; it removes them again together with the marker. They are not dpkg files, so nothing a
+transaction does to the package — the downgrade fallback's `dpkg --remove`, or installing an
+older package that predates them — can delete them. `thermo-recover.service` (root oneshot,
+`ConditionPathExists=` the marker, `ConditionFileIsExecutable=` the runner) runs
+`thermo-recover update _recover`:
+
+* at boot (`OnBootSec=1min`) and every 5 minutes (`thermo-recover.timer`; without the marker the
+  conditions fail and no process starts);
 * at once when `thermo-update.service` (a remote request's run) fails or is killed (`OnFailure=`).
+
+The runner ignores SIGTERM while it works, so a shutdown waits for a running recovery (the
+health check is bounded by 60 s); a recovery interrupted anyway is simply continued at the next boot.
+
+**Deliberate removal cancels, a transaction's removal does not.** The updater runs dpkg with
+`THERMO_UPDATE_TRANSACTION=1`, which the maintainer scripts see: such a `prerm remove` leaves the
+recovery alone. A deliberate `apt remove`/`purge` (`prerm remove` without it) takes the update lock
+(`flock`, waiting up to 20 minutes for a running update or recovery), removes the marker, sets a
+pending journal aside as `journal.cancelled.json` and removes the recovery units, so nothing
+reinstalls the package afterwards; purge removes all of `/var/lib/thermo-update`. Packages up to
+round 1 shipped `thermo-update-recover.{service,timer}`; the postinst removes their enablement.
 
 A transaction writes its journal before its first effect, so a marker **without** a journal file (a
 crash between the two) means nothing was changed: recovery clears it. A journal that exists but
@@ -1227,15 +1245,20 @@ user (11, nothing changed).
 
 Round 1 cases (`Reports/ports/review-phase4-linux-sol.md`): an update interrupted after `install`
 and after `undo-install`, with the new daemon and the new CLI both unable to run, recovered only by
-running the shipped `thermo-update-recover.service`'s own `ExecStart` (mapped into the simulation
-root) once its conditions hold — the "boot" — and a remote request meanwhile answered `busy`, not
+running the recovery service's own `ExecStart` (mapped into the simulation root) once its
+conditions hold — the "boot" — and a remote request meanwhile answered `busy`, not
 `upToDate`; a crash between the terminal journal and the policy write, after a failed health check
 and after a manual rollback, and a failed policy write, each keeping the quarantine; a damaged
 retained rollback package repaired from the feed before an unhealthy update that then rolls back
 (13); an unreadable, oversized, non-UTF-8 or invalid-valued `update.conf` refusing remote requests,
 and `--unattended` honouring `remote-updates = no` while a manual apply still installs. The wrapper
 builds the real `thermo` CLI (`THERMO_SIM_CLI`) and installs it into every simulation root, so the
-recovery runner is the real binary.
+recovery runner is the real binary. Round 2 cases: an orphan marker (crash after it, before the
+first journal) cleared by the entry point, corrupt and unreadable journals keeping it; recovery with
+an invalid default or `update.conf` feed; and a rollback whose target refuses the downgrade (fixture
+file `usr/share/thermo/sim-refuses-downgrade`), crashed right after the uninstall fallback removed
+the package's CLI and daemon, recovered at "boot" from the updater's own units in the simulation
+root's `/etc/systemd/system` (the boot cases now read those generated units, not package files).
 
 Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
 `exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now
