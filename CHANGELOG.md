@@ -66,6 +66,9 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   setup goes). The setup pages are now Welcome → Install (one required feature).
 - `THERMO_CONFIG_ROOT=<dir>` also isolates the app (settings, `thermo.log`, Sharing, History), as it
   does for the CLI, so a development build runs next to an installed Thermo.
+- **Review round 1 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-sol.md`):
+  - The process menu and remote quit also refuse the updater's own processes
+    (`thermo-update-recover.exe`, `thermo-update-runner-<run>.exe`), like the service (finding 3).
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
   a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,

@@ -274,9 +274,12 @@ pub fn start_runner(req: RunRequest) -> Result<(), String> {
 /// SYSTEM-only store) to `bin\thermo-update-runner-<run>.exe`, writes the request and starts it.
 pub fn spawn_runner(l: &Layout, exe: &std::path::Path, req: RunRequest) -> Result<(), String> {
     write_json(&l.run_request(&req.run_id), &req).map_err(|e| e.to_string())?;
-    let copy = l
-        .bin()
-        .join(format!("thermo-update-runner-{}.exe", req.run_id));
+    // The name the process menu refuses as Thermo itself (`process_control::RUNNER_PREFIX`).
+    let copy = l.bin().join(format!(
+        "{}{}.exe",
+        thermo_core::process_control::RUNNER_PREFIX,
+        req.run_id
+    ));
     std::fs::copy(exe, &copy).map_err(|e| format!("copy the runner: {e}"))?;
     // The protected recovery entry point (kept current; in use = the running copy stays).
     let entry = l.bin().join(super::layout::RECOVER_EXE);

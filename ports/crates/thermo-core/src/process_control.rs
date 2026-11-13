@@ -15,7 +15,8 @@
 //! `Registry`, `Secure System`, `Memory Compression`, `smss.exe`, `csrss.exe`, `wininit.exe`,
 //! `winlogon.exe`, `services.exe`, `lsass.exe`, `LsaIso.exe`, `dwm.exe`, `fontdrvhost.exe` — and
 //! Thermo itself: the app (`Thermo.exe`, `thermo-app.exe` in a dev build, also the `thermo.exe` CLI,
-//! same name) and the `ThermoCollector` service (`thermo-service.exe`). Names compare without case and
+//! same name), the `ThermoCollector` service (`thermo-service.exe`) and the updater's copies of it
+//! (`thermo-update-recover.exe`, `thermo-update-runner-<run id>.exe`). Names compare without case and
 //! with or without `.exe`, as Windows does.
 
 use crate::update_plan::HostPlatform;
@@ -61,8 +62,24 @@ pub const PROTECTED_WINDOWS: [&str; 15] = [
     "dwm.exe",
     "fontdrvhost.exe",
 ];
-/// Thermo's own processes on Windows (refused like the Mac refuses Thermo itself).
-pub const THERMO_WINDOWS: [&str; 3] = ["Thermo.exe", "thermo-app.exe", "thermo-service.exe"];
+/// Thermo's own processes on Windows (refused like the Mac refuses Thermo itself), and the updater's
+/// protected recovery entry point (a copy of `thermo-service.exe`, `update::layout::RECOVER_EXE`).
+pub const THERMO_WINDOWS: [&str; 4] = [
+    "Thermo.exe",
+    "thermo-app.exe",
+    "thermo-service.exe",
+    "thermo-update-recover.exe",
+];
+/// The updater's per-transaction runner copies: `thermo-update-runner-<run id>.exe`
+/// (`update::service::spawn_runner`), run id = 1–64 ASCII letters, digits or `-`
+/// (`update::fsutil::valid_run_id`). Matched exactly, never as a substring.
+pub const RUNNER_PREFIX: &str = "thermo-update-runner-";
+
+fn is_runner(windows_name: &str) -> bool {
+    windows_name.strip_prefix(RUNNER_PREFIX).is_some_and(|id| {
+        (1..=64).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    })
+}
 
 fn windows_name(name: &str) -> String {
     let n = name.trim().to_lowercase();
@@ -81,11 +98,12 @@ pub fn is_protected(platform: HostPlatform, name: &str) -> bool {
     }
 }
 
-/// Whether `name` is a Thermo process on Windows.
+/// Whether `name` is a Thermo process on Windows (the app, the service, the updater's runner and
+/// recovery copies).
 pub fn is_thermo(platform: HostPlatform, name: &str) -> bool {
     platform == HostPlatform::Windows && {
         let n = windows_name(name);
-        THERMO_WINDOWS.iter().any(|p| windows_name(p) == n)
+        THERMO_WINDOWS.iter().any(|p| windows_name(p) == n) || is_runner(&n)
     }
 }
 
@@ -497,6 +515,48 @@ mod tests {
             refusal(300, BIRTH, "application", "dwm.exe", -1, HostPlatform::Mac),
             None
         );
+    }
+
+    /// Review round 1, finding 3: the updater's runner copies (`thermo-update-runner-<run>.exe`) and
+    /// the recovery entry point (`thermo-update-recover.exe`) are Thermo too; names that only look
+    /// alike are not.
+    #[test]
+    fn updater_runner_and_recovery_are_thermo() {
+        for name in [
+            "thermo-update-recover.exe",
+            "THERMO-UPDATE-RECOVER.EXE",
+            "thermo-update-recover",
+            "thermo-update-runner-0f8e6c3a-5b1d-4c2e-9a7f-112233445566.exe",
+            "Thermo-Update-Runner-RUN1.EXE",
+            "thermo-update-runner-abc",
+        ] {
+            assert_eq!(
+                refusal(4242, BIRTH, "application", name, 100, W),
+                Some(Refusal::Thermo),
+                "{name}"
+            );
+            let r = SignalRequest::new(4242, BIRTH, ProcessAction::ForceQuit);
+            let t = target(Some(BIRTH), Some(ME), name);
+            assert_eq!(
+                decide(&r, true, 100, ME, &t, W),
+                Some(SignalState::Refused),
+                "{name}"
+            );
+        }
+        for name in [
+            "thermo-update-runner-.exe",
+            "thermo-update-runner-a b.exe",
+            "thermo-update-runner-a_b.exe",
+            &format!("thermo-update-runner-{}.exe", "a".repeat(65)),
+            "my-thermo-update-runner-1.exe",
+            "thermo-update-recover2.exe",
+        ] {
+            assert_eq!(
+                refusal(4242, BIRTH, "application", name, 100, W),
+                None,
+                "{name}"
+            );
+        }
     }
 
     #[test]

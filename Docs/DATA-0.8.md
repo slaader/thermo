@@ -43,7 +43,9 @@ value as `OwnerIdentity.birth` of its snapshots) equals `birth`; `refused` for t
 (`System`, `Idle`/`System Idle Process`, `Registry`, `Secure System`, `Memory Compression`, `smss.exe`,
 `csrss.exe`, `wininit.exe`, `winlogon.exe`, `services.exe`, `lsass.exe`, `LsaIso.exe`, `dwm.exe`,
 `fontdrvhost.exe`, names compared without case and with or without `.exe`) and Thermo itself (the app's
-PID, `Thermo.exe`, the `thermo.exe` CLI, `thermo-service.exe` = ThermoCollector); `notOwned` unless the
+PID, `Thermo.exe`, the `thermo.exe` CLI, `thermo-service.exe` = ThermoCollector, and the updater's copies
+of it, `thermo-update-recover.exe` and `thermo-update-runner-<run id>.exe` with a run id of 1–64 ASCII
+letters, digits or `-`); `notOwned` unless the
 process token's user SID is the app's own. Then `quit` posts `WM_CLOSE` to the process's visible, unowned
 top-level windows (what Task Manager's End task tries first; the app may ask to save), and `forceQuit`
 calls `TerminateProcess`, both on a handle opened and checked for the creation time first. A process with

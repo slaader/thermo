@@ -273,6 +273,25 @@ fn is_reparse(_m: &std::fs::Metadata) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// Review round 1, finding 3: the process menu (local, remote, elevated helper) refuses the
+    /// updater's recovery copy and every runner name it generates as Thermo itself.
+    #[test]
+    fn updater_executables_are_protected_by_the_process_menu() {
+        use thermo_core::process_control::{is_thermo, RUNNER_PREFIX};
+        use thermo_core::update_plan::HostPlatform::Windows;
+        assert!(is_thermo(Windows, RECOVER_EXE));
+        assert!(is_thermo(Windows, SERVICE_EXE));
+        for _ in 0..8 {
+            let id = super::super::fsutil::new_run_id();
+            assert!(super::super::fsutil::valid_run_id(&id));
+            assert!(
+                is_thermo(Windows, &format!("{RUNNER_PREFIX}{id}.exe")),
+                "{id}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
