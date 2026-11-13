@@ -31,6 +31,28 @@ Thermo; at most 5 requests per 10 s per Mac (`busy`). An app gets `NSRunningAppl
 older than 0.17 (build 119) drops the connection on the unknown type, so the client asks only a Mac
 (`HostInfo.os`) whose `ready` reported build ≥ 119 (`RemoteProcessControl.supported`).
 
+**Thermo for Windows answers `signal` from build 121** (`RemoteProcessControl.minimumPortBuild` /
+`thermo_core::process_control::MINIMUM_PORT_BUILD`, the first shared build with the handler; 0.17.1 =
+build 120 drops the connection like an old Mac). Thermo for Linux has no handler and is never asked. The
+asked PC applies the same order (`process_control::decide`): `disabled` unless Settings → General →
+"Moje ostatní počítače tu smí ukončovat moje procesy" (`remoteProcessControl` in the app's
+`settings.json`, off by default); `gone` unless the PID's creation time (FILETIME → Unix µs, the same
+value as `OwnerIdentity.birth` of its snapshots) equals `birth`; `refused` for the processes Windows needs
+(`System`, `Idle`/`System Idle Process`, `Registry`, `Secure System`, `Memory Compression`, `smss.exe`,
+`csrss.exe`, `wininit.exe`, `winlogon.exe`, `services.exe`, `lsass.exe`, `LsaIso.exe`, `dwm.exe`,
+`fontdrvhost.exe`, names compared without case and with or without `.exe`) and Thermo itself (the app's
+PID, `Thermo.exe`, the `thermo.exe` CLI, `thermo-service.exe` = ThermoCollector); `notOwned` unless the
+process token's user SID is the app's own. Then `quit` posts `WM_CLOSE` to the process's visible, unowned
+top-level windows (what Task Manager's End task tries first; the app may ask to save), and `forceQuit`
+calls `TerminateProcess`, both on a handle opened and checked for the creation time first. A process with
+no such window is **not** force-ended instead: the reply is the Windows-only state **`noWindow`** with a
+`message` ("… has no window to close, so it was not quit; Force Quit ends it"), which a Mac shows as is
+(an unknown `SignalReply.state` is shown through `message`, by design). An elevated process of the same
+user is answered `failed` ("Windows refused: it runs as administrator there"), since nobody can approve a
+UAC prompt remotely. At most 5 requests per 10 s (`busy`); each is logged in the app's `thermo.log`, and
+one that was carried out is shown in its dashboard banner. A Windows app asks a Mac from build 119 and a
+Windows PC from build 121 ("End Task on <host>…" / "Force End on <host>…").
+
 | New Snapshot field | Type / unit | Meaning / update |
 | --- | --- | --- |
 | `gpuConsumers` | `[GPUConsumer]` | Positive GPU-time consumers for the selected window, sorted descending. Driver scans nominally 1 Hz, sample-and-hold between scans. |

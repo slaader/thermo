@@ -8,6 +8,40 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 ## [Unreleased]
 
 ### Windows port (not yet released)
+- **The Mac's 0.16–0.17.1 features on Windows** (`Reports/ports/phase4-windows-parity.md`):
+  - **Update center**: the new update icon in the main window's title bar (also the tray item and
+    Settings → Updates / Hosts → **Update Computers…**) lists this PC and every paired host with its
+    version, ticks the ones behind the feed and updates them with **Update / Update Selected (n) /
+    Update All (n)**: other hosts first, this PC last through the Windows updater, each line with its
+    progress and "updated to …" once the host is back. Builds are compared only within one platform's
+    feed: from Windows a Mac "checks its own update feed" (offered, not ticked). Replaces the Yes/No box.
+  - **Right-click menu in the process table**: Show Details… (path, parent, user, start time and
+    uptime, command line, threads, total CPU time, memory), Highlight / Show All Processes, Copy (name,
+    PID, path, command line), Open File Location, Bring to Front (windowed apps), End Task… (asks the
+    app's windows to close, as Task Manager does first), Force End…, Suspend… / Resume, with the Mac's
+    confirmations and a "still running after 4 s" note. Every action checks that the PID still has the
+    creation time of the row. A process of another user or an elevated one is offered only through the
+    UAC prompt (an elevated `Thermo.exe --process-action …` that checks the creation time again); the
+    ThermoCollector service is never used for it. Processes Windows needs (System, Registry, smss, csrss,
+    wininit, winlogon, services, lsass, LsaIso, dwm, fontdrvhost, …) and Thermo are never offered.
+  - **Quit a process on another computer**: **End Task on <host>… / Force End on <host>…** for a Mac
+    from 0.17 (build 119) and a Windows PC from build 121. A PC answers only if Settings → General →
+    **Let my other computers quit my processes here** is on (off by default), and only for its user's
+    own, non-elevated processes; a process without a window is not ended by End Task (reply `noWindow`).
+    Logged in `thermo.log` and shown in the asked PC's banner. The Mac's gate accepts Windows from build
+    121 (`RemoteProcessControl.minimumPortBuild`), and the Mac's update plan compares builds only within
+    the local platform (no change on a Mac).
+  - Wording: "computers" for anything that covers every paired host.
+- **Thermo no longer ships or runs the PawnIO driver setup.** The MSI's optional "PawnIO" feature
+  (`INSTALLPAWNIO`, `ADDLOCAL=PawnIO`, the bundled `PawnIO_setup.exe` and its install hook) is gone:
+  Thermo does not redistribute or run third-party driver installers; the user installs PawnIO from its
+  own site, <https://pawnio.eu> (as its author asks). The installer's last page and the main window's
+  CPU card (*Temperature: install PawnIO ↗*, a link) say so when the driver is missing; Thermo picks it
+  up within 30 s, without a restart. The signed PawnIO modules Thermo loads into the driver are still
+  installed. An upgrade from a build with the feature keeps an installed PawnIO (only the old copy of the
+  setup goes). The setup pages are now Welcome → Install (one required feature).
+- `THERMO_CONFIG_ROOT=<dir>` also isolates the app (settings, `thermo.log`, Sharing, History), as it
+  does for the CLI, so a development build runs next to an installed Thermo.
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
   a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,

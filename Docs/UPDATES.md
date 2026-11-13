@@ -921,15 +921,29 @@ pid still runs and still answers; restarted apps are still alive. Any failure �
 
 ### App (Windows)
 
-Tray menu **Zkontrolovat aktualizace… / Aktualizovat na …** and Settings → Updates → the same
-button: check now; a newer build is installed only after **Ano** in a confirmation box, and only
-the build (and SHA-256) that box showed: if the feed offers another one by then, nothing is installed
-and the user is told to check again (the scheduled and remote installs likewise install exactly the
-build their own check found); otherwise a
-brief message (up to date / the refusal reason). Settings → Updates also has "Instalovat nové verze
+**Update center (since build 121, the Mac's 0.16 semantics).** The update icon at the right of the
+main window's title bar (a dot while a newer version is known), the tray menu item **Zkontrolovat
+aktualizace… / Aktualizovat na …**, Settings → Updates → the same button and Settings → Hosts →
+**Aktualizovat počítače… / Update Computers…** open the update center (`ports/app/src-tauri/src/center.rs`,
+plan in `thermo_core::update_plan`, page `ports/app/ui/src/center.ts`): a panel under the icon (the main
+window opens first). It checks this PC's feed (`<feed>/windows/`) and lists this PC and every paired
+host with its Thermo version, exactly as the Mac table above, with one difference that follows from the
+per-platform feeds: **only a host of the same platform is compared with the feed**. On Windows another
+Windows host is "available"/"up to date" against `windows/`, while a Mac (or Linux) host reads its own
+feed, so it is listed as "Thermo for Mac · checks its own update feed", selectable but not ticked (the
+Mac's `UpdatePlan.peer` takes the local platform too, default Mac, unchanged there). The button reads
+**Update / Update Selected (n) / Update All (n)** (All = every host that needs it). A round asks the
+ticked hosts first (share request `update`, 45 s, "asking…" then the reply), then installs on this PC
+through the Windows updater, only the build and SHA-256 its own check found, after which the service
+quits and restarts the app. A host that answered `started` turns into "updated to X" once it
+reconnects with a newer build (kept 10 minutes across reopening). The panel refreshes once a second.
+It replaces the Yes/No message box for this PC. Before build 121 the check asked **Ano** in a
+confirmation box for this PC alone.
+
+Settings → Updates also has "Instalovat nové verze
 automaticky" (`autoUpdate`, off; the scheduled check 2 minutes after start and every 4 hours then
 installs without asking, `gui: unattended install of … (automatic)`), "Moje ostatní počítače tu smí
-spustit aktualizaci" (`remoteUpdates`, on) and the feed URL. "Update All Macs" from a Mac or another
+spustit aktualizaci" (`remoteUpdates`, on) and the feed URL. The update center of a Mac or another
 PC is answered with the Mac's `UpdateReply` states (`started`, `upToDate`, `busy`, `refused`,
 `disabled`, `unconfigured`, `failed`); the share server answers at most one request per 20 s. The
 restarted app (`--after-update <run>`) reopens its main window when the reopen mark says it was open

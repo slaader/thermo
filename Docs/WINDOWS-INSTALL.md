@@ -20,21 +20,23 @@ prompt). The MSI is not code-signed yet, so SmartScreen warns on first run (see
   machine without it, installation, the service, the CLI, sharing and the tray icons still work; opening a
   window fails and `thermo.log` records the WebView2 error. Fix: install the Evergreen WebView2 Runtime
   from Microsoft (<https://developer.microsoft.com/microsoft-edge/webview2/>), no reinstall of Thermo needed.
-* PawnIO only for CPU temperatures (optional feature below).
+* **PawnIO**, only for CPU temperatures and fans: a free, open-source, signed driver that **you install
+  yourself** from <https://pawnio.eu> (its author asks that users be sent there). Thermo neither ships nor
+  runs its setup (since build 121; see "CPU temperature and PawnIO" below).
 
 ## Install
 
-Double-click the MSI: *Welcome → Features → Install → Finish*. The feature page has one optional item,
-**Teploty CPU a ventilátory (nainstaluje ovladač PawnIO)**, off by default. *Spustit Thermo* on the last
-page (on by default) starts the app as you. The install location is fixed to `%ProgramFiles%\Thermo`.
+Double-click the MSI: *Welcome → Install → Finish* (one required feature, so no feature page). The last
+page says, in Czech and English, that CPU temperature and fans need the PawnIO driver from
+<https://pawnio.eu> and that Thermo picks it up within 30 s of its installation, without a restart.
+*Spustit Thermo* on that page (on by default) starts the app as you. The install location is fixed to
+`%ProgramFiles%\Thermo`.
 
 Silent: `msiexec /i Thermo_<version>_x64.msi /qn [/l*v install.log]`. A silent install never starts the
 app. Properties:
 
 | Property | Effect |
 | --- | --- |
-| `INSTALLPAWNIO=1` | also select the PawnIO feature (first install, upgrade, or an installed product) |
-| `ADDLOCAL=PawnIO` | the same in plain MSI terms; `REMOVE=PawnIO` deselects it (PawnIO itself stays) |
 | `PURGE=1` | with `/x`: also delete logs and the uninstalling user's data (below) |
 | `THERMO_UPDATE=1`, `THERMO_KEEP_GROUP=1` | set by the updater's msiexec (phase 3b). With `/x` (its downgrade fallback: uninstall, then install the older build) the group and its members, the firewall rule, login items and logs are **kept** and `PURGE` is ignored; a failed install during an update does not delete them in rollback. A plain uninstall removes them as listed below |
 | `WIXUI_EXITDIALOGOPTIONALCHECKBOX=0` | interactive install: *Spustit Thermo* unticked |
@@ -48,7 +50,7 @@ app. Properties:
 | `%ProgramFiles%\Thermo\bin\thermo.exe` | the CLI, in its own folder: `thermo.exe` and `Thermo.exe` are the same name on NTFS | yes |
 | system `PATH` += `%ProgramFiles%\Thermo\bin\` | new shells and new SSH sessions see `thermo` | yes |
 | `%ProgramFiles%\Thermo\keys\UpdatePublicKeys.txt` | the trusted Ed25519 update keys = `Config/UpdatePublicKeys.txt`. Program Files ACL by inheritance: SYSTEM, Administrators and TrustedInstaller full, Users read (verified with `icacls`) | yes |
-| `%ProgramFiles%\Thermo\pawnio\` | `AMDFamily17.bin`, `IntelMSR.bin` (signed PawnIO modules, SHA-256 pinned in thermo-sys), `COPYING`, `README.md`; with the PawnIO feature also `PawnIO_setup.exe` | yes |
+| `%ProgramFiles%\Thermo\pawnio\` | `AMDFamily17.bin`, `IntelMSR.bin` (signed PawnIO modules that the service loads into the driver, SHA-256 pinned in thermo-sys; not a driver), `COPYING`, `README.md` | yes |
 | `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` | in `%ProgramFiles%\Thermo` | yes |
 | Service **ThermoCollector** ("Thermo Collector") | LocalSystem, automatic start, own process. Recovery: restart after 5 s, 30 s, 2 min; failure count reset after 1 day; also on a non-crash error exit (`sc qfailure`, `sc qfailureflag`) | yes (stopped and deleted) |
 | Local group **Thermo Users** | created if missing; the installing user is added on a first install. Marker `HKLM\SOFTWARE\Thermo\Installer\CreatedGroup=1` when the installer created it | only if the installer created it |
@@ -56,7 +58,6 @@ app. Properties:
 | `HKLM\SOFTWARE\Thermo` | `InstallDir`, `Version`, `Build`, `ProductVersion`, `StartMenuShortcut` | yes |
 | Start menu `Thermo` | all users (`%ProgramData%\Microsoft\Windows\Start Menu\Programs\Thermo.lnk`); keypath marker `HKCU\Software\Thermo\Installer` of the installing account | yes |
 | `%ProgramData%\Thermo\Logs\thermo-service.log` | the service log (rotated to `.log.1` at 4 MiB). The service owns both folders: owner Administrators, protected DACL SYSTEM + Administrators full, Users read | only with `PURGE=1` |
-| PawnIO driver (optional feature) | the official `PawnIO_setup.exe` 2.2.0, run `-install -silent` only after its pinned SHA-256 and a valid Authenticode signature are checked, and only if PawnIO ≥ 2.2.0 is not installed yet | **never** (other monitoring tools share it). Remove it yourself: `"C:\Program Files\PawnIO\uninstall.exe" -uninstall -silent` |
 
 Written by the app, per user (not by the installer):
 
@@ -94,7 +95,23 @@ the firewall rule, user data and settings stay (the uninstall hook skips an upgr
 running on its old image and reconnects to the new service within 10 s; it runs the new build after its
 next start (the phase-3b updater restarts it). An older build is refused (*Je nainstalována novější verze
 Thermo…*); rollback is the updater's job. Re-installing the same build replaces it (`AllowSameVersionUpgrades`).
-Feature choices carry over (PawnIO stays selected).
+An upgrade from a build up to 0.17.1 (build 120), which had the optional PawnIO feature, removes that
+build's copy of `PawnIO_setup.exe` with the old product and nothing else: an installed PawnIO stays
+installed and working (it was never Thermo's to remove).
+
+## CPU temperature and PawnIO
+
+Ryzen (and Intel) CPUs report their temperature on Windows only through a kernel driver. Thermo uses the
+signed PawnIO driver through its documented device interface and its own signed modules
+(`%ProgramFiles%\Thermo\pawnio\`). Since build 121 Thermo **does not redistribute or run third-party
+driver installers**: earlier MSIs carried `PawnIO_setup.exe` as an optional feature, now the user installs
+PawnIO from its own site, <https://pawnio.eu>, which is also what its author asks for. Without it the
+main window's CPU card shows *Teplota: nainstaluj PawnIO ↗* / *Temperature: install PawnIO ↗* (a link to
+that site) instead of a bare "— °C", and the tray flyout says *CPU: needs the PawnIO driver (pawnio.eu)*.
+Other reasons (an unsupported CPU, no ThermoCollector service, a refused module) keep their own wording.
+The service retries a missing driver every 30 s, so the temperature appears within about 30 s after
+PawnIO is installed, without restarting Thermo or Windows. To remove PawnIO: its own uninstaller,
+`"C:\Program Files\PawnIO\uninstall.exe" -uninstall -silent`.
 
 ### Versions
 
@@ -139,8 +156,8 @@ The C runtime is linked statically (see Prerequisites); the script refuses to ru
 executables before it writes the MSI.
 
 It builds the service and the CLI in `ports\target\installer\cargo` (not `target\release`, where Tauri's
-`Thermo.exe` would overwrite `thermo.exe`), stages the payload, downloads and verifies `PawnIO_setup.exe`
-(pin in `thermo-service/src/install.rs`), writes `THIRD-PARTY-NOTICES.txt` from `cargo tree`, checks the
+`Thermo.exe` would overwrite `thermo.exe`), stages the payload (with the PawnIO modules from `ports/third_party/pawnio-modules`, no
+driver setup), writes `THIRD-PARTY-NOTICES.txt` from `cargo tree`, checks the
 staged CLI reports the Config version/build, runs `tauri build` with the custom WiX template
 (`ports/installer/wix/main.wxs`) and fragment (`thermo.wxs`), runs ICE validation (`smoke.exe`) and
 prints the SHA-256 of `ports\target\installer\Thermo_<version>_x64.msi`. A plain `npx tauri build` stops
@@ -153,7 +170,7 @@ with a message pointing here; `npx tauri build --no-bundle` builds the app alone
 | anything | `thermo doctor` (exit 1 on a failing check, each with a fix) and `thermo status` |
 | `Thermo Users group` fails | not a member: `net localgroup "Thermo Users" %USERNAME% /add`, then sign out and in; "after it signed in": just sign out and in |
 | collector not running | `%ProgramData%\Thermo\Logs\thermo-service.log`; `sc query ThermoCollector`; "refusing to start: local group … not found" = reinstall |
-| no CPU temperature | the service log's `CPU temperature …` line at start says why (PawnIO missing, unsupported CPU, …); install the PawnIO feature |
+| no CPU temperature | the service log's `CPU temperature …` line at start says why (PawnIO missing, unsupported CPU, …). PawnIO missing (the CPU card links to it): install it from <https://pawnio.eu>; Thermo finds it within 30 s, no restart. `thermo doctor` shows the same reason |
 | `thermo` not found | open a new terminal/SSH session (PATH changes reach new sessions only) |
 | other PCs cannot connect | `thermo doctor` firewall check; sharing must be on in the app |
 | install fails | `msiexec /i … /l*v install.log`; the custom actions log their steps as `WixQuietExec64:` lines |
