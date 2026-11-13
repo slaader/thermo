@@ -67,6 +67,10 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
 - `THERMO_CONFIG_ROOT=<dir>` also isolates the app (settings, `thermo.log`, Sharing, History), as it
   does for the CLI, so a development build runs next to an installed Thermo.
 - **Review round 1 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-sol.md`):
+  - The UAC prompt of the process menu only ever starts the installed, administrator-protected
+    `%ProgramFiles%\Thermo\Thermo.exe`, and only from that copy: locations from HKLM, ACLs and links
+    checked first, a fixed working directory. A development or copied build no longer offers it
+    (finding 1, P1).
   - The process menu and remote quit also refuse the updater's own processes
     (`thermo-update-recover.exe`, `thermo-update-runner-<run>.exe`), like the service (finding 3).
   - Remote quit never reaches an elevated process of the same user, also when Thermo itself runs

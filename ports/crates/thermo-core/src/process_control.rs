@@ -107,6 +107,51 @@ pub fn is_thermo(platform: HostPlatform, name: &str) -> bool {
     }
 }
 
+/// Why a UAC prompt is not offered for the elevated helper (review round 1, finding 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElevationRefusal {
+    /// No `HKLM\SOFTWARE\Thermo\InstallDir` or Program Files location.
+    NotInstalled,
+    /// The registered install directory is not `<Program Files>\Thermo`.
+    NotInProgramFiles,
+    /// The running Thermo is not the installed copy (a development, portable or copied build).
+    NotTheInstalledCopy,
+}
+
+/// Lowercase, `/` → `\`, without the `\\?\` prefix or trailing separators; nothing is resolved, so
+/// a `..` never matches.
+fn windows_path(p: &str) -> String {
+    let s = p.trim().replace('/', "\\").to_lowercase();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    s.trim_end_matches('\\').to_string()
+}
+
+/// The executable a UAC prompt may start for the one-action elevated helper: only the installed
+/// `<Program Files>\Thermo\Thermo.exe`, and only when it is the copy that runs (`running_exe`,
+/// canonical). `install_dir` (`HKLM\SOFTWARE\Thermo\InstallDir`) and `program_files`
+/// (`HKLM\…\CurrentVersion\ProgramFilesDir`) come from keys only administrators can write; the
+/// caller still checks the files' ACLs before it launches the returned path.
+pub fn elevation_target(
+    running_exe: &str,
+    install_dir: Option<&str>,
+    program_files: Option<&str>,
+) -> Result<String, ElevationRefusal> {
+    let (Some(dir), Some(pf)) = (install_dir, program_files) else {
+        return Err(ElevationRefusal::NotInstalled);
+    };
+    let (dir_n, pf_n) = (windows_path(dir), windows_path(pf));
+    if pf_n.len() < 3 || dir_n != format!("{pf_n}\\thermo") {
+        return Err(ElevationRefusal::NotInProgramFiles);
+    }
+    if windows_path(running_exe) != format!("{dir_n}\\thermo.exe") {
+        return Err(ElevationRefusal::NotTheInstalledCopy);
+    }
+    Ok(format!(
+        "{}\\Thermo.exe",
+        dir.trim().trim_end_matches(['\\', '/'])
+    ))
+}
+
 /// Swift `ProcessControl.Refusal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -602,6 +647,54 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// Review round 1, finding 1: a UAC prompt only ever starts the installed, admin-protected
+    /// `<Program Files>\Thermo\Thermo.exe`, and only when that is the copy that runs.
+    #[test]
+    fn only_the_installed_copy_is_elevated() {
+        let pf = Some(r"C:\Program Files");
+        let dir = Some(r"C:\Program Files\Thermo\");
+        assert_eq!(
+            elevation_target(r"C:\Program Files\Thermo\Thermo.exe", dir, pf),
+            Ok(r"C:\Program Files\Thermo\Thermo.exe".to_string())
+        );
+        // Case, a verbatim prefix and separators do not matter.
+        assert!(elevation_target(r"\\?\c:\program files\thermo\THERMO.EXE", dir, pf).is_ok());
+        // A development, portable or copied Thermo is never elevated (it may be user-writable).
+        for running in [
+            r"D:\thermo-dev\p4\ports\target\release\Thermo.exe",
+            r"C:\Users\me\Downloads\Thermo.exe",
+            r"C:\Program Files\Thermo\bin\thermo.exe",
+            r"C:\Program Files\Thermo\Thermo.exe.old",
+        ] {
+            assert_eq!(
+                elevation_target(running, dir, pf),
+                Err(ElevationRefusal::NotTheInstalledCopy),
+                "{running}"
+            );
+        }
+        // The registered install directory must be <Program Files>\Thermo itself.
+        for install in [
+            r"C:\Users\me\Thermo",
+            r"C:\Program Files\Thermo\..\Evil",
+            r"C:\Program Files\Other",
+            r"\\server\share\Thermo",
+        ] {
+            assert_eq!(
+                elevation_target(r"C:\Users\me\Thermo\Thermo.exe", Some(install), pf),
+                Err(ElevationRefusal::NotInProgramFiles),
+                "{install}"
+            );
+        }
+        assert_eq!(
+            elevation_target(r"C:\Program Files\Thermo\Thermo.exe", None, pf),
+            Err(ElevationRefusal::NotInstalled)
+        );
+        assert_eq!(
+            elevation_target(r"C:\Program Files\Thermo\Thermo.exe", dir, None),
+            Err(ElevationRefusal::NotInstalled)
+        );
     }
 
     #[test]

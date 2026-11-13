@@ -123,6 +123,24 @@ major/minor ≤ 255, build ≤ 65535, so **ProductVersion = `major.minor.BUILD`*
 Thermo order. The semver patch is carried in `HKLM\SOFTWARE\Thermo\Version`; `thermo status` reports
 version and build from there.
 
+## Administrator actions in the process menu
+
+End Task, Force End, Suspend and Resume on a process of another user, or on an elevated one, go through
+a UAC prompt that starts **the installed `Thermo.exe` only** with exactly
+`--process-action <action> --pid <n> --birth <µs>`; it re-checks the process and acts once, then exits
+(review round 1, finding 1). Before it asks for approval the app requires that:
+
+* `HKLM\SOFTWARE\Thermo\InstallDir` is `<ProgramFilesDir>\Thermo` (both values from `HKLM`, which only
+  administrators can write; never from environment variables),
+* the running app **is** that `Thermo.exe` (a development, portable or copied build is never elevated
+  and says so: "administrator actions are only offered by the installed Thermo"),
+* `Thermo.exe`, `%ProgramFiles%\Thermo` and `%ProgramFiles%` are owned by SYSTEM, Administrators or
+  TrustedInstaller, give no one else a write right and are not links (the updater's `admin_only`
+  check of its trusted keys),
+
+and it starts that path with the install directory as working directory. The ThermoCollector service
+is never used for these actions.
+
 ## Uninstall
 
 *Settings → Apps → Thermo → Uninstall*, or `msiexec /x Thermo_<version>_x64.msi /qn` (add `PURGE=1` to

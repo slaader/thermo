@@ -12,8 +12,9 @@
 //! * [`Op::Suspend`] / [`Op::Resume`] = `NtSuspendProcess` / `NtResumeProcess`.
 //! * [`Failure::Denied`]: Windows refused (another user's, an elevated or a protected process, or
 //!   UIPI for windows of an elevated app). The app then offers the same action through a UAC prompt
-//!   ([`run_elevated`] starts `Thermo.exe --process-action …`, which checks the creation time again);
-//!   the ThermoCollector service is never used for it.
+//!   ([`run_elevated`] starts the installed, admin-protected `Thermo.exe --process-action …` — never
+//!   a development or copied build — which checks the creation time again); the ThermoCollector
+//!   service is never used for it.
 //!
 //! Nothing here decides *whether* to act; that is `thermo_core::process_control`.
 
@@ -633,16 +634,62 @@ pub enum Elevated {
 
 /// Starts `exe params` through the UAC prompt (`ShellExecuteExW` "runas", hidden window) and waits up
 /// to `timeout_ms` for it to exit. Blocks: call it off the UI thread.
-pub fn run_elevated(exe: &std::path::Path, params: &str, timeout_ms: u32) -> Elevated {
+/// `HKLM\SOFTWARE\Thermo\InstallDir` (written by the MSI) and
+/// `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\ProgramFilesDir`: keys only administrators can
+/// write, never the caller's environment (review round 1, finding 1).
+pub fn installed_locations() -> (Option<String>, Option<String>) {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    (
+        super::util::reg_string(HKEY_LOCAL_MACHINE, r"SOFTWARE\Thermo", "InstallDir"),
+        super::util::reg_string(
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+            "ProgramFilesDir",
+        ),
+    )
+}
+
+/// `ShellExecuteExW` may hand the call to shell extensions, which expect COM on the calling thread.
+struct Com(bool);
+
+impl Com {
+    fn init() -> Com {
+        use windows::Win32::System::Com::{
+            CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        };
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        Com(hr.is_ok())
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+/// `exe` must be the verified, admin-protected installed copy (the caller checks it); `dir` is its
+/// protected directory and becomes the working directory.
+pub fn run_elevated(
+    exe: &std::path::Path,
+    dir: &std::path::Path,
+    params: &str,
+    timeout_ms: u32,
+) -> Elevated {
+    let _com = Com::init();
     let verb = wide("runas");
     let file = wide(&exe.to_string_lossy());
     let args = wide(params);
+    let cwd = wide(&dir.to_string_lossy());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_UNICODE,
         lpVerb: PCWSTR(verb.as_ptr()),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(args.as_ptr()),
+        lpDirectory: PCWSTR(cwd.as_ptr()),
         nShow: SW_HIDE.0,
         ..Default::default()
     };
@@ -672,6 +719,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") || url.contains('"') || url.chars().any(char::is_whitespace) {
         return Err("not an https address".into());
     }
+    let _com = Com::init();
     let verb = wide("open");
     let file = wide(url);
     let mut info = SHELLEXECUTEINFOW {

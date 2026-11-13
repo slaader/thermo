@@ -241,31 +241,77 @@ pub async fn process_action_elevated(
     r
 }
 
+/// The executable a UAC prompt may start, or why none may (review round 1, finding 1): only the
+/// installed `<Program Files>\Thermo\Thermo.exe` (locations from admin-only registry keys), only
+/// when it is the copy that runs, and only if it, its directory and Program Files are owned by and
+/// writable only by SYSTEM, Administrators or TrustedInstaller and none is a link
+/// (`thermo_service::update::acl::admin_only`, the check the updater's trusted keys use).
+#[cfg(windows)]
+fn elevation_exe() -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    use pc::ElevationRefusal;
+    use std::path::PathBuf;
+    let running = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|e| format!("cannot find Thermo.exe: {e}"))?;
+    let (install, program_files) = thermo_sys::windows::control::installed_locations();
+    let exe = pc::elevation_target(
+        &running.to_string_lossy(),
+        install.as_deref(),
+        program_files.as_deref(),
+    )
+    .map_err(|r| match r {
+        ElevationRefusal::NotInstalled | ElevationRefusal::NotInProgramFiles => {
+            "administrator actions need Thermo installed in Program Files".to_string()
+        }
+        ElevationRefusal::NotTheInstalledCopy => {
+            "administrator actions are only offered by the installed Thermo, not by a development or copied build".to_string()
+        }
+    })?;
+    let exe = PathBuf::from(exe);
+    let dir = exe
+        .parent()
+        .map(PathBuf::from)
+        .ok_or("no install directory")?;
+    let pf = PathBuf::from(program_files.unwrap_or_default());
+    for p in [&exe, &dir, &pf] {
+        thermo_service::update::acl::admin_only(p, None)
+            .map_err(|e| format!("the installed Thermo is not protected: {e}"))?;
+    }
+    Ok((exe, dir))
+}
+
 #[cfg(windows)]
 fn act_elevated(pid: i64, birth: u64, a: ProcessAction) -> Value {
     use thermo_sys::windows::control::{self, Elevated};
     if !(2..=u32::MAX as i64).contains(&pid) || birth == 0 || birth >> 63 != 0 {
         return outcome("refused", None);
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return outcome("failed", Some("cannot find Thermo.exe".into()));
+    let (exe, dir) = match elevation_exe() {
+        Ok(x) => x,
+        Err(m) => return outcome("failed", Some(m)),
     };
     // Only numbers and a fixed word reach the command line.
     let params = format!("--process-action {} --pid {pid} --birth {birth}", a.raw());
-    match control::run_elevated(&exe, &params, ELEVATED_TIMEOUT_MS) {
+    match control::run_elevated(&exe, &dir, &params, ELEVATED_TIMEOUT_MS) {
         Elevated::Cancelled => outcome("cancelled", None),
         Elevated::Failed(m) => outcome("failed", Some(m)),
-        Elevated::Exit(code) => match code as i32 {
-            exit::DONE => outcome("done", None),
-            exit::GONE => outcome("gone", None),
-            exit::REFUSED => outcome("refused", None),
-            exit::NO_WINDOW => outcome("noWindow", None),
-            exit::DENIED => outcome(
-                "failed",
-                Some("Windows refuses it even to an administrator (a protected process)".into()),
-            ),
-            other => outcome("failed", Some(format!("exit {other}"))),
-        },
+        Elevated::Exit(code) => helper_outcome(code as i32),
+    }
+}
+
+/// What the page shows for the elevated helper's exit code.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn helper_outcome(code: i32) -> Value {
+    match code {
+        exit::DONE => outcome("done", None),
+        exit::GONE => outcome("gone", None),
+        exit::REFUSED => outcome("refused", None),
+        exit::NO_WINDOW => outcome("noWindow", None),
+        exit::DENIED => outcome(
+            "failed",
+            Some("Windows refuses it even to an administrator (a protected process)".into()),
+        ),
+        other => outcome("failed", Some(format!("exit {other}"))),
     }
 }
 
