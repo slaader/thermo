@@ -10,8 +10,8 @@ ping or SSH for the whole session (about 11:50–14:05). Every `cfg(windows)` li
 back end, the elevated helper, the asked-side handler, the Windows-only tests — is desk-checked against
 the `windows` 0.62.2 sources but has never been through `rustc` for `x86_64-pc-windows-msvc`. The MSI
 change, the upgrade with PawnIO 2.2.0 and every live PC test are pending; the runbook is at the end.
-Review rounds 1–3 are fixed (sections "Round 1 fixes" to "Round 3 fixes" at the end); their native
-checks are runbook steps 7–15, 16–22 and 23.
+Review rounds 1–4 are fixed (sections "Round 1 fixes" to "Round 4 fixes" at the end); their native
+checks are runbook steps 7–15, 16–22, 23 and 24–26.
 
 Scope: the Mac's update center (0.16), the process right-click menu (0.16), remote quit (0.17), the
 "computers" wording (0.17.1), and — added during the task — **Thermo no longer ships or runs the PawnIO
@@ -105,17 +105,15 @@ together. Thermo for Linux stays excluded until it has a handler.
 everything else (Update/Update Selected/Update All, remote first, this PC last, "updated to …" after a
 reconnect with a newer build, 10 minutes of "started" lines across a reopen) is the Mac's. This PC
 installs through the existing Windows updater (`updates::install`, exactly the build and SHA-256 its
-own check found); the service then quits and restarts the app. Since round 1 (finding 5) the round, the
-scheduled check and an inbound `update` request share one atomic reservation of the updater
-(`updates::reserve`), so nothing installs on this PC before the asked hosts answered. Since round 2
-(findings 8, 9) the reservation travels with the install until the run's result: a feed check never
-overwrites an install in progress, the center's own check reserves the updater (waits at most 60 s,
-then says so), and an inbound request uses the same monitored install, so an error or "nothing to
-install" releases it and a lost run is reconciled with the service. Since round 3 (finding 11) only
-evidence frees it: a lost answer to the install request is watched as the run it may have started
-(the client reports the run id), and after a look without a result only the service's answer "nothing
-running or pending" ends the reservation — unreadable settings, an unreachable or busy service keep it,
-without a retry limit.
+own check found); the service then quits and restarts the app. Since round 4 the ThermoCollector
+service is the only authority on "an update is running or pending here": its status counts its lock,
+a runner it started that has not published its result while its process lives (also before it took
+the lock) and its journal. A round starts only when the service answers that nothing runs or is
+pending; the app's guard (`updates::reserve`) only keeps the app's own round, scheduled check, inbound
+request and center check from overlapping and is held no longer than the round, or the check/`apply`
+call. So nothing installs on this PC before the asked hosts answered, nothing in the app can stay
+"busy", and a restart changes nothing (rounds 1–3 built up app-side ownership of runs instead; round 4
+removed it — see "Round 4 fixes").
 
 **PawnIO.** Thermo no longer redistributes or runs a third-party driver installer. The user installs
 PawnIO from <https://pawnio.eu> (the PawnIO.Modules wiki asks to send users there,
@@ -303,16 +301,16 @@ Native checks owed for review round 2 (`Reports/ports/review-phase4-windows-roun
     `Unreadable`): exit 9, no privilege enabled (Process Monitor shows no `AdjustTokenPrivileges`), the
     child untouched. Positive control: a test child with an ordinary name ends; negative: a running
     `thermo-update-runner-<run>.exe` in an update-simulation root is refused (exit 4) before any action.
-20. **Findings 8 and 9, on the real updater (simulation root, file:// feed).** (a) During a local
-    install, open the update center: it does not check, the install state stays "Updating", a round
-    and an inbound `update` answer busy until the service reports the run's result. (b) Hold another
-    operation longer than 60 s and open the center: "Not checked: …" instead of a check. (c) An inbound
-    `update` whose download fails (feed SHA-256 changed after the check) and one whose feed no longer
-    offers the build: the PC answers `started`, then shows the error / idles, and a second request or
-    a round is accepted. (d) A look for a started run's result that ends without one (dev build with
-    a short `RESULT_LOOK`): the updater stays owned while the service reports busy **and** while it
-    cannot be asked (stop the simulation service, which this test started), without a limit; once the
-    service answers idle with nothing pending, the state turns to an error and the updater is free.
+20. **Findings 8 and 9 (as redesigned in round 4), on the real updater (simulation root, file://
+    feed).** (a) During a local install, open the update center: the feed check does not overwrite
+    "Updating"; a round is refused with the service-busy text and an inbound `update` answers `busy`
+    for as long as `thermo update status` shows "Running now: yes" or "Pending recovery: yes", and no
+    longer. (b) Hold another operation of the app longer than 60 s and open the center: "Not checked:
+    …" instead of a check. (c) An inbound `update` whose download fails (feed SHA-256 changed after the
+    check) and one whose feed no longer offers the build: the PC answers `started`, then shows the
+    error / idles, and a second request or a round is accepted at once. (d) Stop the simulation service
+    (which this test started): a round is refused with the "cannot be asked" text naming the reason;
+    start it again: the next round starts — without restarting the app.
 21. **Diagnostics of the helper.** A failed `AdjustTokenPrivileges` (not `ERROR_NOT_ALL_ASSIGNED`)
     followed by `denied` is exit 7, not 8 (fault-injected dev build); exit codes 2–9 match
     `Docs/CLI.md`.
@@ -325,16 +323,33 @@ Native check owed for review round 3 (`Reports/ports/review-phase4-windows-round
 
 23. **Lost answer to the install request** (simulation root and simulation service only). In a debugger
     attached to the simulation service, break in `commit` after `start_runner` returned, before the
-    `Started` reply is written; let the runner start but break it too before its quit-app phase. Let
-    the app's request time out (60 s) or close its pipe. Expected: `thermo update apply` exits with the
-    unchanged code and says "the install request of run <id> was sent, so it may have started"; the app
-    stays "Updating", an inbound `update` answers `busy`, and a remote-only center round cannot
-    reserve. Resume the runner: the app quits for the install as usual, or (runner ended without
-    quitting it) shows the run's result and frees the updater. Repeat with the commit never processed
-    (break before `commit`, let the request time out, then end and restart the simulation service,
-    which this test started): the run is unknown, and once the service answers idle with nothing
-    pending the updater is free (after the client's 90 s "knows no run"). While the service is held
-    in the debugger it cannot be asked, so the updater must stay reserved.
+    `Started` reply is written; break the runner too, before its quit-app phase. Let the app's request
+    time out (60 s). Expected: `thermo update apply` exits with the unchanged code and says "the install
+    request of run <id> was sent, so it may have started"; the app shows that error and holds nothing;
+    `thermo update status` shows "Running now: yes"; a round is refused (service busy) and an inbound
+    `update` answers `busy`. Resume the runner: it quits the app for the install as usual (or ends
+    with its result), after which "Running now" is "no" and a round starts. Repeat with the commit
+    never processed (break before `commit`, let the request time out, end and restart the simulation
+    service): no runner exists, "Running now: no", and the next round starts at once.
+
+Native checks owed for review round 4 (`Reports/ports/review-phase4-windows-round4-sol.md`; simulation root
+and processes started for the test only):
+
+24. **A runner before its lock.** Break the simulation runner in `runner::main` before
+    `Lock::acquire_within` (or suspend that runner process, which the test started): `thermo update
+    status --json` has `"busy": true` ("Running now: yes"), a round is refused, an inbound `update`
+    answers `busy`, and a second `thermo update apply` exits 5. End that runner process without a
+    result: "Running now: no" (no journal was written), and the next round starts. Also break the
+    service in `spawn_runner` after the request was written: status answers busy (the start counter).
+25. **A pending journal.** A simulation install with `--test-inject crash-after:<point>` (the crash
+    cases of `Tools/test-update-sim-windows.ps1`) leaves the journal pending: "Pending recovery: yes",
+    rounds refused, `thermo update apply` recovers first; `thermo update status` as administrator
+    recovers it, after which a round starts.
+26. **Restart and launch recovery.** With the service busy (step 24) and with a pending journal and no
+    runner: quit and restart the app — the round is refused exactly as before the restart (nothing is
+    kept in the app); with pending and not busy the app's launch asks the service to recover, and
+    status shows "Running now: yes" until that recovery has finished. A normal `--after-update` start
+    after a successful install: the next round starts (nothing left busy).
 
 ## Open items
 
@@ -428,3 +443,101 @@ the four new tests); `cargo clippy --workspace --all-targets -- -D warnings`, `c
 **22 passed** (no Swift change); UI `tsc --noEmit` clean, `npm test` 5 passed. Windows: still not
 compiled or run (PC offline). This round's `cfg(windows)` changes — `client::Conn::upload`'s commit step
 and the installed-chain test — are desk-checked only; runbook steps 16, 20 (d) and 23 are owed.
+
+## Round 4 fixes
+
+Review: `Reports/ports/review-phase4-windows-round4-sol.md` (Codex GPT-6.1 Sol, cherry-picked as cf7ebb3):
+5 and 11 still partially closed, new 12 and 13, all P2. All three accepted, none disputed. As asked,
+this round does not add another layer of app-side ownership. It **replaces** it with the simplest design
+I can show is safe.
+
+**Why app-side ownership could not be completed.** Rounds 1–3 made the app's reservation follow an
+install until its result (watcher, reconciliation, evidence rules), and each review found another
+path around it. The reason is structural: the app is not the only one that starts update work on this
+PC. `thermo update apply` in a terminal, Thermo in another user's session, the service's own start
+(`on_start_once` recovers a pending journal) and an administrator's `thermo update status` all start
+runners that no app reservation ever covered. App memory also ends with the process (12). The
+ThermoCollector service, however, already serializes all of them: its update lock, its journal, and
+`recover_first` (busy = exit 5, pending = recovered first) in every `apply`. Only its *status answer*
+had a hole, a runner between commit and lock (11.1).
+
+**The design now.**
+
+1. **The service is the single authority.** `busy` = the update lock is held, a runner start is in
+   progress in the service, or a runner it started has not published its result while its process
+   (pid + creation time) lives — also before it takes the lock — or a run was handed to the SYSTEM
+   task less than 90 s ago. `pending` = the journal. Code: `update::activity::runner_in_flight`;
+   `spawn_runner` records every runner's identity in the existing `Accepted` marker. A request file
+   alone never counts, so a runner that died without a result does not keep the PC busy.
+2. **The app's guard is only an ordering guard for its own operations.** A round holds it until it
+   handed this PC's install to the service. The scheduled check, an inbound request and the center
+   check hold it until their check/`apply` call returned. It is never held longer, and it does not
+   survive a restart.
+3. **A round starts only on the service's answer** "nothing running or pending" (`begin_round`). The
+   center keeps its behaviour: others first, this PC last. Otherwise the panel says why: another
+   operation of this app, the service busy, or the service cannot be asked with the reason and what to
+   do. A build without a local updater (code 15) has nothing to wait for.
+4. **Scheduled and inbound updates** ask the service through `apply`/`status` and get busy from it.
+   The displayed state ("Updating", results) is display only.
+5. **Way out (13).** No app state can latch. "When this PC stays busy" in Docs/UPDATES.md is the
+   procedure, using commands that already exist: `thermo update status` (now with "Running now");
+   as administrator it recovers a pending transaction, even without the service. For exit 17/11,
+   start or repair the service. If the settings are unusable, fix the feed URL. No new command or exit
+   code was added.
+
+**Removed** (17a25bc):
+
+- the reservation's transfer into `install()`;
+- `watch_run` and its reconciliation (`RESULT_LOOK`, `RECONCILE_PAUSE`, the look loop);
+- `Applied::Uncertain` and `ClientError::uncertain_run` (the CLI keeps only the wording "may have
+  started");
+- the displayed state as an input to `reserve()`, `busy()` and `center_check`;
+- three tests of that machinery.
+
+**Added:**
+
+- `update::activity` (≈60 lines plus test);
+- the runner marker and start counter in `service.rs`;
+- "Running now" in `thermo update status`;
+- `begin_round` and `Refusal` with Czech/English texts;
+- `follow_run` (display only).
+
+`updates.rs` production code is about as long as before (731 → 743 lines, mostly the refusal texts).
+The lifecycle is what got simpler: nothing in the app outlives a call.
+
+| # | Finding / path the review flagged | Now | Test (macOS unless marked) | Commit |
+| --- | --- | --- | --- | --- |
+| 11.1 | idle status beside a runner before its lock | **Service:** that runner is `busy` (marker alive, or the start counter) until its result or its end | `activity::a_started_runner_is_activity_until_its_result_or_its_end` (did not compile first); Windows: runbook 24 | d370f74 |
+| 11.2 | a pending result ended the watcher (`Real::wait` dropped `pending`) | **Removed:** there is no watcher. `follow_run` only displays; the journal's `pending` refuses rounds | `a_round_starts_only_when_the_service_answers_idle` (busy covers `busy‖pending` from `Real::service`); runbook 25 | 17a25bc |
+| 11.3 | recover-first errors escaped as definite and released the updater | **Removed:** nothing is released on any apply outcome, because nothing is held past the call. The recovery runner is the service's lock/marker/journal | `nothing_in_the_app_outlives_its_operation` (Started, lost answer: the round is refused while the service says busy and starts once it answers idle, without a restart) | 17a25bc |
+| 12 | a fresh process starts free; launch recovery is not reserved | **Removed premise:** the app has nothing to restore. Every round asks the service (`begin_round`), and launch recovery is a service run that status counts | `a_round_starts_only_when_the_service_answers_idle` (the fixture is a fresh monitor: busy, settings unusable, unreachable, unasked → refused, nothing held; idle/absent → starts); runbook 26 | 17a25bc |
+| 13 | an indefinite reservation with no documented way out | **Removed:** no app latch exists. A refusal names its cause and remedy; Docs/UPDATES.md "When this PC stays busy" | `a_round_starts_only_when_the_service_answers_idle` (`Refusal::text` for every case), `what_a_status_answer_proves`; runbook 20 (d), 24–26 | 17a25bc, d370f74 |
+| 5 | competing local update during a round | this app's own: guard; any other: the service refuses a round while it runs or is pending, and refuses a second install | `a_center_round_reserves_the_updater` (adapted), the two tests above | 17a25bc |
+
+**Deliberately not covered, and why that is acceptable.** An install that *someone else* starts during
+a round (`thermo update` in a terminal, another user's Thermo) runs in the service, and its runner may
+quit this app like any install. No app-side mechanism ever covered those actors. Preventing it would
+need a service-side round lease, a protocol change. The round's own order is unaffected (it installs
+this PC last, through the service, which refuses while busy), and the asked hosts update on their own.
+
+**Behaviour change.** A remote-only round is now refused while this PC's service cannot be asked. In
+rounds 1–3 it ran, with this PC's line "Failed". This is the fail-closed reading of "unknown is not
+idle" from rounds 3–4. The panel says how to fix the service.
+
+Tests adapted to the new contract (same names, new assertions): `a_center_round_reserves_the_updater`
+(uses `begin_round`; the scheduled check does not even check during a round),
+`a_feed_check_never_clears_an_active_install` (display rule; guard free when `apply` returned),
+`the_center_check_reserves_and_gives_up_after_its_wait` (no display-state shortcut),
+`a_failed_inbound_update_releases_the_updater` (final state, nothing held). Removed with their code:
+`a_lost_run_is_reconciled_with_the_service`,
+`a_lost_install_answer_keeps_the_updater_until_the_run_resolves`,
+`only_a_verified_idle_service_frees_a_lost_run`.
+
+After round 4 on the Mac: `THERMO_REQUIRE_SWIFT=1 cargo test --workspace` **332 passed, 0 failed** (3
+tests removed with the code they tested, 3 added); `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo fmt --check`, `git diff --check` clean; `swift test --filter
+'ThermoCoreTests.(RemoteProcessControlTests|UpdatePlanTests|ProcessControlTests)'` **22 passed** (no Swift
+change); UI `tsc --noEmit` clean, `npm test` 5 passed. Windows: still not compiled or run (PC offline).
+This round's `cfg(windows)` changes are checked by hand only: the runner marker and start counter in
+`service.rs`, the `busy` expression in `status_info`, and the "Running now" row in the Windows
+`thermo update status`. Runbook steps 20, 23 and 24–26 cover them.
