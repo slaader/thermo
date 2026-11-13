@@ -22,6 +22,7 @@ export const icons = {
   host: '<rect x="2" y="2.5" width="12" height="8.5" rx="1.2"/><path d="M6 13.5h4M8 11v2.5"/>',
   users: '<circle cx="6" cy="5.5" r="2.3"/><path d="M1.8 13.5c.5-2.4 2.2-3.6 4.2-3.6s3.7 1.2 4.2 3.6"/><circle cx="11.3" cy="6" r="1.8"/><path d="M11 9.9c1.6.1 2.8 1.1 3.2 3"/>',
   tray: '<rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M5 11.2h1M8 11.2h1M11 11.2h1M8 2v5M5.8 4.8 8 7l2.2-2.2"/>',
+  update: '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.6v6M5.4 8.2 8 10.8l2.6-2.6"/>',
 };
 
 export function segmented<T>(options: [string, T][], current: T, onPick: (value: T) => void): HTMLDivElement & { set(value: T): void } {

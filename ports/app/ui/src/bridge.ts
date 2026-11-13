@@ -14,29 +14,17 @@ export interface AppSettings {
   autoUpdate: boolean; remoteUpdates: boolean; remoteProcessControl: boolean; updateFeedURL: string;
 }
 
-/** What the right-click menu may offer (crate::process::process_menu). */
-export interface ProcessMenuInfo {
-  local: boolean;
-  /** This PC: the simulator has no real processes. */
-  unsupported?: boolean; alive?: boolean;
-  name?: string; path?: string | null; commandLine?: string | null;
-  hasWindow?: boolean; suspended?: boolean; ownedByUs?: boolean; elevated?: boolean; user?: string | null;
-  /** notAProcess | protected | thermo | unverified */
-  refusal?: string | null;
-  /** Another host. */
-  host?: string; platform?: string; supported?: boolean;
-}
-/** "Show details…" of a process of this PC (crate::process::process_details). */
-export interface ProcessDetails {
-  alive?: boolean; unsupported?: boolean;
-  pid?: number; name?: string; parentPid?: number | null; parentName?: string | null;
-  user?: string | null; elevated?: boolean | null; path?: string | null; commandLine?: string | null;
-  started?: string; threads?: number; handles?: number; cpuSeconds?: number;
-  privateWorkingSet?: number; workingSet?: number; suspended?: boolean; windows?: number; session?: number;
-}
-/** done | gone | noWindow | denied | refused | cancelled | failed */
-export interface ActionResult { result: string; message?: string | null }
-export type ProcessActionName = "quit" | "forceQuit" | "suspend" | "resume";
+/** The right-click menu as crate::procmenu composes it (labels already in the app's language). */
+export interface Dialog { title: string; text: string; buttons: { id: string; label: string; danger?: boolean }[] }
+export type MenuItem =
+  | { id: string; label: string; enabled: boolean; confirm?: Dialog | null }
+  | { sep: true }
+  | { note: string }
+  | { label: string; sub: { label: string; copy: string }[] };
+export interface MenuSpec { title: string; items: MenuItem[] }
+/** A line value is text, or a start time in µs the page formats. */
+export interface DetailsView { title?: string; lines?: [string, string | { time: string }][]; path?: string | null; gone?: boolean; notice?: string }
+export interface RunResult { notice?: string | null; ask?: Dialog | null; recheck?: { ms: number; id: string } | null }
 
 /** The update center (crate::center). */
 export interface CenterLine {
@@ -194,24 +182,17 @@ export const api = {
   async onOpenCenter(callback: () => void): Promise<void> { if (inTauri) await listen("open-update-center", () => callback()); },
   async onUpdateState(callback: (u: UpdateState) => void): Promise<void> { if (inTauri) await listen<UpdateState>("update-state", (e) => callback(e.payload)); },
 
-  // The process menu (crate::process).
-  async processMenu(pid: number, birth: string, name: string, kind?: string): Promise<ProcessMenuInfo> {
-    return inTauri ? invoke<ProcessMenuInfo>("process_menu", { pid, birth, name, kind: kind ?? null }) : { local: true, unsupported: true };
+  // The process menu (crate::procmenu).
+  async processMenu(pid: number, birth: string, name: string, kind: string, focused: boolean): Promise<MenuSpec> {
+    if (inTauri) return invoke<MenuSpec>("process_menu_spec", { pid, birth, name, kind, focused });
+    return { title: `${name} · PID ${pid}`, items: [{ id: "details", label: "Podrobnosti…", enabled: true }, { id: "highlight", label: focused ? "Zobrazit všechny procesy" : "Zvýraznit proces", enabled: true },
+      { label: "Kopírovat", sub: [{ label: "Název", copy: name }, { label: "PID", copy: String(pid) }] }, { sep: true }, { note: "Náhled v prohlížeči" }] };
   },
-  async processDetails(pid: number, birth: string): Promise<ProcessDetails> {
-    return inTauri ? invoke<ProcessDetails>("process_details", { pid, birth }) : { unsupported: true };
+  async processDetails(pid: number, birth: string, name: string): Promise<DetailsView> {
+    return inTauri ? invoke<DetailsView>("process_details_view", { pid, birth, name }) : { title: name, lines: [["PID", String(pid)], ["Spuštěn", { time: birth }]] };
   },
-  async processAction(pid: number, birth: string, name: string, action: ProcessActionName): Promise<ActionResult> {
-    return invoke<ActionResult>("process_action", { pid, birth, name, actionRaw: action });
-  },
-  async processActionElevated(pid: number, birth: string, name: string, action: ProcessActionName): Promise<ActionResult> {
-    return invoke<ActionResult>("process_action_elevated", { pid, birth, name, actionRaw: action });
-  },
-  async processAlive(pid: number, birth: string): Promise<boolean> { return inTauri ? invoke<boolean>("process_alive", { pid, birth }) : false; },
-  async processFront(pid: number, birth: string): Promise<ActionResult> { return invoke<ActionResult>("process_front", { pid, birth }); },
-  async processReveal(pid: number, birth: string): Promise<ActionResult> { return invoke<ActionResult>("process_reveal", { pid, birth }); },
-  async remoteProcessAction(host: string, pid: number, birth: string, name: string, action: "quit" | "forceQuit"): Promise<{ text: string; state?: string | null }> {
-    return invoke("remote_process_action", { host, pid, birth, name, actionRaw: action });
+  async processRun(id: string, pid: number, birth: string, name: string, host: string): Promise<RunResult> {
+    return inTauri ? invoke<RunResult>("process_run", { id, pid, birth, name, host }) : {};
   },
   async onProcessNotice(callback: (text: string) => void): Promise<void> { if (inTauri) await listen<string>("process-notice", (e) => callback(e.payload)); },
   /** The CPU card's PawnIO hint: https://pawnio.eu in the default browser. */

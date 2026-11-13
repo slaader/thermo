@@ -56,8 +56,8 @@ pub fn notice(app: &AppHandle, text: &str) {
     let _ = app.emit("process-notice", text.to_string());
 }
 
-/// What the right-click menu may offer for a row of the shown host.
-#[tauri::command]
+/// What the right-click menu may offer for a row of the shown host (facts; `crate::procmenu`
+/// turns them into entries).
 pub async fn process_menu(
     app: AppHandle,
     pid: i64,
@@ -121,8 +121,7 @@ fn local_menu(_pid: i64, _birth: u64, _name: &str, _kind: &str) -> Value {
     json!({"local": true, "unsupported": true})
 }
 
-/// "Show details…" of a process of this PC (the page adds the row's CPU, GPU and memory).
-#[tauri::command]
+/// "Show details…" of a process of this PC (facts; `crate::procmenu` labels them).
 pub async fn process_details(pid: i64, birth: String) -> Value {
     details_json(pid, parse_birth(&birth))
 }
@@ -185,7 +184,6 @@ fn refused_now(pid: u32, birth: u64) -> Option<Refusal> {
 }
 
 /// End task, Force end, Suspend, Resume on a process of this PC, as this user.
-#[tauri::command]
 pub async fn process_action(pid: i64, birth: String, name: String, action_raw: String) -> Value {
     let (birth, Some(a)) = (parse_birth(&birth), action(&action_raw)) else {
         return outcome("failed", Some("unknown action".into()));
@@ -223,7 +221,6 @@ fn act_local(_pid: i64, _birth: u64, _a: ProcessAction) -> Value {
 }
 
 /// The same action through the UAC prompt (a process of another user, or an elevated one).
-#[tauri::command]
 pub async fn process_action_elevated(
     pid: i64,
     birth: String,
@@ -324,7 +321,6 @@ fn helper_act(_pid: u32, _birth: u64, _a: ProcessAction) -> i32 {
 }
 
 /// Whether the process still runs (End task's "still running after 4 s" note).
-#[tauri::command]
 pub async fn process_alive(pid: i64, birth: String) -> bool {
     alive(pid, parse_birth(&birth))
 }
@@ -340,7 +336,6 @@ fn alive(_pid: i64, _birth: u64) -> bool {
 }
 
 /// "Bring to front" / "Open file location".
-#[tauri::command]
 pub async fn process_front(pid: i64, birth: String) -> Value {
     front(pid, parse_birth(&birth))
 }
@@ -365,7 +360,6 @@ fn front(_pid: i64, _birth: u64) -> Value {
     outcome("failed", Some("not supported on this system".into()))
 }
 
-#[tauri::command]
 pub async fn process_reveal(pid: i64, birth: String) -> Value {
     reveal(pid, parse_birth(&birth))
 }
@@ -414,7 +408,6 @@ fn open_url(url: &str) -> bool {
 }
 
 /// "End task on <host>…" / "Force end on <host>…": asks that host; the reply as a banner line.
-#[tauri::command]
 pub async fn remote_process_action(
     app: AppHandle,
     host: String,

@@ -67,8 +67,11 @@ function general(): HTMLElement {
     note(tr("Kontrola 2 minuty po spuštění a pak každé 4 hodiny; zapnuto = nalezenou verzi nainstaluje bez ptaní. Verze, která neprošla kontrolou po instalaci, se vrátí a už se nenabídne.",
       "Checked 2 minutes after start, then every 4 hours; on = a newer version is installed without asking. A version that fails its check after the install is rolled back and not offered again.")),
     check(tr("Moje ostatní počítače tu smí spustit aktualizaci", "Let my other computers start an update here"), settings.remoteUpdates, (v) => save({ remoteUpdates: v })),
-    note(tr("„Aktualizovat všechny Macy“ na jiném počítači požádá toto PC o jeho vlastní kontrolu a instalaci (vlastní zdroj, klíče a pravidla).",
-      "\u201cUpdate All Macs\u201d on another computer asks this PC to run its own check and install (its own feed, keys and rules).")),
+    note(tr("Centrum aktualizací na jiném počítači požádá toto PC o jeho vlastní kontrolu a instalaci (vlastní zdroj, klíče a pravidla).",
+      "The update center on another computer asks this PC to run its own check and install (its own feed, keys and rules).")),
+    check(tr("Moje ostatní počítače tu smí ukončovat moje procesy", "Let my other computers quit my processes here"), settings.remoteProcessControl, (v) => save({ remoteProcessControl: v }), settings.source === "simulator"),
+    note(tr("Vypnuto (výchozí): žádost o ukončení procesu z jiného počítače se odmítne. Zapnuto: jen procesy uživatele, pod kterým běží Thermo, nikdy procesy jiných uživatelů, systému ani spuštěné jako správce; Windows potřebné procesy a Thermo nikdy. Toto PC si PID, čas spuštění i vlastníka ověří samo, zapíše to do thermo.log a ukáže v hlavním okně. Ukončit úlohu požádá okna aplikace o zavření; proces bez okna se tak neukončí, to umí jen Vynutit ukončení.",
+      "Off (the default): a request from another computer to quit a process is refused. On: only processes of the user Thermo runs as, never another user's, the system's or ones running as administrator; never the processes Windows needs, or Thermo. This PC checks the PID, the start time and the owner itself, logs it in thermo.log and shows it in the main window. End Task asks the app's windows to close; a process without a window is not ended that way, only Force End does that.")),
     feedRow(),
   );
   return pane;
@@ -86,6 +89,12 @@ function describeUpdate(u: UpdateState | null): string {
     case "error": return tr(`Chyba aktualizace: ${u.detail}`, `Update error: ${u.detail}`);
     default: return (u.feed ? tr("Zdroj: ", "Feed: ") + u.feed : tr("Aktualizace nejsou nastavené", "Updates are not configured")) + last;
   }
+}
+/** Settings → Hosts → Update Computers…: the update center in the main window (Mac 0.16). */
+function updateComputersButton(): HTMLElement {
+  const b = el("button", { className: "btn", type: "button", textContent: tr("Aktualizovat počítače…", "Update Computers…") });
+  b.addEventListener("click", () => void api.centerShow());
+  return b;
 }
 function updateRow(): HTMLElement {
   const button = el("button", { type: "button", textContent: updateState?.menu ?? tr("Zkontrolovat aktualizace…", "Check for Updates…") });
@@ -202,7 +211,7 @@ function hosts(): HTMLElement {
     note(tr("Přidaný hostitel se objeví ve výběru vlevo nahoře v hlavním okně. Odebráním se u něj, je-li dostupný, odvolá i přístup tohoto PC.",
       "An added host appears in the picker at the top left of the main window. Removing it also revokes this PC's access there, if it is reachable.")),
     el("div", { className: "row" },
-      el("button", { className: "btn", type: "button", disabled: true, title: tr("Fáze 3", "Phase 3"), textContent: tr("Aktualizovat všechny…", "Update all…") }),
+      updateComputersButton(),
       el("div", { className: "spacer-flex" }), add),
     el("div", { className: "card" }, table, list.length ? "" : el("div", { className: "empty", textContent: tr("Zatím žádný hostitel. Přidej Mac nebo PC s Thermo.", "No hosts yet. Add a Mac or PC running Thermo.") })),
     adding || pending ? form : "", status);

@@ -8,6 +8,10 @@ import { setLanguage, text, tr } from "./i18n";
 import { Presentation, type Selected } from "./model";
 import { FocusWatch, NOTE_MS, goneNote, hostIsMac } from "./focusgone";
 import { captionButtons, dragRegion, el, icons, segmented, svg } from "./widgets";
+import { closeCenter, centerIsOpen, openCenter } from "./center";
+import { ask, copyText, showMenu, showPanel } from "./popup";
+import type { DetailsView, RunResult } from "./bridge";
+import type { RowTarget } from "./dashboard";
 import { ownerKey, parseWire, type CoreHistory, type SharedSnapshot } from "./wire";
 
 const params = new URLSearchParams(location.search);
@@ -28,7 +32,10 @@ const rateLabel = el("span", { className: "label" });
 const rate = segmented([["4 Hz", 4], ["2 Hz", 2], ["1 Hz", 1]], settings.sampleHz, (v) => void api.setSettings({ sampleHz: v }));
 const avgLabel = el("span", { className: "label" });
 const windows = segmented([["1 s", 1], ["5 s", 5], ["10 s", 10], ["30 s", 30]], settings.windowSeconds, (v) => void api.setSettings({ windowSeconds: v }));
-bar.append(picker, settingsButton, language, el("div", { className: "spacer" }), rateLabel, rate, avgLabel, windows, captionButtons({ maximize: true }));
+// The update icon (Mac 0.16): opens the update center; a dot while a newer version is known.
+const updateButton = el("button", { className: "icon-btn update-btn", type: "button" }, svg(icons.update));
+updateButton.addEventListener("click", () => { if (centerIsOpen()) closeCenter(); else void openCenter(updateButton, settings.platform); });
+bar.append(picker, settingsButton, language, el("div", { className: "spacer" }), rateLabel, rate, avgLabel, windows, updateButton, captionButtons({ maximize: true }));
 dragRegion(bar);
 let hosts: HostsState = await api.hosts();
 picker.addEventListener("change", () => {
@@ -58,6 +65,7 @@ const dash = new Dashboard(painter, { sort: "rolling", ascending: false, freeze:
   select: (sel) => select(sel),
   core: (id) => selectCore(id),
   changed: () => schedule(),
+  pawnio: () => void api.openPawnIO(),
 });
 function versionLabel(): string {
   const ps = latest?.portStatus;
@@ -73,6 +81,7 @@ dash.onRowGrow = () => layoutOverlay();
 
 function texts(): void {
   settingsButton.lastElementChild!.textContent = tr("Nastavení…", "Settings…");
+  updateButton.title = tr("Aktualizace Thermo…", "Thermo updates…");
   rateLabel.textContent = tr("měření", "sampling");
   avgLabel.textContent = tr("průměr", "average");
   holdText.textContent = text("Podržet řazení");
@@ -178,6 +187,12 @@ canvas.addEventListener("mousemove", (e) => {
   canvas.style.cursor = dash.isClickable(x, y) ? "pointer" : "default";
 });
 canvas.addEventListener("mouseleave", () => { if (dash.pointerLeave()) refresh(); });
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const [x, y] = logical(e);
+  const target = dash.rowAt(x, y);
+  if (target) void processMenu(e.clientX, e.clientY, target);
+});
 canvas.addEventListener("mousedown", (e) => { if (e.button === 0) { const [x, y] = logical(e); dash.click(x, y); } });
 canvas.addEventListener("wheel", (e) => {
   const [x, y] = logical(e);
@@ -252,6 +267,69 @@ await api.onSnapshot(accept);
 needsDraw = false;
 layout();
 
+// MARK: process menu (Mac 0.16/0.17; entries and texts from crate::procmenu)
+const NOTICE_MS = 8000;
+let noticeTimer: number | undefined;
+function notice(textValue: string): void {
+  dash.note = { text: textValue, until: performance.now() + NOTICE_MS };
+  schedule();
+  clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => schedule(), NOTICE_MS + 50);
+}
+const uptime = (seconds: number): string => {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  const s = Math.floor(seconds);
+  if (s >= 86400) return `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h`;
+  if (s >= 3600) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return s >= 60 ? `${Math.floor(s / 60)} min` : `${s} s`;
+};
+function timeText(us: string): string {
+  const ms = Number(us) / 1000;
+  if (!Number.isFinite(ms) || ms <= 0) return "—";
+  return `${new Date(ms).toLocaleString(settings.language === "en" ? "en-GB" : "cs-CZ")} · ${uptime((Date.now() - ms) / 1000)}`;
+}
+async function handle(r: RunResult, t: RowTarget, host: string): Promise<void> {
+  if (r.notice) notice(r.notice);
+  if (r.ask) { const id = await ask(r.ask); if (id) await run(id, t, host); }
+  if (r.recheck) { const { ms, id } = r.recheck; window.setTimeout(() => void api.processRun(id, t.pid, t.birth, t.name, host).then((x) => handle(x, t, host)), ms); }
+}
+async function run(id: string, t: RowTarget, host: string): Promise<void> {
+  await handle(await api.processRun(id, t.pid, t.birth, t.name, host), t, host);
+}
+async function details(t: RowTarget, host: string): Promise<void> {
+  const v: DetailsView = await api.processDetails(t.pid, t.birth, t.name);
+  if (v.gone) { if (v.notice) notice(v.notice); return; }
+  const lines: [string, string][] = (v.lines ?? []).map(([k, value]) => [k, typeof value === "string" ? value : timeText(value.time)]);
+  const row = t.row;
+  if (row) {
+    lines.push(["CPU", tr("živě", "live") + ` ${row.liveCores.toFixed(2)} · ` + (row.hasRolling ? row.rollingCores.toFixed(2) : "—") + tr(" jader", " cores")]);
+    if (row.gpuPercent !== undefined) lines.push(["GPU", `${row.gpuPercent.toFixed(1)} %`]);
+    if (host !== "local" && row.memoryBytes !== undefined) lines.push([tr("Paměť", "Memory"), `${(row.memoryBytes / 2 ** 30).toFixed(2)} GB`]);
+  }
+  const buttons = [{ label: tr("Kopírovat vše", "Copy All"), run: () => void copyText(lines.map(([k, x]) => `${k}: ${x}`).join("\n")) }];
+  if (v.path) buttons.push({ label: tr("Otevřít umístění souboru", "Open File Location"), run: () => void run("reveal", t, host) });
+  showPanel(v.title ?? t.name, lines, buttons);
+}
+async function processMenu(clientX: number, clientY: number, t: RowTarget): Promise<void> {
+  const host = hosts.selected;
+  const focused = presentation.selected?.key === t.key;
+  const spec = await api.processMenu(t.pid, t.birth, t.name, t.kind, focused);
+  showMenu(clientX, clientY, spec.title, spec.items, (item) => void (async () => {
+    if (item.id === "details") return details(t, host);
+    if (item.id === "highlight") { select(focused ? undefined : { key: t.key, pid: t.pid, birth: t.birth, name: t.name }); return; }
+    const confirm = "confirm" in item ? item.confirm : undefined;
+    const id = confirm ? await ask(confirm) : item.id;
+    if (id) await run(id, t, host);
+  })());
+}
+await api.onProcessNotice(notice);
+
+// MARK: update center (also opened by the tray item and Settings)
+await api.onOpenCenter(() => void openCenter(updateButton, settings.platform));
+await api.onUpdateState((u) => updateButton.classList.toggle("has-update", u.state === "available"));
+void api.updateState().then((u) => updateButton.classList.toggle("has-update", u.state === "available"));
+if (await api.centerPending()) void openCenter(updateButton, settings.platform);
+
 // Automation hook (screenshots, UI tests over the DevTools protocol): same effect as clicking.
 Object.assign(globalThis, {
   thermoTest: {
@@ -267,6 +345,14 @@ Object.assign(globalThis, {
       schedule();
     },
     history(offset: number): void { const h = dash.view?.history; if (h?.length) { dash.selectedHistory = h[Math.max(0, h.length - 1 - offset)].id; schedule(); } },
+    /** Opens the right-click menu of the row with this process name (UI tests). */
+    menu(name: string): boolean {
+      const row = dash.view?.rolling.processes.find((p) => p.name === name);
+      if (!row) return false;
+      void processMenu(200, 200, { key: row.key, pid: row.pid, birth: row.birth, name: row.name, kind: "application", row });
+      return true;
+    },
+    center(): void { void openCenter(updateButton, settings.platform); },
   },
 });
 

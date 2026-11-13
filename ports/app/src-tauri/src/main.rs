@@ -38,6 +38,7 @@ mod local;
 mod login_item;
 mod platform;
 mod process;
+mod procmenu;
 mod remote;
 mod settings;
 mod sharing;
@@ -1069,14 +1070,9 @@ fn main() {
             center::update_center_toggle,
             center::update_center_run,
             center::update_center_show,
-            process::process_menu,
-            process::process_details,
-            process::process_action,
-            process::process_action_elevated,
-            process::process_alive,
-            process::process_front,
-            process::process_reveal,
-            process::remote_process_action,
+            procmenu::process_menu_spec,
+            procmenu::process_details_view,
+            procmenu::process_run,
             process::open_pawnio,
             latest,
             subscribe,
