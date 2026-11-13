@@ -18,6 +18,19 @@ the last of them. While it is stopped `traceAvailable` is false, the per-core `s
 `minutes`, `disks`) never used the trace and is unchanged. Diagnostics: `trace_wanted`, `trace_enabled`,
 `trace_always`, `trace_demand_visible`, `trace_demand_remote`, `trace_idle_stops`, `top30_source`.
 
+Since 0.17 an authenticated session may send the request `signal` (`Subscription.signal`:
+`SignalRequest {pid, birth, action}`, action `quit` or `forceQuit` only) and gets a reply of type
+`signal` (`ServerMessage.signal`: `SignalReply {state, name?, message?}`, state `sent`, `gone`,
+`notOwned`, `refused`, `disabled`, `busy`, `failed`). The asked Mac answers `disabled` unless Settings →
+General → "Let my other Macs quit my processes here" (`remoteProcessControl`, off by default) is on; then
+it checks that the PID still has that start time (`sysctl KERN_PROC_PID`), belongs to the logged-in user
+(never root or another user) and is not `kernel_task`, `launchd`, `WindowServer`, `loginwindow` or
+Thermo; at most 5 requests per 10 s per Mac (`busy`). An app gets `NSRunningApplication.terminate` /
+`forceTerminate`, anything else SIGTERM / SIGKILL. Each request is logged in
+`~/Library/Logs/Thermo/update.log` on both Macs and shown in the asked Mac's dashboard banner. A Thermo
+older than 0.17 (build 119) drops the connection on the unknown type, so the client asks only a Mac
+(`HostInfo.os`) whose `ready` reported build ≥ 119 (`RemoteProcessControl.supported`).
+
 | New Snapshot field | Type / unit | Meaning / update |
 | --- | --- | --- |
 | `gpuConsumers` | `[GPUConsumer]` | Positive GPU-time consumers for the selected window, sorted descending. Driver scans nominally 1 Hz, sample-and-hold between scans. |

@@ -138,9 +138,7 @@ extension AppDelegate {
   if let args=details?.arguments{sub.addItem(ActionItem(tr("Příkazový řádek","Command Line")){Self.copy(args.map(Self.shellQuoted).joined(separator:" "))})}
   menu.addItem(copy)
   menu.addItem(.separator())
-  guard local else{
-   let note=NSMenuItem(title:tr("Ukončit lze jen procesy tohoto Macu","Only this Mac's processes can be quit here"),action:nil,keyEquivalent:"");note.isEnabled=false;menu.addItem(note);return menu
-  }
+  guard local else{addRemoteActions(menu,key,name);return menu}
   guard let details else{
    let note=NSMenuItem(title:tr("Proces už neběží","The process is no longer running"),action:nil,keyEquivalent:"");note.isEnabled=false;menu.addItem(note);return menu
   }
@@ -270,7 +268,7 @@ extension AppDelegate {
   guard key.task>0,key.task>>63==0,let start=ProcessDetails.start(key.pid) else{return false}
   return start==key.task
  }
- private func processNotice(_ text:String){state.notice=(text,ContinuousTime.now+8);panels.forEach{$0.canvas.needsDisplay=true}}
+ func processNotice(_ text:String){state.notice=(text,ContinuousTime.now+8);panels.forEach{$0.canvas.needsDisplay=true}}
 
  func performProcessAction(_ action:ProcessAction,_ key:OwnerKey,_ d:ProcessDetails){
   let title=d.app?.localizedName ?? d.name,who="\(title) (PID \(d.pid))"
@@ -361,6 +359,84 @@ extension AppDelegate {
     else{self.processNotice(tr("Vzorek se nepodařil","Sampling failed")+(message.isEmpty ? ".":": "+message))}
    }
   }
+ }
+}
+
+// MARK: Another Mac's processes (since 0.17)
+
+extension AppDelegate {
+ /// Quit / Force Quit on the selected remote Mac: only a Mac on 0.17 or later knows the request, and it
+ /// decides itself (off by default there, only its user's processes, never the protected ones).
+ func addRemoteActions(_ menu:NSMenu,_ key:OwnerKey,_ name:String){
+  let hostID=selectedHost,host=config.peers.first{$0.hostID==hostID}?.name ?? "?"
+  let platform=HostPlatform.classify(os:remoteOS[hostID])
+  func note(_ s:String){let n=NSMenuItem(title:s,action:nil,keyEquivalent:"");n.isEnabled=false;menu.addItem(n)}
+  guard RemoteProcessControl.supported(platform:platform,build:remoteVersions[hostID]?.build) else{
+   note(platform == .mac || platform == .unknown ? tr("Ukončení na \(host) potřebuje Thermo 0.17 tam","Quitting on \(host) needs Thermo 0.17 there"):tr("Procesy tohoto hostitele odsud ukončit nejde","This host's processes cannot be quit from here"))
+   return
+  }
+  let refusal=ProcessControl.refusal(pid:key.pid,birth:key.task,kind:key.kind,name:name,ownPID:-1)
+  func act(_ a:ProcessAction)->(()->Void)?{refusal==nil ? {[weak self] in self?.confirmRemoteAction(a,key,name,hostID,host)}:nil}
+  menu.addItem(ActionItem(tr("Ukončit na \(host)…","Quit on \(host)…"),symbol:"xmark.circle",act(.quit)))
+  menu.addItem(ActionItem(tr("Vynutit ukončení na \(host)…","Force Quit on \(host)…"),symbol:"xmark.octagon",act(.forceQuit)))
+  switch refusal{
+  case .protected?:note(tr("macOS tento proces potřebuje — Thermo ho neukončí","macOS needs this process — Thermo does not quit it"))
+  case .unverified?:note(tr("Čas startu není známý — PID nelze ověřit","Start time unknown — the PID cannot be verified"))
+  case .some:break
+  case nil:note(tr("Musí být povoleno na \(host): Nastavení → Obecné","Must be allowed on \(host): Settings → General"))
+  }
+ }
+ private func confirmRemoteAction(_ action:ProcessAction,_ key:OwnerKey,_ name:String,_ hostID:String,_ host:String){
+  let a=NSAlert()
+  if action == .quit{
+   a.messageText=tr("Ukončit „\(name)“ (PID \(key.pid)) na \(host)?","Quit “\(name)” (PID \(key.pid)) on \(host)?")
+   a.informativeText=tr("\(host) pošle aplikaci stejný pokyn jako Ukončit v Docku (jinému procesu SIGTERM); může se zeptat na uložení dokumentů — na obrazovce toho Macu. Vynutit ukončení ji zavře hned.","\(host) sends the app the same request as Quit in the Dock (another process gets SIGTERM); it may ask to save documents — on that Mac's screen. Force Quit ends it at once.")
+   a.addButton(withTitle:tr("Ukončit","Quit"));a.addButton(withTitle:tr("Vynutit ukončení","Force Quit"));a.addButton(withTitle:tr("Zrušit","Cancel"))
+  }else{
+   a.messageText=tr("Vynutit ukončení „\(name)“ (PID \(key.pid)) na \(host)?","Force quit “\(name)” (PID \(key.pid)) on \(host)?")
+   a.informativeText=tr("Proces na \(host) skončí okamžitě (SIGKILL). Neuložené změny se ztratí.","The process on \(host) ends at once (SIGKILL). Unsaved changes are lost.")
+   a.addButton(withTitle:tr("Vynutit ukončení","Force Quit"));a.addButton(withTitle:tr("Zrušit","Cancel"));a.buttons.first?.hasDestructiveAction=true
+  }
+  let done:(NSApplication.ModalResponse)->Void={[weak self] r in
+   guard let self else{return}
+   if r == .alertFirstButtonReturn{self.sendRemoteSignal(action,key,name,hostID,host)}
+   else if action == .quit && r == .alertSecondButtonReturn{self.sendRemoteSignal(.forceQuit,key,name,hostID,host)}
+  }
+  if let w=main?.window,w.isVisible{a.beginSheetModal(for:w,completionHandler:done)}else{NSApp.activate(ignoringOtherApps:true);done(a.runModal())}
+ }
+ private func sendRemoteSignal(_ action:ProcessAction,_ key:OwnerKey,_ name:String,_ hostID:String,_ host:String){
+  let process="\(name) (PID \(key.pid))"
+  guard let peer=remotePeers[hostID] else{processNotice(RemoteProcessControl.summary(reply:nil,action:action,host:host,process:process,english:L.language=="en"));return}
+  var r=Subscription();r.type="signal";r.cadenceMS=0;r.signal=SignalRequest(pid:key.pid,birth:key.task,action:action)
+  processNotice(tr("Posílám na \(host)…","Sending to \(host)…"))
+  peer.request(r,timeout:10){[weak self] m in
+   guard let self else{return}
+   let reply=m?.signal ?? (m?.type=="busy" ? SignalReply(state:.busy):nil)
+   Updater.log(Updater.Settings(args:CLIArgs()),"gui: asked \(host) to \(action.rawValue) pid \(key.pid) (\(name)): \(reply?.state ?? "no answer")")
+   self.processNotice(RemoteProcessControl.summary(reply:reply,action:action,host:host,process:process,english:L.language=="en"))
+  }
+ }
+ /// The asked side: called on main for a "signal" request from another Mac.
+ func remoteSignal(_ r:SignalRequest,_ done:@escaping(SignalReply)->Void){
+  let pid=pid_t(truncatingIfNeeded:r.pid),k=ProcessDetails.kinfo(r.pid)
+  var name:String?=k.map{info in var info=info;return withUnsafeBytes(of:&info.kp_proc.p_comm){String(decoding:$0.prefix{$0 != 0},as:UTF8.self)}}
+  var buf=[CChar](repeating:0,count:256)
+  if proc_name(pid,&buf,UInt32(buf.count))>0{name=String(cString:buf)}
+  let target=RemoteProcessControl.Target(start:ProcessDetails.start(r.pid),uid:k?.kp_eproc.e_ucred.cr_uid,name:name)
+  func log(_ outcome:String){Updater.log(Updater.Settings(args:CLIArgs()),"gui: another Mac asked to \(r.action) pid \(r.pid) (\(name ?? "?")): \(outcome)")}
+  if let state=RemoteProcessControl.decide(r,allowed:defaults.bool(forKey:RemoteProcessControl.defaultsKey),ownPID:Int(getpid()),ownUID:getuid(),target:target){
+   log(state.rawValue);done(SignalReply(state:state));return
+  }
+  guard let action=ProcessAction(rawValue:r.action) else{done(SignalReply(state:.refused));return}
+  var sent=false
+  if let app=NSRunningApplication(processIdentifier:pid){sent=action == .quit ? app.terminate():app.forceTerminate()}
+  if !sent{
+   if kill(pid,action.signal)==0{sent=true}
+   else{let e=errno;log("kill failed: \(String(cString:strerror(e)))");done(SignalReply(state:e==ESRCH ? .gone:.failed,message:String(cString:strerror(e))));return}
+  }
+  log("sent");done(SignalReply(state:.sent,name:name))
+  let who="\(name ?? "?") (PID \(r.pid))"
+  processNotice(action == .forceQuit ? tr("Jiný Mac ukončil \(who).","Another Mac force quit \(who)."):tr("Jiný Mac požádal \(who) o ukončení.","Another Mac asked \(who) to quit."))
  }
 }
 

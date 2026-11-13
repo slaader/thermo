@@ -133,6 +133,10 @@ final class ShareHub {
  /// "update" from an authorised Mac: run this Mac's own update (called on `queue`).
  var update:((@escaping(UpdateReply)->Void)->Void)?
  fileprivate var updateThrottle=RemoteUpdate.Throttle()
+ /// "signal" from an authorised Mac (since 0.17): quit or force quit one process here, if allowed
+ /// (called on `queue`; the app decides on main, see AppDelegate.remoteSignal).
+ var signal:((SignalRequest,@escaping(SignalReply)->Void)->Void)?
+ fileprivate var signalThrottle=RemoteProcessControl.Throttle()
  var onStatus:((String)->Void)?
  init(config:ShareConfig){self.config=config}
   func start(){queue.async{[self] in
@@ -362,6 +366,12 @@ private final class ServerPeer {
    let nonce=r.nonce
    guard let run=hub.update,hub.updateThrottle.allow(now:ContinuousTime.now) else{var m=ServerMessage(type:"update",nonce:nonce);m.update=UpdateReply(state:.busy,installedVersion:AppVersion.current.version,installedBuild:AppVersion.current.build);reply(m);return}
    run{[weak self] result in guard let self else{return};hub.queue.async{[weak self] in var m=ServerMessage(type:"update",nonce:nonce);m.update=result;self?.reply(m)}}
+  case "signal":
+   // Another of the user's Macs asks to quit one process here (since 0.17). Off unless allowed in
+   // Settings; the app re-checks the PID, start time, owner and protected names itself.
+   let nonce=r.nonce
+   guard let request=r.signal,let run=hub.signal,hub.signalThrottle.allow(now:ContinuousTime.now) else{var m=ServerMessage(type:"signal",nonce:nonce);m.signal=SignalReply(state:.busy);reply(m);return}
+   run(request){[weak self] result in guard let self else{return};hub.queue.async{[weak self] in var m=ServerMessage(type:"signal",nonce:nonce);m.signal=result;self?.reply(m)}}
   case "revoke":hub.revokeOwn(self)
   case "bye":close()
   default:throw ThermoCore.WireError.invalid
@@ -394,7 +404,7 @@ final class RemotePeer {
  func start(){queue.async{[self] in stopped=false;connect();let t=DispatchSource.makeTimerSource(queue:queue);t.schedule(deadline:.now()+1,repeating:1);t.setEventHandler{[weak self] in self?.tick()};timer=t;t.resume()}}
  func stop(){queue.async{[self] in failRequests();stopped=true;timer?.cancel();timer=nil;generation+=1;connection?.cancel();connection=nil}}
  func revoke(completion:@escaping(Bool)->Void){queue.async{[self] in guard ready else{DispatchQueue.main.async{completion(false)};return};revokeCompletion=completion;var r=Subscription();r.type="revoke";send(r);queue.asyncAfter(deadline:.now()+3){[weak self] in guard let self,let callback=revokeCompletion else{return};revokeCompletion=nil;DispatchQueue.main.async{callback(false)}}}}
- // One request ("samples", "minutes", "disks", "update"); done(nil) on timeout or disconnect. Called back on main.
+ // One request ("samples", "minutes", "disks", "update", "signal"); done(nil) on timeout or disconnect. Called back on main.
  func request(_ request:Subscription,timeout:Double=10,_ done:@escaping(ServerMessage?)->Void){queue.async{[self] in
   guard ready else{DispatchQueue.main.async{done(nil)};return}
   var r=request;let nonce=UUID().uuidString;r.nonce=nonce;pendingRequests[nonce]=done;send(r)
@@ -442,9 +452,9 @@ final class RemotePeer {
     stopped=true;ready=false;timer?.cancel();timer=nil;failRequests();connection?.cancel()
     status(L.language=="en" ? "Signed out · add this host again with the current password":"Odhlášeno · přidej hostitele znovu s aktuálním heslem");return
    case "revoked","revoke-failed":let callback=revokeCompletion;revokeCompletion=nil;let success=m.type=="revoked";if success{stopped=true;ready=false;timer?.cancel();timer=nil;connection?.cancel()};DispatchQueue.main.async{callback?(success)}
-   case "samples","minutes","disks","busy","update":
+   case "samples","minutes","disks","busy","update","signal":
     guard let nonce=m.nonce,let callback=pendingRequests.removeValue(forKey:nonce) else{continue}
-    try m.samples?.validate();try m.minutes?.validate();try m.disks?.validate();try m.update?.validate();DispatchQueue.main.async{callback(m)}
+    try m.samples?.validate();try m.minutes?.validate();try m.disks?.validate();try m.update?.validate();try m.signal?.validate();DispatchQueue.main.async{callback(m)}
    case "history":guard let h=m.history else{throw ThermoCore.WireError.invalid};guard let latest else{continue};try h.validate(coreCount:latest.host.cores);DispatchQueue.main.async{[weak self] in self?.onHistory?(h)}
    default:throw ThermoCore.WireError.invalid
    }

@@ -36,7 +36,7 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
  let rate=NSSegmentedControl(labels:SampleRate.allowed.map{"\($0) Hz"},trackingMode:.selectOne,target:nil,action:nil)
  private let language=NSPopUpButton()
  private let traceAlways=NSButton(checkboxWithTitle:"",target:nil,action:nil)
- private let autoUpdate=NSButton(checkboxWithTitle:"",target:nil,action:nil),remoteUpdates=NSButton(checkboxWithTitle:"",target:nil,action:nil)
+ private let autoUpdate=NSButton(checkboxWithTitle:"",target:nil,action:nil),remoteUpdates=NSButton(checkboxWithTitle:"",target:nil,action:nil),remoteQuit=NSButton(checkboxWithTitle:"",target:nil,action:nil)
  // Hosts
  private let hosts=FlippedPane(),hostTable=NSTableView(),hostEmpty=NSTextField(wrappingLabelWithString:"")
  // Users
@@ -85,7 +85,7 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
  }
  func refresh(){
   switch tab{
-  case .general:rate.selectedSegment=SampleRate.allowed.firstIndex(of:app.sampleHz) ?? 0;language.selectItem(at:L.language=="en" ? 1:0);traceAlways.state=app.traceAlways ? .on:.off;autoUpdate.state=UpdateMonitor.autoInstall ? .on:.off;remoteUpdates.state=UpdateMonitor.remoteAllowed ? .on:.off
+  case .general:rate.selectedSegment=SampleRate.allowed.firstIndex(of:app.sampleHz) ?? 0;language.selectItem(at:L.language=="en" ? 1:0);traceAlways.state=app.traceAlways ? .on:.off;autoUpdate.state=UpdateMonitor.autoInstall ? .on:.off;remoteUpdates.state=UpdateMonitor.remoteAllowed ? .on:.off;remoteQuit.state=UserDefaults.standard.bool(forKey:RemoteProcessControl.defaultsKey) ? .on:.off
   case .hosts:hostTable.reloadData();hostEmpty.isHidden = !app.config.peers.isEmpty
   case .users:break
   }
@@ -100,7 +100,7 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
   _=text(note,NSRect(x:24,y:46,width:width-48,height:32),view,size:12,color:.secondaryLabelColor)
  }
  private func buildGeneral(){
-  general.frame=NSRect(x:0,y:0,width:width,height:522)
+  general.frame=NSRect(x:0,y:0,width:width,height:606)
   _=text(t("Měření tohoto Macu","Sampling on this Mac"),NSRect(x:24,y:22,width:width-48,height:18),general,size:13,weight:.semibold)
   rate.target=app;rate.action=#selector(AppDelegate.changeRate(_:));rate.frame=NSRect(x:24,y:46,width:180,height:28);general.addSubview(rate)
   _=text(t("Jak často tento Mac měří CPU, GPU, teploty a paměť. Nižší = Thermo bere méně CPU. Rozpad procesů má vždy 4 Hz. Ostatní Macy mají vlastní nastavení; měření vybraného hostitele je vidět v řádku pod horní lištou.","How often this Mac measures CPU, GPU, temperatures and memory. Lower = less CPU for Thermo. The process breakdown always runs at 4 Hz. Other Macs have their own setting; the selected host's rate is shown in the line under the top bar."),NSRect(x:24,y:80,width:width-48,height:48),general,size:11,color:.secondaryLabelColor)
@@ -115,6 +115,9 @@ final class SettingsWindowController:NSObject,NSWindowDelegate,NSToolbarDelegate
   _=text(t("Thermo kontroluje novou verzi 2 minuty po spuštění a pak každé 4 hodiny. Zapnuto: novou verzi nainstaluje bez dotazu a na chvíli se restartuje.","Thermo checks for a new version 2 minutes after it starts and then every 4 hours. On: it installs a new version without asking and restarts for a moment."),NSRect(x:24,y:414,width:width-48,height:32),general,size:11,color:.secondaryLabelColor)
   remoteUpdates.title=t("Moje ostatní Macy tu smí spustit aktualizaci","Let my other Macs start an update here");remoteUpdates.target=app;remoteUpdates.action=#selector(AppDelegate.changeRemoteUpdates(_:));remoteUpdates.frame=NSRect(x:22,y:452,width:width-44,height:22);general.addSubview(remoteUpdates)
   _=text(t("Pro centrum aktualizací na jiném Macu (ikona aktualizace v jeho hlavním okně). Tento Mac i tak instaluje jen podepsané verze ze svého zdroje aktualizací.","For the update center on another Mac (the update icon in its main window). This Mac still installs only signed versions from its own update feed."),NSRect(x:24,y:476,width:width-48,height:32),general,size:11,color:.secondaryLabelColor)
+  // Since 0.17, off by default: the process table's Quit / Force Quit on another Mac.
+  remoteQuit.title=t("Moje ostatní Macy tu smí ukončovat moje procesy","Let my other Macs quit my processes here");remoteQuit.target=app;remoteQuit.action=#selector(AppDelegate.changeRemoteProcessControl(_:));remoteQuit.frame=NSRect(x:22,y:518,width:width-44,height:22);general.addSubview(remoteQuit)
+  _=text(t("Ukončit a Vynutit ukončení v menu procesu na jiném Macu. Jen procesy přihlášeného uživatele tohoto Macu, ne systémové ani cizí; každé ukončení se tu zapíše do logu a ukáže v hlavním okně.","Quit and Force Quit in the process menu on another Mac. Only processes of the user logged in on this Mac, never system or other users' processes; each one is logged here and shown in the main window."),NSRect(x:24,y:542,width:width-48,height:46),general,size:11,color:.secondaryLabelColor)
  }
  private func table(_ table:NSTableView,_ columns:[(String,String,CGFloat)],in view:NSView,y:CGFloat,height:CGFloat){
   for (id,title,w) in columns{let c=NSTableColumn(identifier:NSUserInterfaceItemIdentifier(id));c.title=title;c.width=w;c.minWidth=40;table.addTableColumn(c)}

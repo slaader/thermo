@@ -9,7 +9,13 @@ enum L {
   guard language=="en" else{return value}
   if let existing=cache.object(forKey:value as NSString){return existing as String}
   var result=value
-  for (cs,en) in translations{result=result.replacingOccurrences(of:cs,with:en)}
+  for (cs,en) in translations{
+   // "Proces" → "Process" must not turn an already English "Process" into "Processs".
+   if en.count>cs.count,en.hasPrefix(cs){
+    let rest=NSRegularExpression.escapedPattern(for:String(en.dropFirst(cs.count)))
+    result=result.replacingOccurrences(of:NSRegularExpression.escapedPattern(for:cs)+"(?!"+rest+")",with:NSRegularExpression.escapedTemplate(for:en),options:.regularExpression)
+   }else{result=result.replacingOccurrences(of:cs,with:en)}
+  }
   cache.countLimit=1600;cache.totalCostLimit=600_000;cache.setObject(result as NSString,forKey:value as NSString,cost:(value.utf8.count+result.utf8.count)*2)
   return result
  }

@@ -5,6 +5,27 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.17.0] - 2026-11-13 (build 119)
+
+### Added
+- **Quit a process on another Mac.** When the main window shows another Mac, the process right-click menu
+  now has **Quit on <Mac>…** and **Force Quit on <Mac>…** (confirmed first). It works only if that Mac
+  allows it: Settings → General → **Let my other Macs quit my processes here**, **off by default**. That
+  Mac decides everything itself: it checks that the PID still has the start time you saw, that the
+  process belongs to the user logged in there (never root or another user: nobody can type its
+  administrator password from here), and refuses `kernel_task`, `launchd`, `WindowServer`,
+  `loginwindow` and Thermo. An app gets the same Quit / Force Quit as from its Dock (it may ask to save
+  documents on that Mac's screen); another process gets SIGTERM / SIGKILL. At most 5 requests per 10 s.
+  Both Macs log each request in `~/Library/Logs/Thermo/update.log`, and the asked Mac shows it in its
+  main window. The reply appears in your main window's banner, including "turned off on <Mac>" with
+  where to turn it on. Needs Thermo 0.17 on both Macs; an older Mac is not asked (it would drop the
+  connection), and Thermo for Windows or Linux hosts are not offered it. Suspend and Resume stay local.
+
+### Fixed
+- **The process table header read "Processs" in English.** Every label is passed through the Czech →
+  English table again, which turned the already English "Process" into "Processs". A translation whose
+  English text starts with the Czech one ("Proces" → "Process") no longer applies to its own result.
+
 ## [0.16.0] - 2026-11-13 (build 118)
 
 ### Added
