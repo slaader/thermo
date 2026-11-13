@@ -124,7 +124,8 @@ sudo apt purge thermo      # also removes /var/lib/thermo, /var/lib/thermo-updat
 ```
 
 A removal is always deliberate (the updater itself never removes the package): if an update was
-unfinished, its recovery sees dpkg's "removed" state and cancels instead of reinstalling.
+unfinished, its recovery sees dpkg's "removed" state and cancels instead of reinstalling. The same
+holds for an update or recovery that is running at that moment: it ends `cancelled`.
 
 **Pre-release builds:** Thermo for Linux has not been released yet. Development packages built
 before the first public release (up to round 3 of the phase-4 review) used other recovery-unit

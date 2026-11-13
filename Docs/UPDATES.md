@@ -1157,9 +1157,12 @@ removed, the result is `cancelled`, and nothing is reinstalled — also when the
 package's scripts or happened with any environment. Half-installed, unpacked, half-configured and
 trigger-pending states, and an installed version other than the journal's, are the updater's own
 unfinished work: recovery restores. A dpkg that cannot be asked leaves the recovery pending. The
-install step itself refuses to reinstall a removed package, so even a live run whose package is
-removed between two steps never undoes the removal (it ends `rollback_incomplete` and the next
-recovery cancels).
+install step itself refuses to reinstall a removed package, so a run whose package is removed while
+it runs (an `apt remove` during its health check) never undoes the removal. The same rule is applied
+again when an update, a rollback or a recovery returns unfinished: a removal made meanwhile cancels
+it in that same run (result `cancelled`). Without that, its journal was written back as
+`rollback_incomplete` after the `prerm` had set it aside, with nothing left to recover it — and a
+later reinstall by hand was then "recovered" to the old build (seen on real dpkg).
 
 `prerm remove` needs no flag and no lock for this. As a documented best-effort courtesy it disarms
 a pending recovery at once (sets an unfinished journal aside, removes the marker and units, stops
@@ -1282,8 +1285,10 @@ the simulation root's `/etc/systemd/system`. Round 3: a rollback target that shi
 refused, journaled, with dpkg untouched (it replaces round 2's "survives the uninstall fallback"
 case: the updater no longer removes the package); a deliberate removal (`rc` and purged) while an
 update is pending, after a rollback to an older package, and under update-lock contention, each
-staying removed through the registered "boot" entry point and a later apply; and the unfinished
-dpkg states `iU`, `iF`, `iH` restored.
+staying removed through the registered "boot" entry point and a later apply; a removal during an
+update's health check and during a recovery's (with the `prerm`'s cleanup lost, and done meanwhile)
+cancelled by that run, with no journal written back and a later reinstall left alone; and the
+unfinished dpkg states `iU`, `iF`, `iH` restored.
 
 Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
 `exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now

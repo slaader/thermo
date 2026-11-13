@@ -713,6 +713,9 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
             ))
         }
     };
+    if let Some(r) = cancel_if_removed(s, &e, &j, say) {
+        return Some(r);
+    }
     let saved = finish(s, &j, false);
     if !j.pending() && saved.is_ok() {
         clear_recovery(s);
@@ -741,12 +744,16 @@ fn cancel_after_removal(s: &Settings, j: &Journal, why: &str, say: &dyn Fn(&str)
     s.log(&msg);
     let journal = s.layout.journal();
     let aside = s.layout.update_dir().join("journal.cancelled.json");
-    if let Err(e) = std::fs::rename(&journal, &aside) {
-        let m = format!("cannot set the journal aside ({e}); the recovery stays pending");
-        s.log(&m);
-        let mut r = plain("recovery", "recovery_failed", m, s);
-        r.pending = true;
-        return r;
+    // Absent: already set aside (the removal's prerm, best effort) and not written again.
+    match std::fs::rename(&journal, &aside) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            let m = format!("cannot set the journal aside ({e}); the recovery stays pending");
+            s.log(&m);
+            let mut r = plain("recovery", "recovery_failed", m, s);
+            r.pending = true;
+            return r;
+        }
+        _ => {}
     }
     if let Ok(d) = std::fs::File::open(s.layout.update_dir()) {
         let _ = d.sync_all();
@@ -755,6 +762,25 @@ fn cancel_after_removal(s: &Settings, j: &Journal, why: &str, say: &dyn Fn(&str)
     let r = plain(&j.id, "cancelled", msg, s);
     let _ = write_json(&s.layout.last_run(), &r);
     r
+}
+
+/// The same rule once more after a transaction or its recovery returns: a run left pending
+/// because the package was removed while it ran (`apt remove` during its health check) is
+/// cancelled now. Otherwise its journal would be written back after the removal's prerm set it
+/// aside, and would "recover" a later reinstall (review round 3, finding 15: an active recovery).
+fn cancel_if_removed(
+    s: &Settings,
+    e: &LinuxEffects,
+    j: &Journal,
+    say: &dyn Fn(&str),
+) -> Option<RunResult> {
+    if !j.pending() {
+        return None;
+    }
+    match e.package_state() {
+        super::effects::PackageState::Removed(why) => Some(cancel_after_removal(s, j, &why, say)),
+        _ => None,
+    }
 }
 
 /// `thermo update status`: recovers first when root.
@@ -931,6 +957,9 @@ pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
                 s,
             ));
         }
+        if let Some(r) = cancel_if_removed(s, &e, &j, say) {
+            return Ok(r);
+        }
         let saved = finish(s, &j, o.fail_policy_write);
         if !j.pending() && saved.is_ok() {
             clear_recovery(s);
@@ -1068,6 +1097,9 @@ pub fn rollback(s: &Settings, to: Option<i64>, o: &ApplyOptions, say: &dyn Fn(&s
                 "simulated crash after the terminal journal, before the policy",
                 s,
             ));
+        }
+        if let Some(r) = cancel_if_removed(s, &e, &j, say) {
+            return Ok(r);
         }
         let saved = finish(s, &j, o.fail_policy_write);
         if !j.pending() && saved.is_ok() {

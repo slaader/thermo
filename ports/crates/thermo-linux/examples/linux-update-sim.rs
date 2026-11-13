@@ -1073,6 +1073,131 @@ fn removal_under_lock_contention_stays_removed() -> Result<(), String> {
     stays_removed(&c, "after the lock")
 }
 
+/// What the package's `prerm remove` does, best effort: a pending journal set aside, the marker
+/// and the recovery units removed.
+fn prerm_cleanup(c: &Case) {
+    let l = c.layout();
+    let _ = std::fs::rename(l.journal(), l.update_dir().join("journal.cancelled.json"));
+    for f in [
+        l.recovery_marker(),
+        l.p("/etc/systemd/system/thermo-recover.service"),
+        l.p("/etc/systemd/system/thermo-recover.timer"),
+        l.p("/etc/systemd/system/timers.target.wants/thermo-recover.timer"),
+    ] {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// Review round 3, finding 15 ("cover an active recovery"): a deliberate removal while an update
+/// or its recovery runs — here during a health check — is cancelled by that same run. Before, the
+/// run ended `rollback_incomplete` and wrote its pending journal back after the prerm had set it
+/// aside: nothing armed, but a later reinstall was then "recovered" to the old build (seen on real
+/// dpkg). Variants: during the update's health check (the prerm's cleanup lost), and during the
+/// recovery's health check (the prerm's cleanup done meanwhile).
+fn removal_during_a_running_transaction_is_cancelled() -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    for during_recovery in [false, true] {
+        let label = if during_recovery {
+            "removed during the recovery's health check"
+        } else {
+            "removed during the update's health check"
+        };
+        let c = Case::new(if during_recovery {
+            "removed-in-recovery"
+        } else {
+            "removed-in-update"
+        });
+        c.install_initial(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.17.1", 100));
+        c.publish(&pkg("0.18.0", 101));
+        let s = c.settings();
+        let l = c.layout();
+        if during_recovery {
+            let o = ApplyOptions {
+                faults: Faults::parse("crash-after:install").unwrap(),
+                ..opts()
+            };
+            run::apply(&s, &o, &quiet);
+        }
+        let (step, want) = if during_recovery {
+            ("undo-install: dpkg-deb -x", 100)
+        } else {
+            ("install: dpkg-deb -x", 101)
+        };
+        let n0 = std::fs::read(l.log_file()).map(|b| b.len()).unwrap_or(0);
+        let pid0 = std::fs::read(l.sim_service()).ok();
+        // The run: the retained runner's entry point (boot/timer), or an ordinary update.
+        let child = if during_recovery {
+            Some(
+                Command::new(l.recovery_runner())
+                    .args(["update", "_recover", "--simulate", "--prefix"])
+                    .arg(&c.prefix)
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let update = (!during_recovery).then(|| {
+            let s = c.settings();
+            std::thread::spawn(move || run::apply(&s, &opts(), &quiet))
+        });
+        // Wait until that run has installed `want` and started its daemon (its health check
+        // runs at least 3 s), then remove the package.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let log = std::fs::read(l.log_file()).unwrap_or_default();
+            let new = String::from_utf8_lossy(log.get(n0..).unwrap_or_default()).to_string();
+            let restarted = std::fs::read(l.sim_service())
+                .ok()
+                .is_some_and(|b| Some(&b) != pid0.as_ref());
+            let up = thermo_linux::status::DaemonStatus::load(&l.status_file())
+                .ok()
+                .is_some_and(|st| {
+                    st.build == want
+                        && st
+                            .age(thermo_core::clock::unix_now())
+                            .is_some_and(|a| a < 2.0)
+                });
+            if new.contains(step) && restarted && up {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err(format!("{label}: the daemon of {want} never started"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        remove_deliberately(&c, false);
+        if during_recovery {
+            prerm_cleanup(&c);
+        }
+        if let Some(mut ch) = child {
+            ch.wait().map_err(|e| e.to_string())?;
+        }
+        if let Some(u) = update {
+            let r = u.join().map_err(|_| "update thread panicked")?;
+            check(
+                r.result == "cancelled",
+                &format!("{label}: the update reports its cancellation: {r:?}"),
+            )?;
+        }
+        stays_removed(&c, label)?;
+        check(
+            !l.journal().exists(),
+            &format!("{label}: no journal written back after the removal"),
+        )?;
+        // Reinstalled by hand later (a newer build): nothing old is "recovered" over it.
+        c.install_initial(&pkg("0.18.0", 101));
+        let r = run::recover(&s, &quiet).map_err(|e| e.message)?;
+        check(
+            r.is_none() && c.installed() == Some(101),
+            &format!("{label}: a later reinstall is left alone: {r:?}"),
+        )?;
+    }
+    Ok(())
+}
+
 /// Review round 3: partial dpkg states and a wrong installed version are the updater's own
 /// unfinished work: recovery restores them.
 fn partial_dpkg_states_are_restored() -> Result<(), String> {
@@ -1486,6 +1611,10 @@ fn main() {
         (
             "removal under update-lock contention stays removed",
             removal_under_lock_contention_stays_removed,
+        ),
+        (
+            "removal while an update or its recovery runs is cancelled by that run",
+            removal_during_a_running_transaction_is_cancelled,
         ),
         (
             "partial dpkg states (iU, iF, iH) are restored",
