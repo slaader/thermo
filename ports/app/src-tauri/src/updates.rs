@@ -17,10 +17,12 @@
 //! `thermo update`.
 
 use serde_json::{json, Value};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use thermo_service::update::client::{self, ApplyOptions, ApplyOutcome, Settings};
+use thermo_wire::updates::InstalledVersion;
+use thermo_wire::updates_windows::WindowsManifest;
 use thermo_wire::{UpdateReply, UpdateState};
 
 /// What the control shows (Mac `UpdateUIState`).
@@ -114,6 +116,137 @@ pub fn busy() -> bool {
     reserved() || matches!(state(), UiState::Checking | UiState::Updating(_))
 }
 
+// MARK: the updater behind the monitor — a seam so the orchestration is tested with a fake
+// (review round 2, findings 8 and 9); the real one is `thermo_service::update::client`.
+
+/// What the service says before an inbound update request checks the feed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServiceState {
+    /// The updater settings could be read.
+    pub settings: bool,
+    /// "Let my other computers start an update here".
+    pub remote_allowed: bool,
+    /// The service could not be asked.
+    pub error: Option<String>,
+    /// A feed and trusted keys are configured.
+    pub configured: bool,
+    /// The service has a transaction running or pending.
+    pub busy: bool,
+    pub installed: Option<InstalledVersion>,
+}
+
+/// One feed check: `status` is `available`, `up-to-date` or a refusal (`explain`).
+#[derive(Debug, Clone)]
+pub struct FeedCheck {
+    pub status: String,
+    pub explain: String,
+    pub manifest: WindowsManifest,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Applied {
+    /// The service accepted the run; its result comes from `wait`.
+    Started(String),
+    /// Nothing was installed (e.g. the feed no longer offers the confirmed build).
+    Nothing(String),
+}
+
+pub trait Backend: Send + Sync {
+    fn feed_configured(&self) -> bool;
+    fn auto_install(&self) -> bool;
+    fn service(&self) -> ServiceState;
+    fn check(&self) -> Result<FeedCheck, String>;
+    /// Installs exactly `m` (its build and SHA-256), nothing else.
+    fn apply(&self, m: &WindowsManifest, reopen: bool) -> Result<Applied, String>;
+    /// The run's (result, message), across service restarts.
+    fn wait(&self, run_id: &str) -> Result<(String, String), String>;
+    fn pause(&self, d: Duration);
+}
+
+struct Real;
+
+impl Backend for Real {
+    fn feed_configured(&self) -> bool {
+        settings().is_ok_and(|s| s.feed.is_some())
+    }
+    fn auto_install(&self) -> bool {
+        settings().is_ok_and(|s| s.auto_install())
+    }
+    fn service(&self) -> ServiceState {
+        let Ok(s) = settings() else {
+            return ServiceState::default();
+        };
+        let mut st = ServiceState {
+            settings: true,
+            remote_allowed: s.remote_allowed(),
+            ..Default::default()
+        };
+        match client::status(&s) {
+            Ok(x) => {
+                st.configured = s.feed.is_some() && x.trusted_keys > 0;
+                st.busy = x.busy || x.pending;
+                st.installed = x.installed;
+            }
+            // 15 = not configured (also every non-Windows build).
+            Err(e) if e.code == 15 => {}
+            Err(e) => st.error = Some(e.message),
+        }
+        st
+    }
+    fn check(&self) -> Result<FeedCheck, String> {
+        let s = settings()?;
+        client::check(&s, false)
+            .map(|c| FeedCheck {
+                status: c.info.status,
+                explain: c.info.explain,
+                manifest: c.info.manifest,
+            })
+            .map_err(|e| e.message)
+    }
+    fn apply(&self, m: &WindowsManifest, reopen: bool) -> Result<Applied, String> {
+        let s = settings()?;
+        let o = ApplyOptions {
+            open: reopen,
+            expect: Some((m.build, m.sha256.clone())),
+            ..Default::default()
+        };
+        match client::apply(&s, &o, &mut |l| crate::log(&format!("update: {l}"))) {
+            Ok(ApplyOutcome::Started { run_id, .. }) => Ok(Applied::Started(run_id)),
+            Ok(ApplyOutcome::Nothing(c)) => Ok(Applied::Nothing(c.explain)),
+            Err(e) => Err(e.message),
+        }
+    }
+    fn wait(&self, run_id: &str) -> Result<(String, String), String> {
+        let s = settings()?;
+        client::wait(&s, run_id, Duration::from_secs(1800))
+            .map(|r| (r.result, r.message))
+            .map_err(|e| e.message)
+    }
+    fn pause(&self, d: Duration) {
+        std::thread::sleep(d);
+    }
+}
+
+static BACKEND: Mutex<Option<Arc<dyn Backend>>> = Mutex::new(None);
+
+fn backend() -> Arc<dyn Backend> {
+    BACKEND
+        .lock()
+        .ok()
+        .and_then(|b| b.clone())
+        .unwrap_or_else(|| Arc::new(Real))
+}
+
+/// The monitor's state is process-wide: tests that touch it (here and the app's sharing test, which
+/// sends an inbound "update") run one at a time.
+#[cfg(test)]
+pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+fn set_backend(b: Option<Arc<dyn Backend>>) {
+    *BACKEND.lock().unwrap_or_else(|e| e.into_inner()) = b;
+}
+
 /// The tray menu item's text (Mac `menuTitle`).
 pub fn menu_title(en: bool) -> String {
     let (cs, e) = match state() {
@@ -149,11 +282,32 @@ pub fn value() -> Value {
         "lastCheck": s.as_ref().and_then(client::last_check)})
 }
 
+/// The install path's own transitions (Updating, and the run's result).
 fn set(s: UiState) {
     crate::log(&format!("gui: update control {s:?}"));
     if let Ok(mut st) = MONITOR.state.lock() {
         *st = s;
     }
+    notify();
+}
+
+/// A feed check's transitions: never over an active install, compared and written under the same
+/// lock (review round 2, finding 8). Only the install path ends Updating.
+fn set_check_state(s: UiState) {
+    let written = match MONITOR.state.lock() {
+        Ok(mut st) if !matches!(*st, UiState::Updating(_)) => {
+            *st = s.clone();
+            true
+        }
+        _ => false,
+    };
+    if written {
+        crate::log(&format!("gui: update control {s:?}"));
+        notify();
+    }
+}
+
+fn notify() {
     if let Some(app) = MONITOR.app.get() {
         let a = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -175,63 +329,83 @@ fn window_open(app: &AppHandle) -> bool {
         .is_some_and(|w| w.is_visible().unwrap_or(false))
 }
 
-/// Check now. Ok(Some(offered)) = a newer build is available.
-fn check() -> Result<(client::Checked, Option<String>), String> {
-    let s = settings()?;
-    set(UiState::Checking);
-    match client::check(&s, false) {
+/// Check now. Ok(Some(offered)) = a newer build is available. Never clears an active install.
+fn check() -> Result<(FeedCheck, Option<String>), String> {
+    set_check_state(UiState::Checking);
+    match backend().check() {
         Ok(c) => {
-            let offered = (c.info.status == "available").then(|| c.info.manifest.offered());
-            set(match &offered {
+            let offered = (c.status == "available").then(|| c.manifest.offered());
+            set_check_state(match &offered {
                 Some(o) => UiState::Available(o.clone()),
                 None => UiState::Idle,
             });
             Ok((c, offered))
         }
         Err(e) => {
-            set(UiState::Error(e.message.clone()));
-            Err(e.message)
+            set_check_state(UiState::Error(e.clone()));
+            Err(e)
         }
     }
 }
 
-/// Starts the install through the service. The service quits this app before msiexec runs.
-/// `confirmed` = the build and SHA-256 that were shown: nothing else is installed (review phase 3,
-/// finding 6).
-pub fn install(
-    m: &thermo_wire::updates_windows::WindowsManifest,
-    reopen: bool,
-) -> Result<(), String> {
-    let s = settings()?;
-    let offered = m.offered();
-    set(UiState::Updating(offered.clone()));
-    let o = ApplyOptions {
-        open: reopen,
-        expect: Some((m.build, m.sha256.clone())),
-        ..Default::default()
-    };
-    match client::apply(&s, &o, &mut |l| crate::log(&format!("update: {l}"))) {
-        Ok(ApplyOutcome::Started { run_id, .. }) => {
+/// How often a started run whose result was lost is looked up again (review round 2, finding 9).
+const RECONCILE_ATTEMPTS: usize = 20;
+const RECONCILE_PAUSE: Duration = Duration::from_secs(30);
+
+/// Starts the install of exactly `m` (its build and SHA-256; review phase 3, finding 6) through the
+/// service, which quits this app before msiexec runs. Takes the caller's `reservation` and keeps
+/// it until the run's result is known (review round 2, findings 8 and 9): a started run owns the
+/// updater whatever a feed check writes; Nothing or an error releases it at once.
+pub fn install(m: &WindowsManifest, reopen: bool, reservation: Reservation) -> Result<(), String> {
+    let b = backend();
+    set(UiState::Updating(m.offered()));
+    match b.apply(m, reopen) {
+        Ok(Applied::Started(run_id)) => {
             crate::log(&format!("update run {run_id} started"));
-            // Normally this app is quit by the runner. If it is still here after the run, show why.
-            std::thread::spawn(move || {
-                if let Ok(r) = client::wait(&s, &run_id, Duration::from_secs(1800)) {
-                    if r.result != "installed" {
-                        set(UiState::Error(format!("{}: {}", r.result, r.message)));
-                    } else {
-                        set(UiState::Idle);
-                    }
-                }
-            });
+            // Normally the runner quits this app. If it is still here, the run's result decides.
+            std::thread::spawn(move || watch_run(b, run_id, reservation));
             Ok(())
         }
-        Ok(ApplyOutcome::Nothing(c)) => {
+        Ok(Applied::Nothing(explain)) => {
             set(UiState::Idle);
-            Err(c.explain)
+            drop(reservation);
+            Err(explain)
         }
         Err(e) => {
-            set(UiState::Error(e.message.clone()));
-            Err(e.message)
+            set(UiState::Error(e.clone()));
+            drop(reservation);
+            Err(e)
+        }
+    }
+}
+
+/// Holds `reservation` until the run's result; a lost wait asks the service, and while it still has
+/// a transaction the run is looked up again (bounded), otherwise the state turns terminal.
+fn watch_run(b: Arc<dyn Backend>, run_id: String, reservation: Reservation) {
+    let _held = reservation;
+    for attempt in 1..=RECONCILE_ATTEMPTS {
+        match b.wait(&run_id) {
+            Ok((result, message)) => {
+                set(if result == "installed" {
+                    UiState::Idle
+                } else {
+                    UiState::Error(format!("{result}: {message}"))
+                });
+                return;
+            }
+            Err(e) => {
+                if b.service().busy && attempt < RECONCILE_ATTEMPTS {
+                    crate::log(&format!(
+                        "update run {run_id}: no result yet ({e}); the service still has a transaction"
+                    ));
+                    b.pause(RECONCILE_PAUSE);
+                    continue;
+                }
+                set(UiState::Error(format!(
+                    "the result of update run {run_id} is unknown ({e})"
+                )));
+                return;
+            }
         }
     }
 }
@@ -260,20 +434,19 @@ pub fn start(app: AppHandle) {
 }
 
 fn periodic() {
-    let Ok(s) = settings() else { return };
-    if s.feed.is_none() || busy() {
+    let b = backend();
+    if !b.feed_configured() || busy() {
         return;
     }
-    // Held through the check and the install's start: an update-center round cannot interleave.
-    let Some(_reservation) = reserve("scheduled check") else {
+    // Held through the check and, when it installs, until the run's result.
+    let Some(reservation) = reserve("scheduled check") else {
         return;
     };
-    let auto = s.auto_install();
     if let Ok((c, Some(offered))) = check() {
-        if auto {
+        if b.auto_install() {
             crate::log(&format!("gui: unattended install of {offered} (automatic)"));
             let reopen = MONITOR.app.get().is_some_and(window_open);
-            let _ = install(&c.info.manifest, reopen);
+            let _ = install(&c.manifest, reopen, reservation);
         }
     }
 }
@@ -302,31 +475,55 @@ fn message_box(text: &str, _yes_no: bool) -> bool {
 }
 
 /// This PC's line of the update center: the feed check (Mac `startCenterCheck`), the manifest that
-/// would be installed and "0.17.2 (build 121)" as offered.
-pub fn center_check() -> (
+/// This PC's line of the update center: the feed check (Mac `startCenterCheck`), the manifest that
+/// would be installed and "0.17.2 (build 121)" as offered. Reserves the updater for the check,
+/// waiting at most `wait` for another operation, and never checks during an install (review round
+/// 2, finding 8).
+pub fn center_check(
+    wait: Duration,
+) -> (
     thermo_core::update_plan::LocalCheck,
-    Option<thermo_wire::updates_windows::WindowsManifest>,
+    Option<WindowsManifest>,
     Option<String>,
 ) {
     use thermo_core::update_plan::LocalCheck;
-    let Ok(s) = settings() else {
-        return (LocalCheck::Unconfigured, None, None);
-    };
-    if s.feed.is_none() {
+    let b = backend();
+    if !b.feed_configured() {
         return (LocalCheck::Unconfigured, None, None);
     }
+    let until = Instant::now() + wait;
+    let _reservation = loop {
+        if matches!(state(), UiState::Updating(_)) {
+            return (
+                LocalCheck::Failed("an install is already running".into()),
+                None,
+                None,
+            );
+        }
+        if let Some(r) = reserve("update center check") {
+            break r;
+        }
+        if Instant::now() >= until {
+            return (
+                LocalCheck::Failed("another update operation is still running".into()),
+                None,
+                None,
+            );
+        }
+        b.pause(Duration::from_millis(250));
+    };
     match check() {
         Err(e) => (LocalCheck::Failed(e), None, None),
         Ok((c, _)) => {
-            let m = c.info.manifest;
+            let m = c.manifest;
             let offered = Some(m.offered());
             let feed_build = m.build;
-            let check = match c.info.status.as_str() {
+            let check = match c.status.as_str() {
                 "available" => LocalCheck::Available { feed_build },
                 "up-to-date" => LocalCheck::UpToDate { feed_build },
                 _ => LocalCheck::Refused {
                     feed_build,
-                    reason: c.info.explain.clone(),
+                    reason: c.explain.clone(),
                 },
             };
             (check, Some(m), offered)
@@ -334,44 +531,70 @@ pub fn center_check() -> (
     }
 }
 
-/// The update center on another host asks: answer what this PC does, then do it.
+/// The update center on another host asks: answer what this PC does, then do it — through the same
+/// monitored install as every other path, so a failure is reported and releases the updater
+/// (review round 2, finding 9).
 pub fn remote() -> UpdateReply {
-    let me = || thermo_wire::updates::InstalledVersion {
+    let b = backend();
+    let me = || InstalledVersion {
         version: thermo_version::VERSION.into(),
         build: thermo_version::BUILD,
     };
-    let busy_reply = |s: Option<&Settings>| {
-        let st = s
-            .and_then(|s| client::status(s).ok())
-            .and_then(|x| x.installed)
-            .unwrap_or_else(me);
-        UpdateReply::new(
+    // Atomically: an update-center round, a check or an install in progress answers busy.
+    let Some(reservation) = reserve("remote request") else {
+        let v = b.service().installed.unwrap_or_else(me);
+        return UpdateReply::new(
             UpdateState::Busy,
-            Some(st.version),
-            Some(st.build),
+            Some(v.version),
+            Some(v.build),
             None,
             None,
+        );
+    };
+    let st = b.service();
+    if !st.settings {
+        return UpdateReply::new(UpdateState::Unconfigured, None, None, None, None);
+    }
+    let v = st.installed.clone().unwrap_or_else(me);
+    let reply = |state, offered: Option<String>, message: Option<String>| {
+        UpdateReply::new(
+            state,
+            Some(v.version.clone()),
+            Some(v.build),
+            offered,
+            message,
         )
     };
-    // Atomically: an update-center round or a scheduled install in progress answers busy.
-    let Some(reservation) = reserve("remote request") else {
-        return busy_reply(settings().ok().as_ref());
-    };
-    let Ok(s) = settings() else {
-        return UpdateReply::new(UpdateState::Unconfigured, None, None, None, None);
-    };
-    if matches!(state(), UiState::Checking | UiState::Updating(_)) {
-        return busy_reply(Some(&s));
+    if !st.remote_allowed {
+        return reply(UpdateState::Disabled, None, None);
     }
-    let (reply, job) = client::remote_update(&s, Some(me()));
-    if let (Some(job), Some(offered)) = (job, reply.offered.clone()) {
-        set(UiState::Updating(offered));
-        std::thread::spawn(move || {
-            let _held = reservation;
-            job();
-        });
+    if let Some(e) = st.error {
+        return reply(UpdateState::Failed, None, Some(e));
     }
-    reply
+    if !st.configured {
+        return reply(UpdateState::Unconfigured, None, None);
+    }
+    if st.busy || matches!(state(), UiState::Checking | UiState::Updating(_)) {
+        return reply(UpdateState::Busy, None, None);
+    }
+    match check() {
+        Err(e) => reply(UpdateState::Failed, None, Some(e)),
+        Ok((c, Some(offered))) => {
+            crate::log(&format!(
+                "gui: unattended install of {offered} (asked by another host)"
+            ));
+            let reopen = MONITOR.app.get().is_some_and(window_open);
+            let m = c.manifest;
+            std::thread::spawn(move || {
+                if let Err(e) = install(&m, reopen, reservation) {
+                    crate::log(&format!("remote update not installed: {e}"));
+                }
+            });
+            reply(UpdateState::Started, Some(offered), None)
+        }
+        Ok((c, None)) if c.status == "up-to-date" => reply(UpdateState::UpToDate, None, None),
+        Ok((c, None)) => reply(UpdateState::Refused, None, Some(c.explain)),
+    }
 }
 
 /// The runner says: quit now, the installation is replaced. Leave the reopen mark if the main
@@ -452,12 +675,144 @@ pub async fn update_check(app: AppHandle) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use super::SERIAL;
+
+    #[derive(Default)]
+    struct Fake {
+        services: Mutex<VecDeque<ServiceState>>,
+        check: Mutex<Option<Result<FeedCheck, String>>>,
+        checks: AtomicUsize,
+        applies: Mutex<VecDeque<Result<Applied, String>>>,
+        apply_gate: Mutex<Option<Receiver<()>>>,
+        waits: Mutex<VecDeque<Result<(String, String), String>>>,
+        wait_gate: Mutex<Option<Receiver<()>>>,
+        wait_calls: AtomicUsize,
+        pauses: AtomicUsize,
+    }
+
+    fn gate(g: &Mutex<Option<Receiver<()>>>) {
+        let rx = g.lock().unwrap().take();
+        if let Some(rx) = rx {
+            let _ = rx.recv();
+        }
+    }
+
+    impl Backend for Fake {
+        fn feed_configured(&self) -> bool {
+            true
+        }
+        fn auto_install(&self) -> bool {
+            true
+        }
+        fn service(&self) -> ServiceState {
+            let mut q = self.services.lock().unwrap();
+            if q.len() > 1 {
+                q.pop_front().unwrap()
+            } else {
+                q.front().cloned().unwrap_or_else(ok_service)
+            }
+        }
+        fn check(&self) -> Result<FeedCheck, String> {
+            self.checks.fetch_add(1, Ordering::SeqCst);
+            self.check
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| Ok(available(121)))
+        }
+        fn apply(&self, _: &WindowsManifest, _: bool) -> Result<Applied, String> {
+            gate(&self.apply_gate);
+            self.applies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok(Applied::Started("run1".into())))
+        }
+        fn wait(&self, _: &str) -> Result<(String, String), String> {
+            self.wait_calls.fetch_add(1, Ordering::SeqCst);
+            gate(&self.wait_gate);
+            self.waits
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok(("installed".into(), String::new())))
+        }
+        fn pause(&self, _: Duration) {
+            self.pauses.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn ok_service() -> ServiceState {
+        ServiceState {
+            settings: true,
+            remote_allowed: true,
+            error: None,
+            configured: true,
+            busy: false,
+            installed: Some(thermo_wire::updates::InstalledVersion {
+                version: "0.17.1".into(),
+                build: 120,
+            }),
+        }
+    }
+
+    fn manifest(build: i64) -> WindowsManifest {
+        serde_json::from_value(serde_json::json!({
+            "schema": 2, "product": "cz.sgdovin.Thermo.windows", "platform": "windows-x64",
+            "channel": "stable", "version": "0.18.0", "build": build, "minimumOS": "10.0.19041",
+            "url": format!("releases/{build}/Thermo.msi"), "sha256": "ab".repeat(32), "size": 1,
+            "keys": [], "source": {"revision": "0".repeat(40), "dirty": false},
+            "notes": "", "publishedAt": "2026-11-13T00:00:00Z"
+        }))
+        .unwrap()
+    }
+    fn available(build: i64) -> FeedCheck {
+        FeedCheck {
+            status: "available".into(),
+            explain: String::new(),
+            manifest: manifest(build),
+        }
+    }
+
+    /// A clean monitor with `fake` as the updater.
+    fn setup(fake: Fake) -> Arc<Fake> {
+        let fake = Arc::new(fake);
+        *MONITOR.state.lock().unwrap() = UiState::Idle;
+        *OPERATION.lock().unwrap() = None;
+        let backend: Arc<dyn Backend> = fake.clone();
+        set_backend(Some(backend));
+        fake
+    }
+    fn teardown() {
+        set_backend(None);
+        *MONITOR.state.lock().unwrap() = UiState::Idle;
+        *OPERATION.lock().unwrap() = None;
+    }
+    fn eventually(what: &str, cond: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !cond() {
+            assert!(Instant::now() < until, "timed out waiting for: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn gated() -> (Sender<()>, Receiver<()>) {
+        channel()
+    }
 
     /// Review round 1, finding 5: while the update center's round holds the updater (remote hosts
     /// first, this PC last), neither the scheduled check nor an inbound "update" request may start
     /// this PC's install; once the round is done they may again.
     #[test]
     fn a_center_round_reserves_the_updater() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        setup(Fake::default());
         let round = reserve("update center").expect("the updater is free");
         assert!(busy());
         assert!(
@@ -477,5 +832,142 @@ mod tests {
         );
         drop(scheduled);
         assert!(!busy());
+        teardown();
+    }
+
+    /// Review round 2, finding 8: a feed check that does not own the updater (an older center
+    /// check, or any other) never clears an active install, and the install's owner keeps the
+    /// updater from apply until the run's result — a center round and an inbound request stay busy.
+    #[test]
+    fn a_feed_check_never_clears_an_active_install() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (apply_go, apply_rx) = gated();
+        let (wait_go, wait_rx) = gated();
+        let fake = Fake::default();
+        *fake.apply_gate.lock().unwrap() = Some(apply_rx);
+        *fake.wait_gate.lock().unwrap() = Some(wait_rx);
+        let fake = setup(fake);
+        let r = reserve("scheduled check").unwrap();
+        let installer = std::thread::spawn(move || install(&manifest(121), false, r));
+        eventually("the install started", || {
+            matches!(state(), UiState::Updating(_))
+        });
+        // The unreserved feed check finishes while apply is held: Updating stays.
+        assert!(check().is_ok());
+        assert!(matches!(state(), UiState::Updating(_)), "{:?}", state());
+        assert!(reserve("update center").is_none());
+        assert_eq!(remote().known(), Some(UpdateState::Busy));
+        apply_go.send(()).unwrap();
+        assert!(installer.join().unwrap().is_ok(), "apply: Started");
+        // Started, result not known yet: still owned, still busy.
+        eventually("waiting for the run", || {
+            fake.wait_calls.load(Ordering::SeqCst) == 1
+        });
+        assert!(check().is_ok());
+        assert!(matches!(state(), UiState::Updating(_)), "{:?}", state());
+        assert!(reserve("update center").is_none());
+        assert_eq!(remote().known(), Some(UpdateState::Busy));
+        wait_go.send(()).unwrap();
+        eventually("released after the result", || reserve("probe").is_some());
+        assert_eq!(state(), UiState::Idle);
+        teardown();
+    }
+
+    /// Review round 2, finding 8: the center's own feed check reserves the updater, waits for
+    /// another operation at most `wait`, and then says so instead of checking anyway.
+    #[test]
+    fn the_center_check_reserves_and_gives_up_after_its_wait() {
+        use thermo_core::update_plan::LocalCheck;
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let fake = setup(Fake::default());
+        let other = reserve("scheduled check").unwrap();
+        let (check, m, _) = center_check(Duration::from_millis(100));
+        assert!(matches!(check, LocalCheck::Failed(_)), "{check:?}");
+        assert!(m.is_none());
+        assert_eq!(fake.checks.load(Ordering::SeqCst), 0, "no unreserved check");
+        drop(other);
+        let (check, m, _) = center_check(Duration::from_millis(100));
+        assert_eq!(check, LocalCheck::Available { feed_build: 121 });
+        assert!(m.is_some());
+        assert!(!busy(), "released after the check");
+        // During an install it does not check at all.
+        *MONITOR.state.lock().unwrap() = UiState::Updating("x".into());
+        let (check, _, _) = center_check(Duration::from_millis(100));
+        assert!(matches!(check, LocalCheck::Failed(_)), "{check:?}");
+        assert_eq!(fake.checks.load(Ordering::SeqCst), 1);
+        teardown();
+    }
+
+    /// Review round 2, finding 9: an inbound update whose install fails, or finds nothing to
+    /// install, ends with a terminal state and releases the updater (a retry or a center round may
+    /// start); it never leaves "busy" latched.
+    #[test]
+    fn a_failed_inbound_update_releases_the_updater() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for (applied, want) in [
+            (
+                Err("download failed".to_string()),
+                UiState::Error("download failed".into()),
+            ),
+            (
+                Ok(Applied::Nothing("the feed changed".into())),
+                UiState::Idle,
+            ),
+            (
+                Ok(Applied::Started("r2".into())),
+                UiState::Error("rolled_back: health check failed".into()),
+            ),
+        ] {
+            let fake = Fake::default();
+            fake.applies.lock().unwrap().push_back(applied);
+            fake.waits
+                .lock()
+                .unwrap()
+                .push_back(Ok(("rolled_back".into(), "health check failed".into())));
+            setup(fake);
+            let reply = remote();
+            assert_eq!(reply.known(), Some(UpdateState::Started), "{reply:?}");
+            assert_eq!(reply.offered.as_deref(), Some("0.18.0 (build 121)"));
+            eventually("released", || reserve("update center").is_some());
+            assert_eq!(state(), want);
+            assert!(!matches!(state(), UiState::Updating(_)));
+            *OPERATION.lock().unwrap() = None;
+        }
+        teardown();
+    }
+
+    /// Review round 2, finding 9: when the wait for a started run fails, the service decides —
+    /// while it still has a transaction the updater stays owned and the run is looked up again;
+    /// once it has none the state turns terminal and the updater is released (bounded).
+    #[test]
+    fn a_lost_run_is_reconciled_with_the_service() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let fake = Fake::default();
+        {
+            let mut w = fake.waits.lock().unwrap();
+            for _ in 0..3 {
+                w.push_back(Err("the pipe broke".into()));
+            }
+        }
+        {
+            let mut q = fake.services.lock().unwrap();
+            q.push_back(ok_service()); // the inbound request's own look
+            for busy in [true, true, false] {
+                let mut st = ok_service();
+                st.busy = busy;
+                q.push_back(st);
+            }
+        }
+        let fake = setup(fake);
+        assert_eq!(remote().known(), Some(UpdateState::Started));
+        eventually("released", || reserve("update center").is_some());
+        assert_eq!(fake.wait_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(fake.pauses.load(Ordering::SeqCst), 2);
+        assert!(
+            matches!(state(), UiState::Error(ref e) if e.contains("pipe broke")),
+            "{:?}",
+            state()
+        );
+        teardown();
     }
 }

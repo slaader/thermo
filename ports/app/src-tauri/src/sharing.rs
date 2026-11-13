@@ -632,6 +632,11 @@ mod tests {
             sharing.last_error.lock().unwrap()
         );
         let pin = sharing.pin().unwrap();
+        // The update monitor is process-wide (an inbound "update" below); the updater tests swap
+        // its backend, so they do not run at the same time.
+        let _serial = crate::updates::SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         rt.block_on(async {
             assert_eq!(
                 thermo_share::fetch_pin("127.0.0.1", port).await.unwrap(),

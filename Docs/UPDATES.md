@@ -948,6 +948,17 @@ inbound request is answered `busy`; a round that cannot get the reservation does
 panel says "An update is already running on this PC". So this PC never installs before the asked hosts
 answered, and at most one local install starts.
 
+Since review round 2 (findings 8 and 9) ownership no longer rests on the displayed state. The center's
+own feed check reserves the updater too (waiting up to 60 s for another operation, then saying so
+instead of checking anyway), and no feed check can overwrite an active install's state (compared and
+written under one lock). An install takes its caller's reservation and keeps it until the run's result
+is known: a run the service accepted keeps this PC busy until then, while "nothing to install" or a
+failed apply ends at once with a final state and frees the updater. If the wait for a started run
+itself fails, the service decides: while it still has a transaction the run is looked up again (every
+30 s, at most 20 times), otherwise the state turns into an error and the updater is free. An inbound
+`update` request goes through the same monitored install, so a download or verification failure no
+longer leaves this PC answering `busy` until Thermo is restarted.
+
 Settings → Updates also has "Instalovat nové verze
 automaticky" (`autoUpdate`, off; the scheduled check 2 minutes after start and every 4 hours then
 installs without asking, `gui: unattended install of … (automatic)`), "Moje ostatní počítače tu smí

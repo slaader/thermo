@@ -120,26 +120,9 @@ pub async fn update_center_open(app: AppHandle) -> Value {
     });
     if let Some(generation) = start {
         std::thread::spawn(move || {
-            // A scheduled check or an install is running: wait for it (its result is the same feed).
-            for _ in 0..60 {
-                if !crate::updates::busy() {
-                    break;
-                }
-                if matches!(
-                    crate::updates::state(),
-                    crate::updates::UiState::Updating(_)
-                ) {
-                    with(|c| {
-                        if c.generation == generation {
-                            c.local =
-                                Some(LocalCheck::Failed("an install is already running".into()));
-                        }
-                    });
-                    return;
-                }
-                std::thread::sleep(Duration::from_secs(1));
-            }
-            let (check, manifest, offered) = crate::updates::center_check();
+            // Reserves the updater for the check, waiting up to 60 s for another operation
+            // (review round 2, finding 8).
+            let (check, manifest, offered) = crate::updates::center_check(Duration::from_secs(60));
             with(|c| {
                 if c.generation == generation {
                     c.local = Some(check);
@@ -438,11 +421,10 @@ pub async fn update_center_run(app: AppHandle) -> Value {
         });
         crate::log("gui: update center installs on this PC");
         // The service quits this app before msiexec runs; an error comes back here.
-        // Released once the install has started (its Updating state keeps the updater busy) or failed.
+        // The round's reservation goes to the install, which keeps it until the run's result
+        // (review round 2, finding 8).
         let result = tauri::async_runtime::spawn_blocking(move || {
-            let r = crate::updates::install(&manifest, true);
-            drop(reservation);
-            r
+            crate::updates::install(&manifest, true, reservation)
         })
         .await;
         if let Ok(Err(e)) | Err(e) = result.map_err(|e| e.to_string()) {

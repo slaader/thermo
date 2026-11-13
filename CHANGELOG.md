@@ -97,6 +97,11 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     privilege (unreadable = refused, exit 9) and the name is checked again on the action's own handle,
     for the menu, the elevated helper and remote quit (finding 10). A failed privilege call is reported
     as a failure, not as a missing "Debug programs" right; the helper's exit codes are in Docs/CLI.md.
+  - The updater is owned by whoever started the install until its result is known; a feed check (also
+    the update center's own, which now waits for and reserves the updater) can no longer clear an
+    install in progress (finding 8). An update requested by another computer that fails, or finds
+    nothing to install, ends with a clear state instead of leaving this PC "busy" until a restart; a
+    run whose result is lost is reconciled with the service (finding 9).
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
   a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,
