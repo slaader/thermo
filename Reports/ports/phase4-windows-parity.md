@@ -1,7 +1,15 @@
 # Phase 4 — Thermo for Windows at the Mac's 0.16.0 / 0.17.0 / 0.17.1
 
 Branch `t3/149a08a1` (worktree `~/.t3/worktrees/thermo/t3-149a08a1-…`), based on `main` cb8c47f
-(0.17.1, build 120). Nothing was pushed, tagged, published or uploaded.
+(0.17.1, build 120), with `t3/linux-headless-deb` (9521048) merged in (f67a498). Nothing was pushed,
+tagged, published, uploaded or installed.
+
+**Status: implemented and verified on the Mac; NOT compiled or run on Windows.** The test PC
+(windows-28, 192.168.50.28, Wi-Fi only, no wake-on-LAN path in the home inventory) did not answer
+ping or SSH for the whole session (about 11:50–14:05). Every `cfg(windows)` line — the process control
+back end, the elevated helper, the asked-side handler, the Windows-only tests — is desk-checked against
+the `windows` 0.62.2 sources but has never been through `rustc` for `x86_64-pc-windows-msvc`. The MSI
+change, the upgrade with PawnIO 2.2.0 and every live PC test are pending; the runbook is at the end.
 
 Scope: the Mac's update center (0.16), the process right-click menu (0.16), remote quit (0.17), the
 "computers" wording (0.17.1), and — added during the task — **Thermo no longer ships or runs the PawnIO
@@ -100,7 +108,7 @@ Mac (Apple Silicon, macOS 27.2):
 | Suite | Result |
 | --- | --- |
 | `swift test --filter 'ThermoCoreTests.(RemoteProcessControlTests\|UpdatePlanTests\|ProcessControlTests)'` | 21 passed |
-| `cargo test --workspace` with `THERMO_REQUIRE_SWIFT=1` (both fixture directions) | see "Final numbers" |
+| `cargo test --workspace` with `THERMO_REQUIRE_SWIFT=1` (both fixture directions), after the Linux merge | **310 passed, 0 failed** (285 before the merge) |
 | `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` | clean |
 | `npx tsc --noEmit`, `npm test` (UI) | clean, 5 passed |
 
@@ -109,7 +117,8 @@ New tests: wire `request_bounds_match_swift`, `reply_bounds_and_unknown_states`,
 `what_the_menu_refuses`, `only_hosts_with_the_handler_are_asked`, `throttle`, `summary_lines`,
 `uptime_text`, update plan ×6 (incl. `from_windows_a_mac_checks_its_own_feed`); share
 `signal_requests_are_answered_and_throttled` (TLS loopback: 5 answered, 6th `busy` without reaching the
-source, target-less signal drops the session); ntinfo `suspended_means_every_thread_waits_suspended`;
+source, target-less signal drops the session), `signal_without_a_handler_is_answered_not_dropped` (a
+source without a handler — Thermo for Linux — answers `failed` twice on one session); ntinfo `suspended_means_every_thread_waits_suspended`;
 pawnio `only_a_missing_driver_links_to_pawnio`; service `parse_hook` refuses the old `pawnio` hook;
 app `elevated_helper_command_line`, `disabled_says_nothing`, `remote_process_control_is_off_by_default`,
 the TLS test of the app's sharing (`signal` busy before the handler, then the handler's answer), the
@@ -138,11 +147,62 @@ The Mac's own log: `gui: another Mac asked to forceQuit pid 77351 (sleep): disab
 untouched and then ended by me. No Mac setting was changed (the Mac's `remoteProcessControl` stays
 unset = off), no Mac app was restarted or updated.
 
-### Windows PC (windows-28)
+### Swift client → Rust server, on the Mac (done)
 
-PENDING — the PC was unreachable (host down) from the start of the task.
+A probe compiled from `Sources/ThermoCore/*.swift` (module `ThermoCore`, like the fixture tool) plus a
+70-line `main.swift` (kept in the session scratchpad, not committed): Network.framework TLS 1.3 with the
+pin check, Swift `Subscription` login → `token`, Swift `SignalRequest` → reply decoded as Swift
+`ServerMessage`, `SignalReply.validate()`, `RemoteProcessControl.summary`, then `revoke`. Against the
+Rust `serve` example (which answers every signal with the Windows-only `noWindow`):
+
+```
+login ok · state "noWindow" · knownToSwift null · name "synthetic.exe"
+summary "synthetic.exe (PID 4242) has no window to close, so it was not quit; Force Quit ends it"
+tokenRevoked true
+```
+
+So a Mac shows the new state through its message, as designed.
+
+### Windows PC (windows-28) — NOT DONE (PC offline)
+
+Runbook for the verification that is still owed (only processes started for the test may be acted on):
+
+1. Copy the tree: `git archive HEAD ports Config Docs Tools | ssh windows "cd /d D:\thermo-dev && mkdir p4 && tar -xf - -C p4"`.
+2. In `D:\thermo-dev\p4\ports`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+   `cargo test --workspace` (includes `thermo-sys/tests/control_windows.rs`: a window helper closed by
+   `WM_CLOSE` with exit 42, suspend/resume seen in thread states, a windowless sleeper → `NoWindow`, then
+   `TerminateProcess` exit 1, a recycled-PID birth → `Gone`; csrss only queried), `npx tsc --noEmit`.
+3. MSI: `powershell -File ports\installer\build-msi.ps1 -Dev -Build 121`; check with the
+   `WindowsInstaller.Installer` COM object: no `PawnIO` row in `Feature`, no `ThermoHookPawnIO` in
+   `CustomAction`, no `PawnIOSetup` in `File`, the four module files present, `Property`
+   `WIXUI_EXITDIALOGOPTIONALTEXT` = the Czech + English text, `ControlEvent` WelcomeDlg/Next →
+   VerifyReadyDlg (Order 3). ICE output (`ice.txt`) without errors.
+4. Upgrade with PawnIO 2.2.0 installed: record `HKLM\SOFTWARE\Thermo` Build and
+   `HKLM\…\Uninstall\PawnIO` DisplayVersion, `sc query PawnIO`; `msiexec /i Thermo_0.17.1_x64.msi /qn
+   /l*v up.log`; after it: PawnIO key and service unchanged, `C:\Program Files\Thermo\pawnio\PawnIO_setup.exe`
+   gone, the modules present, the service log's `CPU temperature: PawnIO 2.2.0 …` line and `thermo
+   sensors` with a CPU temperature. (The new requirement asked for this upgrade on the PC; it replaces the
+   installed build with the dev build 121 — restore the previous official MSI afterwards through the
+   updater's downgrade path, `/x {ProductCode} THERMO_UPDATE=1 THERMO_KEEP_GROUP=1` then `/i`, if the
+   user wants it back.)
+5. App, isolated next to the installed one: `THERMO_CONFIG_ROOT=D:\thermo-dev\p4\root` with
+   `settings.json` `{"remoteProcessControl": true}`, a free port (`--sharing on`; the firewall rule covers
+   49286 only), an account via `--account-add`. Then from the Mac:
+   `signal_probe <pc> <port> <user> <pin> <pid> <birth> quit|forceQuit` and the Swift probe against a
+   window helper and a `ping -t` started for the test (expect `sent` + window closed, `noWindow` for
+   ping on quit, `sent` on forceQuit, `gone` with a wrong birth, `refused` for `csrss.exe`, `notOwned`
+   for a SYSTEM process, `disabled` with the setting off, `busy` on the 6th request in 10 s), and the
+   PC's `thermo.log` lines `gui: another computer asked to …`. From the PC to studio:
+   `signal_probe` → `disabled` (as already seen from the Mac).
+6. GUI in the console session (if one is available): the right-click menu, the UAC prompt for an
+   elevated helper, the update center, the CPU card link and the exit page. Over SSH only WebView2
+   DevTools renders (session 0), as in phase 1.
 
 ## Open items
+
+- **Everything Windows-specific is unverified** (see Status and the runbook).
+- `thermo-linux` and `thermo-service` both have an example named `update-sim` (a cargo
+  output-filename collision warning since the Linux merge; not from this work).
 
 - **Mac wording for a Windows host** (needs a Mac release; this task changed only `supported` on the
   Swift side): the Mac's banner says "… macOS needs it" for `refused` and "quit it on that Mac" for
