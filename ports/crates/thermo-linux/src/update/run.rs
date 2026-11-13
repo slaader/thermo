@@ -40,6 +40,16 @@ pub struct ApplyOptions {
     pub faults: Faults,
     /// Why this run happens ("cli", "remote request").
     pub reason: String,
+    /// `thermo-update.service` on behalf of another computer (`--unattended`).
+    pub unattended: bool,
+    /// Test hooks (simulation only): stop right after the terminal journal write, before the
+    /// update policy is written (`--test-inject crash-after:policy`); make the policy write fail
+    /// (`--test-inject fail:policy-write`).
+    pub crash_before_policy: bool,
+    pub fail_policy_write: bool,
+    /// Test hook (simulation only): stop right after the recovery marker is written, before the
+    /// transaction's first journal (`--test-inject crash-after:marker`).
+    pub crash_after_marker: bool,
 }
 
 /// A verified, evaluated offer.
@@ -126,6 +136,9 @@ fn effects<'a>(s: &'a Settings, timeout: u64, say: &'a dyn Fn(&str)) -> LinuxEff
 }
 
 fn not_configured(s: &Settings) -> ClientError {
+    if let Some(p) = &s.feed_problem {
+        return ClientError::new(2, p.clone());
+    }
     if s.feed.is_none() {
         ClientError::new(
             15,
@@ -204,9 +217,15 @@ fn evaluate(
     let m = open_linux(&envelope, &s.keys).map_err(|e| ClientError::new(12, e.to_string()))?;
     let installed = installed(s);
     let os = glibc();
+    // The last transaction's terminal policy (quarantine, release, floor) counts before any offer
+    // is evaluated, also when it was never written (review round 1, finding 3).
+    let journal = Journal::load(&s.layout.journal());
     let d = if record {
         ensure_update_dir(s)?;
         thermo_service::update::policy::update(&s.layout.policy(), &s.layout.policy_lock(), |p| {
+            if let Some(j) = &journal {
+                apply_policy(p, j);
+            }
             let d = m.evaluate(&installed, p, os, allow_q);
             if !matches!(d, UpdateDecision::StaleFeed(_)) {
                 p.see(m.build);
@@ -216,7 +235,11 @@ fn evaluate(
         .map_err(|e| ClientError::new(1, format!("the update policy cannot be updated: {e}")))?
         .0
     } else {
-        m.evaluate(&installed, &load_policy(s), os, allow_q)
+        let mut p = load_policy(s);
+        if let Some(j) = &journal {
+            apply_policy(&mut p, j);
+        }
+        m.evaluate(&installed, &p, os, allow_q)
     };
     let floor = match d {
         UpdateDecision::StaleFeed(b) => Some(b),
@@ -324,6 +347,14 @@ fn seed(
             ));
         }
         let p = download_and_store(s, store, &m, &env, feed_url, say)?;
+        // The precondition is the retained bytes, not a successful call (review round 1,
+        // finding 1): re-verify what the undo would install.
+        let kept = store.get(installed.build).ok_or_else(|| {
+            ClientError::new(1, format!("build {} is not in the store", installed.build))
+        })?;
+        store
+            .verify_integrity(&kept)
+            .map_err(|e| ClientError::new(12, e))?;
         say(&format!(
             "Stored a verified package of the installed build {} for rollback",
             installed.build
@@ -377,11 +408,215 @@ fn plain(run_id: &str, result: &str, message: impl Into<String>, s: &Settings) -
     }
 }
 
-fn finish(s: &Settings, j: &Journal) {
-    let _ =
-        thermo_service::update::policy::update(&s.layout.policy(), &s.layout.policy_lock(), |p| {
-            apply_policy(p, j)
-        });
+/// Applies the terminal policy of `j` (idempotent). An error is reported, never ignored: the
+/// journal stays the evidence and every later run applies it again before it does anything else.
+fn finish(s: &Settings, j: &Journal, fail: bool) -> Result<(), String> {
+    if fail {
+        return Err("policy write failed (injected)".into());
+    }
+    thermo_service::update::policy::update(&s.layout.policy(), &s.layout.policy_lock(), |p| {
+        apply_policy(p, j)
+    })
+    .map(|_| ())
+}
+
+/// Applies the last journal's terminal policy (`finish` again) before a new transaction or a
+/// recovery may replace that journal. Err = the policy cannot be saved: nothing else may run.
+fn reapply_journal_policy(s: &Settings) -> Result<(), ClientError> {
+    let Some(j) = Journal::load(&s.layout.journal()) else {
+        return Ok(());
+    };
+    finish(s, &j, false).map_err(|e| {
+        ClientError::new(
+            1,
+            format!(
+                "the update policy of the last transaction ({}) cannot be saved ({e}); nothing else runs until it can",
+                j.id
+            ),
+        )
+    })
+}
+
+/// Before a transaction changes anything: keep a root-owned copy of the CLI as the recovery runner
+/// (outside the files dpkg replaces, so an interrupted unpack or an unstartable new build cannot
+/// take it away) and write the marker that makes `thermo-recover.service` run it at boot,
+/// every 5 minutes and when the update unit fails (review round 1, finding 2).
+fn prepare_recovery(s: &Settings, run_id: &str) -> Result<(), ClientError> {
+    let fail = |e: String| {
+        ClientError::new(
+            1,
+            format!("cannot prepare the recovery runner ({e}); nothing was changed"),
+        )
+    };
+    let src = s.layout.cli();
+    let meta =
+        std::fs::symlink_metadata(&src).map_err(|e| fail(format!("{}: {e}", src.display())))?;
+    if !meta.file_type().is_file() {
+        return Err(fail(format!("{} is not a regular file", src.display())));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !s.layout.simulate() && (meta.uid() != 0 || meta.mode() & 0o022 != 0) {
+            return Err(fail(format!(
+                "{} is not root-owned and protected",
+                src.display()
+            )));
+        }
+    }
+    let runner = s.layout.recovery_runner();
+    let dir = runner.parent().expect("bin dir");
+    std::fs::create_dir_all(dir).map_err(|e| fail(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let tmp = dir.join(format!(".thermo-recover.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let copied = (|| -> std::io::Result<()> {
+        std::fs::copy(&src, &tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        }
+        std::fs::File::open(&tmp)?.sync_all()?;
+        std::fs::rename(&tmp, &runner)
+    })();
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(fail(format!("{}: {e}", runner.display())));
+    }
+    // The registration exists before the marker that activates it.
+    register_recovery(s).map_err(fail)?;
+    let body = serde_json::to_vec(&json!({"runId": run_id, "at": now_iso()})).unwrap_or_default();
+    thermo_service::update::fsutil::write_durably(&s.layout.recovery_marker(), &body)
+        .map_err(|e| fail(format!("{}: {e}", s.layout.recovery_marker().display())))
+}
+
+/// The updater's own recovery units (not package files; review round 2, finding 8).
+const RECOVER_SERVICE_TEXT: &str = "\
+# Written by the Thermo updater while an update is unfinished (not a package file, so no package
+# removal or downgrade can delete it); removed when the update is finished, or cancelled by a
+# deliberate apt remove/purge. Runs the root-owned copy of the CLI kept from before the update.
+# Recovery only. Docs/UPDATES.md, \"Linux: recovery of an interrupted update\".
+[Unit]
+Description=Thermo update recovery (an interrupted update)
+Documentation=man:thermo(1)
+ConditionPathExists=/var/lib/thermo-update/recovery-needed
+ConditionFileIsExecutable=/var/lib/thermo-update/bin/thermo-recover
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/var/lib/thermo-update/bin/thermo-recover update _recover
+TimeoutStartSec=20min
+KillMode=process
+";
+
+const RECOVER_TIMER_TEXT: &str = "\
+# Written by the Thermo updater while an update is unfinished (see thermo-recover.service).
+[Unit]
+Description=Thermo update recovery check
+
+[Timer]
+OnBootSec=1min
+OnCalendar=*:0/5
+AccuracySec=30s
+Unit=thermo-recover.service
+
+[Install]
+WantedBy=timers.target
+";
+
+/// Registers the recovery units in `/etc/systemd/system` and enables and starts the timer.
+fn register_recovery(s: &Settings) -> Result<(), String> {
+    let dir = s.layout.unit_dir();
+    let wants = dir.join("timers.target.wants");
+    std::fs::create_dir_all(&wants).map_err(|e| format!("{}: {e}", wants.display()))?;
+    let svc = dir.join(crate::layout::RECOVER_UNIT);
+    let timer = dir.join(crate::layout::RECOVER_TIMER);
+    thermo_service::update::fsutil::write_durably(&svc, RECOVER_SERVICE_TEXT.as_bytes())
+        .map_err(|e| format!("{}: {e}", svc.display()))?;
+    thermo_service::update::fsutil::write_durably(&timer, RECOVER_TIMER_TEXT.as_bytes())
+        .map_err(|e| format!("{}: {e}", timer.display()))?;
+    #[cfg(unix)]
+    for f in [&svc, &timer] {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o644));
+    }
+    let link = wants.join(crate::layout::RECOVER_TIMER);
+    let _ = std::fs::remove_file(&link);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        format!("/etc/systemd/system/{}", crate::layout::RECOVER_TIMER),
+        &link,
+    )
+    .map_err(|e| format!("{}: {e}", link.display()))?;
+    if let Ok(d) = std::fs::File::open(&wants) {
+        let _ = d.sync_all();
+    }
+    if !s.layout.simulate() {
+        for args in [
+            &["daemon-reload"][..],
+            &["start", crate::layout::RECOVER_TIMER],
+        ] {
+            let mut c = super::effects::command(super::effects::SYSTEMCTL);
+            c.args(args);
+            let (ok, _, err) = super::effects::run(c, Duration::from_secs(60))?;
+            if !ok {
+                return Err(format!("systemctl {}: {}", args.join(" "), err.trim()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes the recovery units again (best effort; the conditions make leftovers inert).
+fn unregister_recovery(s: &Settings) {
+    let dir = s.layout.unit_dir();
+    let link = dir
+        .join("timers.target.wants")
+        .join(crate::layout::RECOVER_TIMER);
+    let present = std::fs::symlink_metadata(&link).is_ok()
+        || dir.join(crate::layout::RECOVER_TIMER).exists()
+        || dir.join(crate::layout::RECOVER_UNIT).exists();
+    if !present {
+        return;
+    }
+    let _ = std::fs::remove_file(&link);
+    if !s.layout.simulate() {
+        let mut c = super::effects::command(super::effects::SYSTEMCTL);
+        c.args(["stop", crate::layout::RECOVER_TIMER]);
+        let _ = super::effects::run(c, Duration::from_secs(60));
+    }
+    let _ = std::fs::remove_file(dir.join(crate::layout::RECOVER_TIMER));
+    let _ = std::fs::remove_file(dir.join(crate::layout::RECOVER_UNIT));
+    if !s.layout.simulate() {
+        let mut c = super::effects::command(super::effects::SYSTEMCTL);
+        c.arg("daemon-reload");
+        let _ = super::effects::run(c, Duration::from_secs(60));
+    }
+}
+
+/// The transaction is terminal and its policy saved: nothing left for the recovery. The marker
+/// goes first, so a timer firing meanwhile finds nothing to do.
+fn clear_recovery(s: &Settings) {
+    let _ = std::fs::remove_file(s.layout.recovery_marker());
+    let _ = std::fs::remove_file(s.layout.ownership());
+    unregister_recovery(s);
+}
+
+/// A run result whose policy write failed says so.
+fn note_policy(mut r: RunResult, saved: Result<(), String>) -> RunResult {
+    if let Err(e) = saved {
+        r.message = format!(
+            "{}; the update policy could not be saved ({e}): the next update run applies it again",
+            r.message
+        );
+    }
+    r
 }
 
 /// SIGHUP/SIGINT/SIGTERM/SIGPIPE ignored for the rest of this process (a root transaction must not
@@ -404,8 +639,44 @@ fn lock(s: &Settings) -> Result<Lock, ClientError> {
 
 /// Recovers an interrupted transaction (lock held by the caller). None = nothing pending.
 fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunResult> {
-    let j = Journal::load(&s.layout.journal())?;
+    let path = s.layout.journal();
+    let Some(j) = Journal::load(&path) else {
+        match std::fs::symlink_metadata(&path) {
+            // No journal at all: a transaction writes its journal before any effect, so a marker
+            // without one (a crash between the two) changed nothing; clear it (review round 2,
+            // finding 9).
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if s.layout.recovery_marker().exists() {
+                    s.log("recovery: a marker without a journal (nothing was changed); cleared");
+                }
+                // Also an inert registration left by a crash before its marker.
+                clear_recovery(s);
+                return None;
+            }
+            // Present but unreadable or corrupt: it may describe a half-done change. Keep the
+            // marker and refuse (fail closed); an administrator must look at it.
+            _ => {
+                let msg = format!(
+                    "{} cannot be read; the interrupted update cannot be recovered automatically (inspect or restore it; the recovery stays pending)",
+                    path.display()
+                );
+                say(&msg);
+                s.log(&msg);
+                let mut r = plain("recovery", "recovery_failed", msg, s);
+                r.pending = true;
+                return Some(r);
+            }
+        }
+    };
     if !j.pending() {
+        // A finished journal whose policy was never written (crash, full disk) is finalized now.
+        match reapply_journal_policy(s) {
+            Ok(()) => clear_recovery(s),
+            Err(e) => {
+                say(&e.message);
+                s.log(&e.message);
+            }
+        }
         return None;
     }
     say(&format!(
@@ -413,6 +684,19 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
         j.mode, j.from.build, j.to.build
     ));
     let e = effects(s, timeout.max(j.timeout), say);
+    // The dpkg state decides (review rounds 3 and 4). The updater never removes the package, so a
+    // removal is deliberate, and an install it did not make is someone else's: the transaction
+    // is then cancelled (`Effects::superseded`), never completed or undone over it. Unfinished
+    // dpkg states left by its own interrupted dpkg are restored. A dpkg that cannot be asked
+    // leaves it pending.
+    if let super::effects::PackageState::Unknown(why) = e.package_state() {
+        let msg = format!("dpkg cannot be asked ({why}); the interrupted update stays pending");
+        say(&msg);
+        s.log(&msg);
+        let mut r = plain("recovery", "recovery_failed", msg, s);
+        r.pending = true;
+        return Some(r);
+    }
     let mut t = Transaction::new(&s.layout.journal(), &e, j);
     let j = match t.recover() {
         Ok(j) => j,
@@ -425,8 +709,14 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
             ))
         }
     };
-    finish(s, &j);
-    let mut r = result_of(&j, &j.id);
+    if let Some(r) = cancelled(s, &e, &j, say) {
+        return Some(r);
+    }
+    let saved = finish(s, &j, false);
+    if !j.pending() && saved.is_ok() {
+        clear_recovery(s);
+    }
+    let mut r = note_policy(result_of(&j, &j.id), saved);
     if r.result == "installed"
         || r.result == "restored"
         || r.result == "aborted"
@@ -438,12 +728,106 @@ fn recover_locked(s: &Settings, timeout: u64, say: &dyn Fn(&str)) -> Option<RunR
     Some(r)
 }
 
+/// A cancelled run: the journal is set aside as `journal.cancelled.json` (kept for the record),
+/// the marker, the recovery units and the ownership record are removed, no policy changes, and
+/// the package is left exactly as someone else left it.
+fn set_aside(s: &Settings, j: &Journal, msg: &str, say: &dyn Fn(&str)) -> RunResult {
+    say(msg);
+    s.log(msg);
+    let journal = s.layout.journal();
+    let aside = s.layout.update_dir().join("journal.cancelled.json");
+    // Absent: already set aside (the removal's prerm, best effort) and not written again.
+    match std::fs::rename(&journal, &aside) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            let m = format!("cannot set the journal aside ({e}); the recovery stays pending");
+            s.log(&m);
+            let mut r = plain("recovery", "recovery_failed", m, s);
+            r.pending = true;
+            return r;
+        }
+        _ => {}
+    }
+    if let Ok(d) = std::fs::File::open(s.layout.update_dir()) {
+        let _ = d.sync_all();
+    }
+    clear_recovery(s);
+    let r = plain(&j.id, "cancelled", msg, s);
+    let _ = write_json(&s.layout.last_run(), &r);
+    r
+}
+
+/// After an update, a rollback or a recovery returns: a run the transaction cancelled (its
+/// package removed or replaced by someone else, review round 4), or one left unfinished while the
+/// package is no longer its own (review round 3: `apt remove` while it ran), is set aside now —
+/// otherwise its journal would be written back after the removal's prerm set it aside and would
+/// later "recover" someone else's install.
+fn cancelled(s: &Settings, e: &LinuxEffects, j: &Journal, say: &dyn Fn(&str)) -> Option<RunResult> {
+    if !j.pending() {
+        return (j.result.as_deref() == Some("cancelled"))
+            .then(|| set_aside(s, j, &j.message, say));
+    }
+    let why = thermo_service::update::txn::Effects::superseded(e, j)?;
+    let msg = format!(
+        "{:?} {} → {} cancelled: {why}; nothing is installed, rolled back or committed over it",
+        j.mode, j.from.build, j.to.build
+    );
+    Some(set_aside(s, j, &msg, say))
+}
+
 /// `thermo update status`: recovers first when root.
 pub fn recover(s: &Settings, say: &dyn Fn(&str)) -> Result<Option<RunResult>, ClientError> {
     need_root(s, "recovery")?;
     let _l = lock(s)?;
     shield();
     Ok(recover_locked(s, 60, say))
+}
+
+/// `thermo update _recover`, run as root by `thermo-recover.service` (from the retained
+/// runner `/var/lib/thermo-update/bin/thermo-recover`) at boot, every 5 minutes while the marker
+/// exists and when `thermo-update.service` fails. Recovery only: it never checks a feed or starts a
+/// new transaction. A held update lock means a live run that finishes its own transaction (exit 0);
+/// recovery waits while dpkg's lock is held (the transaction stays pending, exit 16, retried).
+pub fn recover_entry(s: &Settings, say: &dyn Fn(&str)) -> RunResult {
+    let none = |msg: &str| plain("recovery", "nothing_to_do", msg, s);
+    if let Err(e) = need_root(s, "recovery") {
+        return RunResult {
+            exit_code: e.code,
+            result: "not_permitted".into(),
+            message: e.message,
+            ..none("")
+        };
+    }
+    if ensure_update_dir(s).is_err() {
+        return none("no updater state");
+    }
+    let held = match Lock::try_acquire(&s.layout.lock()) {
+        Ok(Some(l)) => l,
+        Ok(None) => return none("an update run holds the lock; it finishes its own transaction"),
+        Err(e) => {
+            return RunResult {
+                exit_code: 1,
+                result: "failed".into(),
+                ..none(&e.to_string())
+            }
+        }
+    };
+    shield();
+    let r = recover_locked(s, 60, say);
+    drop(held);
+    let pending = Journal::load(&s.layout.journal()).is_some_and(|j| j.pending());
+    match r {
+        Some(mut r) => {
+            // Restored or finished: the recovery did its job (the unit must not count as failed).
+            r.exit_code = if pending || r.pending { 16 } else { 0 };
+            r
+        }
+        None if s.layout.recovery_marker().exists() => RunResult {
+            exit_code: 1,
+            result: "failed".into(),
+            ..none("the update policy could not be saved yet; retried")
+        },
+        None => none("no interrupted update"),
+    }
 }
 
 pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
@@ -459,6 +843,27 @@ pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
             if r.pending {
                 return Ok(r);
             }
+        }
+        // The last transaction's policy is on disk before a new transaction may replace its
+        // journal (review round 1, finding 3).
+        reapply_journal_policy(s)?;
+        // The root side of a remote request enforces the opt-out itself (review round 1,
+        // finding 4): it reads update.conf as root, after recovering any interrupted run.
+        if o.unattended && !s.remote_updates {
+            let why = s.config_problem.clone().unwrap_or_else(|| {
+                format!(
+                    "remote-updates = no in {}",
+                    s.layout.config_file().display()
+                )
+            });
+            return Ok(plain(
+                &run_id,
+                "nothing_to_do",
+                format!(
+                    "remote updates are refused on this computer ({why}); nothing was installed"
+                ),
+                s,
+            ));
         }
         let c = check(s, o.allow_quarantined, true)?;
         match c.decision {
@@ -509,12 +914,22 @@ pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
             c.installed.build, c.manifest.build, o.reason
         ));
         let e = effects(s, o.timeout, say);
+        prepare_recovery(s, &run_id)?;
+        if o.crash_after_marker {
+            return Ok(plain(
+                &run_id,
+                "failed",
+                "simulated crash after the recovery marker, before the first journal",
+                s,
+            ));
+        }
         let mut t = Transaction::new(&s.layout.journal(), &e, j);
         t.faults = o.faults.clone();
         let j = match t.run() {
             Ok(j) => j,
             Err(thermo_service::update::txn::RunError::Refused(m)) => {
-                return Ok(plain(&run_id, "failed", m, s))
+                clear_recovery(s);
+                return Ok(plain(&run_id, "failed", m, s));
             }
             Err(thermo_service::update::txn::RunError::Crash(c)) => {
                 return Ok(plain(
@@ -525,8 +940,22 @@ pub fn apply(s: &Settings, o: &ApplyOptions, say: &dyn Fn(&str)) -> RunResult {
                 ))
             }
         };
-        finish(s, &j);
-        Ok(result_of(&j, &run_id))
+        if o.crash_before_policy {
+            return Ok(plain(
+                &run_id,
+                "failed",
+                "simulated crash after the terminal journal, before the policy",
+                s,
+            ));
+        }
+        if let Some(r) = cancelled(s, &e, &j, say) {
+            return Ok(r);
+        }
+        let saved = finish(s, &j, o.fail_policy_write);
+        if !j.pending() && saved.is_ok() {
+            clear_recovery(s);
+        }
+        Ok(note_policy(result_of(&j, &run_id), saved))
     })();
     let r = r.unwrap_or_else(|e| RunResult {
         run_id: run_id.clone(),
@@ -567,6 +996,9 @@ pub fn rollback(s: &Settings, to: Option<i64>, o: &ApplyOptions, say: &dyn Fn(&s
                 return Ok(r);
             }
         }
+        // The last transaction's policy is on disk before a new transaction may replace its
+        // journal (review round 1, finding 3).
+        reapply_journal_policy(s)?;
         let store = Store::new(s.layout.store());
         let inst = installed(s);
         let target = match to {
@@ -631,12 +1063,14 @@ pub fn rollback(s: &Settings, to: Option<i64>, o: &ApplyOptions, say: &dyn Fn(&s
             inst.build, m.build
         ));
         let e = effects(s, o.timeout, say);
+        prepare_recovery(s, &run_id)?;
         let mut t = Transaction::new(&s.layout.journal(), &e, j);
         t.faults = o.faults.clone();
         let j = match t.run() {
             Ok(j) => j,
             Err(thermo_service::update::txn::RunError::Refused(m)) => {
-                return Ok(plain(&run_id, "failed", m, s))
+                clear_recovery(s);
+                return Ok(plain(&run_id, "failed", m, s));
             }
             Err(thermo_service::update::txn::RunError::Crash(c)) => {
                 return Ok(plain(
@@ -647,8 +1081,22 @@ pub fn rollback(s: &Settings, to: Option<i64>, o: &ApplyOptions, say: &dyn Fn(&s
                 ))
             }
         };
-        finish(s, &j);
-        Ok(result_of(&j, &run_id))
+        if o.crash_before_policy {
+            return Ok(plain(
+                &run_id,
+                "failed",
+                "simulated crash after the terminal journal, before the policy",
+                s,
+            ));
+        }
+        if let Some(r) = cancelled(s, &e, &j, say) {
+            return Ok(r);
+        }
+        let saved = finish(s, &j, o.fail_policy_write);
+        if !j.pending() && saved.is_ok() {
+            clear_recovery(s);
+        }
+        Ok(note_policy(result_of(&j, &run_id), saved))
     })();
     let r = r.unwrap_or_else(|e| RunResult {
         run_id: run_id.clone(),
@@ -716,13 +1164,16 @@ pub fn status_value(s: &Settings) -> Value {
         "binary": format!("{} (build {})", thermo_version::VERSION, thermo_version::BUILD),
         "feed": s.envelope_url(),
         "feedSource": s.feed_source,
+        "feedProblem": s.feed_problem,
         "configured": s.configured(),
         "trustedKeys": s.keys.len(),
         "keysFile": s.layout.keys_file(),
         "keysProblem": s.keys_problem,
         "remoteUpdates": s.remote_updates,
+        "configProblem": s.config_problem,
         "busy": update_busy(s),
         "pending": journal.as_ref().is_some_and(|j| j.pending()),
+        "recoveryNeeded": s.layout.recovery_marker().exists(),
         "journal": journal.and_then(|j| serde_json::to_value(j).ok()),
         "lastCheck": read(s.layout.last_check()),
         "lastRun": read(s.layout.last_run()),
@@ -748,14 +1199,14 @@ pub fn remote(s: &Settings, peer: &str) -> UpdateReply {
         )
     };
     if !s.remote_updates {
-        return reply(
-            UpdateState::Disabled,
-            None,
-            Some(format!(
+        let why = match &s.config_problem {
+            Some(p) => format!("{p}; remote updates are refused until it is readable and valid"),
+            None => format!(
                 "remote updates are off on this computer (remote-updates = no in {})",
                 s.layout.config_file().display()
-            )),
-        );
+            ),
+        };
+        return reply(UpdateState::Disabled, None, Some(why));
     }
     if !s.configured() {
         return reply(
@@ -769,6 +1220,22 @@ pub fn remote(s: &Settings, peer: &str) -> UpdateReply {
             UpdateState::Busy,
             None,
             Some("an update is already running".into()),
+        );
+    }
+    // An interrupted transaction is never "up to date" (dpkg may already list the offered build):
+    // ask the root side, which recovers before anything else (review round 1, finding 2).
+    if Journal::load(&s.layout.journal()).is_some_and(|j| j.pending())
+        || s.layout.recovery_marker().exists()
+    {
+        let _ = std::fs::write(
+            s.layout.update_request(),
+            serde_json::to_vec(&json!({"requestedAt": now_iso(), "recover": true}))
+                .unwrap_or_default(),
+        );
+        return reply(
+            UpdateState::Busy,
+            None,
+            Some("an interrupted update is being recovered first".into()),
         );
     }
     let c = match check(s, false, false) {

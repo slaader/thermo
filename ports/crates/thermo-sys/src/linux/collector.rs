@@ -38,9 +38,18 @@ fn mark(name: &str, t: Instant, timing: &mut BTreeMap<String, f64>) {
 
 #[derive(Debug, Clone, Default)]
 struct Details {
+    /// The `comm` the name and executable were read for: `exec()` keeps (pid, starttime) — the
+    /// identity — but changes it, so a new `comm` refreshes them (review round 1, finding 6).
+    comm: String,
     name: String,
     exe: Option<String>,
+    /// Owner of `/proc/<pid>` = the process's effective uid (what `ps` shows as USER).
+    uid: Option<u32>,
     user: Option<String>,
+    /// Executable and user were read (details were enabled).
+    detailed: bool,
+    /// When name and details were last read (sample clock, ns).
+    refreshed_ns: u64,
 }
 
 /// Per-process CPU from `utime + stime` over the real interval between two scans.
@@ -52,6 +61,10 @@ struct ProcessTracker {
     prev: HashMap<(u32, u64), (u64, u64)>,
     details: HashMap<(u32, u64), Details>,
     users: HashMap<u32, Option<String>>,
+    /// Name and details are read again at least this often (ns): an `exec()` that keeps `comm`
+    /// (same basename, or a long name with the same first 15 bytes) and whose executable link is
+    /// not readable is otherwise invisible (review round 2, residual of finding 6).
+    refresh_ns: u64,
 }
 
 fn user_name(uid: u32) -> Option<String> {
@@ -123,18 +136,52 @@ impl ProcessTracker {
                     .then(|| (ticks - pticks) as f64 * tick_ns as f64 / dt as f64 * 100.0)
             });
             seen.insert(key, (t_ns, ticks));
-            if !self.details.contains_key(&key) {
+            let uid = if details {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(&base).ok().map(|m| m.uid())
+            } else {
+                None
+            };
+            let refresh_ns = self.refresh_ns;
+            let stale = self.details.get(&key).is_none_or(|d| {
+                d.comm != st.comm
+                    || (details && !d.detailed)
+                    || t_ns.saturating_sub(d.refreshed_ns) >= refresh_ns
+                    // A readable executable link that now names another file: an exec.
+                    || (details
+                        && d.exe.is_some()
+                        && std::fs::read_link(base.join("exe"))
+                            .ok()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            != d.exe)
+            });
+            if stale {
+                // The user is kept across a refresh and rechecked below against the current uid.
+                let (old_uid, old_user) = self
+                    .details
+                    .get(&key)
+                    .map(|d| (d.uid, d.user.clone()))
+                    .unwrap_or_default();
                 let mut d = Details {
+                    comm: st.comm.clone(),
                     name: self.full_name(pid, &st.comm),
+                    uid: old_uid,
+                    user: old_user,
+                    refreshed_ns: t_ns,
                     ..Default::default()
                 };
                 if details {
                     d.exe = std::fs::read_link(base.join("exe"))
                         .ok()
                         .map(|p| p.to_string_lossy().into_owned());
-                    let uid = std::fs::read_to_string(base.join("status"))
-                        .ok()
-                        .and_then(|t| parse::status_uid(&t));
+                    d.detailed = true;
+                }
+                self.details.insert(key, d);
+            }
+            if details {
+                let d = self.details.get_mut(&key).expect("inserted above");
+                if d.uid != uid || d.user.is_none() {
+                    d.uid = uid;
                     d.user = uid.and_then(|u| {
                         self.users
                             .entry(u)
@@ -143,7 +190,6 @@ impl ProcessTracker {
                             .or_else(|| Some(u.to_string()))
                     });
                 }
-                self.details.insert(key, d);
             }
             let d = &self.details[&key];
             let private = resident.saturating_sub(shared) * self.page;
@@ -214,6 +260,7 @@ pub struct LinuxCollector {
     pub drive_every_ms: u64,
     /// Time of the last `sample()` parts, µs (for `thermo doctor` / the overhead report).
     pub last_timing: BTreeMap<String, f64>,
+    topology_changed: bool,
 }
 
 impl LinuxCollector {
@@ -240,6 +287,7 @@ impl LinuxCollector {
                 prev: HashMap::new(),
                 details: HashMap::new(),
                 users: HashMap::new(),
+                refresh_ns: 10_000_000_000,
             },
             roots,
             topo,
@@ -260,11 +308,24 @@ impl LinuxCollector {
             held_disks: None,
             drive_every_ms: 60_000,
             last_timing: BTreeMap::new(),
+            topology_changed: false,
         }
     }
 
     pub fn host_extra(&self) -> &HostExtra {
         &self.extra
+    }
+
+    /// How often process names and details are read again at most (default 10 s); a readable
+    /// executable link is compared every scan regardless.
+    pub fn set_details_refresh(&mut self, every: std::time::Duration) {
+        self.procs.refresh_ns = every.as_nanos() as u64;
+    }
+
+    /// True once after the set of online CPUs changed (hot-plug, offlining): the topology was
+    /// rebuilt; the caller passes it on (`HostModel::set_topology`) before ingesting the sample.
+    pub fn take_topology_change(&mut self) -> bool {
+        std::mem::take(&mut self.topology_changed)
     }
 
     /// Per-core loads over the interval between two `/proc/stat` reads (matched by kernel CPU).
@@ -398,6 +459,17 @@ impl Collector for LinuxCollector {
         let unix_ms = unix_ns() / 1_000_000;
         let stat = std::fs::read_to_string(self.roots.proc_.join("stat")).unwrap_or_default();
         let (now_cpu, _) = parse::proc_stat(&stat);
+        // `/proc/stat` lists online CPUs only: a CPU going offline or coming online changes the
+        // measured set. Rebuild the topology for the new set and start a new baseline instead of
+        // losing every CPU reading (review round 1, finding 5).
+        let ids: Vec<u32> = now_cpu.iter().map(|c| c.cpu).collect();
+        if !ids.is_empty() && ids != self.extra.kernel_ids {
+            let (topo, extra) = topology::read(&self.roots, &ids);
+            self.topo = topo;
+            self.extra = extra;
+            self.prev_cpu = None;
+            self.topology_changed = true;
+        }
         let cpu_times = self.cpu_times(&now_cpu);
         let (interval_ns, cpu) = match self.prev_cpu.take() {
             Some((pt, prev)) => (Some(t_ns.saturating_sub(pt)), self.loads(&prev, &now_cpu)),
@@ -923,6 +995,189 @@ pub(crate) mod tests {
         assert_eq!(d[0].mount, "/");
         assert_eq!(d[0].label, "HDDs/.ix-virt/containers/thermo-debian");
         assert!(c.diagnostics()["hwmon"].as_array().unwrap().len() >= 5);
+        drop(dir);
+    }
+
+    /// Review round 1, finding 6: `exec()` keeps (pid, starttime) — the identity and the CPU
+    /// baseline survive — but replaces the command name and executable; the scan must show the
+    /// current ones. Details first disabled, then enabled, are fetched once enabled.
+    #[test]
+    fn exec_refreshes_name_and_details_but_keeps_identity() {
+        let (dir, roots) = fixture("exec");
+        let p = roots.proc_.join("4242");
+        let stat = |comm: &str, utime: u32| {
+            format!("4242 ({comm}) R 1 4242 4242 0 -1 0 0 0 0 0 {utime} 20 0 0 20 0 3 0 9300000 1000 300 0")
+        };
+        std::fs::write(p.join("stat"), stat("sh", 100)).unwrap();
+        std::fs::remove_file(p.join("cmdline")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", p.join("exe")).unwrap();
+        let mut c = LinuxCollector::with_roots(roots.clone());
+        c.set_options(SampleOptions {
+            processes_every_ms: 0,
+            process_details: false,
+            ..SampleOptions::default()
+        });
+        let find = |s: &Sample| {
+            s.processes
+                .ok()
+                .unwrap()
+                .iter()
+                .find(|p| p.pid == 4242)
+                .cloned()
+                .unwrap()
+        };
+        let a = find(&c.sample());
+        assert_eq!(
+            (a.name.as_str(), a.exe.as_deref()),
+            ("sh", None),
+            "details off"
+        );
+        c.set_options(SampleOptions {
+            processes_every_ms: 0,
+            ..SampleOptions::default()
+        });
+        let b = find(&c.sample());
+        assert_eq!(
+            b.exe.as_deref(),
+            Some("/bin/sh"),
+            "details fetched once enabled"
+        );
+        // exec: same pid and starttime, new comm, new executable, CPU keeps counting.
+        std::fs::write(p.join("stat"), stat("database", 160)).unwrap();
+        std::fs::remove_file(p.join("exe")).unwrap();
+        std::os::unix::fs::symlink("/usr/lib/db/database", p.join("exe")).unwrap();
+        let x = find(&c.sample());
+        assert_eq!(x.name, "database");
+        assert_eq!(x.exe.as_deref(), Some("/usr/lib/db/database"));
+        assert_eq!(x.birth, a.birth, "same identity across exec");
+        assert!(
+            x.cpu_percent.is_some_and(|p| p > 0.0),
+            "CPU baseline kept: {x:?}"
+        );
+        drop(dir);
+    }
+
+    /// Review round 2, residual of finding 6: an exec that keeps `comm` (same basename in another
+    /// directory, or two long names sharing the first 15 bytes) still refreshes the executable and
+    /// the full name; identity and CPU baseline survive.
+    #[test]
+    fn exec_with_the_same_comm_refreshes_exe_and_name() {
+        let (dir, roots) = fixture("exec-samecomm");
+        let p = roots.proc_.join("4242");
+        let stat = |utime: u32| {
+            format!("4242 (abcdefghijklmno) R 1 4242 4242 0 -1 0 0 0 0 0 {utime} 20 0 0 20 0 3 0 9300000 1000 300 0")
+        };
+        let exec = |path: &str, utime: u32| {
+            std::fs::write(p.join("stat"), stat(utime)).unwrap();
+            std::fs::write(p.join("cmdline"), format!("{path}\0--x\0")).unwrap();
+            let _ = std::fs::remove_file(p.join("exe"));
+            std::os::unix::fs::symlink(path, p.join("exe")).unwrap();
+        };
+        exec("/opt/a/abcdefghijklmno_A", 100);
+        let mut c = LinuxCollector::with_roots(roots.clone());
+        c.set_options(SampleOptions {
+            processes_every_ms: 0,
+            ..SampleOptions::default()
+        });
+        let find = |s: &Sample| {
+            s.processes
+                .ok()
+                .unwrap()
+                .iter()
+                .find(|p| p.pid == 4242)
+                .cloned()
+                .unwrap()
+        };
+        let a = find(&c.sample());
+        assert_eq!(a.name, "abcdefghijklmno_A");
+        // Long names sharing the 15-byte comm prefix.
+        exec("/opt/b/abcdefghijklmno_B", 150);
+        let b = find(&c.sample());
+        assert_eq!(b.exe.as_deref(), Some("/opt/b/abcdefghijklmno_B"));
+        assert_eq!(b.name, "abcdefghijklmno_B");
+        assert_eq!(b.birth, a.birth);
+        assert!(
+            b.cpu_percent.is_some_and(|x| x > 0.0),
+            "CPU baseline kept: {b:?}"
+        );
+        // The same basename in another directory.
+        exec("/opt/c/abcdefghijklmno_B", 200);
+        let x = find(&c.sample());
+        assert_eq!(x.exe.as_deref(), Some("/opt/c/abcdefghijklmno_B"));
+        assert!(x.cpu_percent.is_some_and(|x| x > 0.0));
+        // An executable link the collector cannot read (another user's process): the name
+        // follows the command line within the bounded refresh interval.
+        std::fs::remove_file(p.join("exe")).unwrap();
+        std::fs::write(p.join("cmdline"), "/opt/d/abcdefghijklmno_D\0").unwrap();
+        std::fs::write(p.join("stat"), stat(250)).unwrap();
+        c.set_details_refresh(std::time::Duration::ZERO);
+        let y = find(&c.sample());
+        assert_eq!(
+            (y.name.as_str(), y.exe.as_deref()),
+            ("abcdefghijklmno_D", None)
+        );
+        assert_eq!(y.birth, a.birth);
+        drop(dir);
+    }
+
+    /// Review round 1, finding 5: `/proc/stat` lists online CPUs only. Offlining one must not
+    /// suppress the others, and the topology must follow the set (0,6,11,21 → 0,11,21 → 0,6,11,21).
+    #[test]
+    fn cpu_offline_and_online_rebuild_the_topology() {
+        let (dir, roots) = fixture("hotplug");
+        let mut c = LinuxCollector::with_roots(roots.clone());
+        // (cpu, cumulative busy ticks, cumulative idle ticks)
+        let stat = |rows: &[(u32, u64, u64)]| {
+            let mut t = String::from("cpu  0 0 0 0 0 0 0 0 0 0\n");
+            for (k, busy, idle) in rows {
+                t += &format!("cpu{k} {busy} 0 0 {idle} 0 0 0 0 0 0\n");
+            }
+            std::fs::write(roots.proc_.join("stat"), t).unwrap();
+        };
+        stat(&[(0, 0, 0), (6, 0, 0), (11, 0, 0), (21, 0, 0)]);
+        c.sample();
+        stat(&[(0, 50, 950), (6, 10, 990), (11, 20, 980), (21, 30, 970)]);
+        assert_eq!(c.sample().cpu.unwrap().cores.len(), 4);
+        assert!(!c.take_topology_change());
+        // cpu6 goes offline.
+        stat(&[(0, 100, 1900), (11, 40, 1960), (21, 60, 1940)]);
+        let s = c.sample();
+        assert!(c.take_topology_change(), "the CPU set changed");
+        assert_eq!(c.topology().logical_cpus, 3);
+        assert_eq!(c.host_extra().kernel_ids, vec![0, 11, 21]);
+        let ids: Vec<Vec<u32>> = c.topology().groups.iter().map(|g| g.ids.clone()).collect();
+        assert_eq!(
+            ids,
+            vec![vec![0], vec![1, 2]],
+            "groups follow the dense ids"
+        );
+        assert!(
+            s.cpu.is_none(),
+            "a new baseline for the new set, never zero-filled"
+        );
+        assert_eq!(s.cpu_times.len(), 3);
+        stat(&[(0, 150, 2850), (11, 60, 2940), (21, 90, 2910)]);
+        let s = c.sample();
+        let cpu = s.cpu.expect("the remaining CPUs are measured again");
+        let busy: Vec<f64> = cpu.cores.iter().map(|x| x.busy.round()).collect();
+        assert_eq!(busy, vec![5.0, 2.0, 3.0]);
+        // cpu6 comes back.
+        stat(&[
+            (0, 200, 3800),
+            (6, 10, 990),
+            (11, 80, 3920),
+            (21, 120, 3880),
+        ]);
+        c.sample();
+        assert!(c.take_topology_change());
+        assert_eq!(c.topology().logical_cpus, 4);
+        stat(&[
+            (0, 250, 4750),
+            (6, 20, 1980),
+            (11, 100, 4900),
+            (21, 150, 4850),
+        ]);
+        assert_eq!(c.sample().cpu.unwrap().cores.len(), 4);
         drop(dir);
     }
 

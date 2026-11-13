@@ -11,13 +11,20 @@
 //! | `/etc/thermo/update.conf` | root 0644, conffile | `feed=` override, `remote-updates=yes/no` |
 //! | `/var/lib/thermo/` | thermo 0750 | `Sharing/` (accounts, tokens, TLS identity), `History/` (minute files), `update-request` |
 //! | `/run/thermo/status.json` | thermo 0644 | daemon status for `thermo status` and the update health check |
-//! | `/var/lib/thermo-update/` | root 0755 | journal, policy, last check/run (0644); `store/`, `incoming/` (0700) |
+//! | `/var/lib/thermo-update/` | root 0755 | journal, policy, last check/run (0644); `store/`, `incoming/`, `bin/thermo-recover` (0700); `recovery-needed` |
 
 use std::path::{Path, PathBuf};
 
 pub const SERVICE: &str = "thermo.service";
 pub const UPDATE_SERVICE: &str = "thermo-update.service";
 pub const UPDATE_PATH_UNIT: &str = "thermo-update.path";
+/// Recovers an interrupted update at boot, every 5 minutes and when `thermo-update.service` fails
+/// (review round 1, finding 2). Written by the updater into `/etc/systemd/system` while an update
+/// is unfinished — not package files, so no dpkg remove or downgrade can take them away (review
+/// round 2, finding 8).
+pub const RECOVER_UNIT: &str = "thermo-recover.service";
+pub const RECOVER_TIMER: &str = "thermo-recover.timer";
+
 /// The dedicated system user of the daemon (created by `systemd-sysusers`, `thermo.conf`).
 pub const USER: &str = "thermo";
 /// Marker file a simulation root must carry (the Mac rule).
@@ -128,6 +135,28 @@ impl Layout {
     }
     pub fn incoming(&self) -> PathBuf {
         self.update_dir().join("incoming")
+    }
+    /// The recovery runner: a root-owned copy of the CLI made before the system is changed, outside
+    /// the files dpkg replaces (`thermo-recover.service` runs it).
+    pub fn recovery_runner(&self) -> PathBuf {
+        self.update_dir().join("bin/thermo-recover")
+    }
+    /// Where the updater registers its recovery units (`/etc/systemd/system`).
+    pub fn unit_dir(&self) -> PathBuf {
+        self.p("/etc/systemd/system")
+    }
+    /// Exists from before a transaction changes anything until it is terminal and its policy
+    /// saved: the recovery unit's `ConditionPathExists=`.
+    pub fn recovery_marker(&self) -> PathBuf {
+        self.update_dir().join("recovery-needed")
+    }
+    /// The updater's record of what its run's last `dpkg -i` left installed (review round 4).
+    pub fn ownership(&self) -> PathBuf {
+        self.update_dir().join("ownership.json")
+    }
+    /// dpkg's frontend lock (`/var/lib/dpkg/lock-frontend`; simulation: inside the root).
+    pub fn dpkg_frontend_lock(&self) -> PathBuf {
+        self.p("/var/lib/dpkg/lock-frontend")
     }
     /// Simulation only: what the simulated dpkg database says is installed.
     pub fn sim_installed(&self) -> PathBuf {

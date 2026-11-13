@@ -34,6 +34,88 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   all" reaches a root install only through `thermo-update.path` → `thermo-update.service`, which uses
   the system feed and keys and nothing from the daemon. `Tools/publish-linux-release.sh` (+ test) and
   `Tools/test-update-sim-linux.sh` (12 cases incl. a crash after every step).
+- **Linux review round 1** (`Reports/ports/review-phase4-linux-sol.md`; fixes, tests and commits in
+  `Reports/ports/phase4-linux-headless.md`, "Round 1 fixes"):
+  - RAPL: only `package-N` zones are CPU-package power; the `psys` platform zone and child zones
+    (core, uncore, dram) are separate readings instead of being added to it (finding 7).
+  - Processes: after `exec()` (same pid and start time) the name and executable follow the new
+    program instead of keeping the launcher's; the user is the current effective uid; details
+    enabled later are fetched then (finding 6).
+  - CPU hot-plug: a CPU going offline (or coming online) rebuilds the topology for the CPUs
+    `/proc/stat` lists, starts a new baseline and a new session; the other CPUs keep their readings
+    instead of every CPU reading disappearing until a restart (finding 5). `HostModel` also starts
+    over when the CPU groups change at an equal count.
+  - Remote-update opt-out fails closed: an `update.conf` that exists but cannot be read or parsed
+    (permissions, over 64 KiB, not UTF-8, `remote-updates` neither yes nor no) refuses remote
+    requests instead of falling back to "allowed"; the root `thermo-update.service` checks
+    `remote-updates` itself (`--unattended`); `thermo doctor` reports such a file (finding 4).
+  - Rollback package repair: a damaged retained package of the installed build is replaced by the
+    feed's verified copy instead of being kept because its metadata matched, and the retained bytes
+    are re-verified before an update counts as rollback-safe (finding 1).
+  - Quarantine survives a crash: the last journal's terminal policy (quarantine of a build that
+    failed its health check or was rolled back) is applied again before any offer is evaluated, at
+    recovery and before a rollback; a failed policy write is reported and blocks a new transaction
+    instead of being ignored (finding 3).
+  - Interrupted updates recover on their own: before changing anything the updater keeps a
+    root-owned copy of the CLI (`/var/lib/thermo-update/bin/thermo-recover`, outside the files dpkg
+    replaces) and a `recovery-needed` marker; `thermo-update-recover.service` runs it at boot, every 5
+    minutes (`thermo-update-recover.timer`; since round 2 the updater's own `thermo-recover.*`) and when `thermo-update.service` fails, and only
+    recovers. A remote request meanwhile answers `busy` (and asks the root side, which recovers
+    first) instead of `upToDate` (finding 2).
+  - The Linux simulation example is now `linux-update-sim` (it collided with the Windows
+    `update-sim` after the merge).
+- **Linux review round 2** (`Reports/ports/review-phase4-linux-round2-sol.md`; mapping in
+  `Reports/ports/phase4-linux-headless.md`, "Round 2 fixes"):
+  - Processes: an `exec()` that keeps `comm` (same basename elsewhere, or long names sharing their
+    first 15 bytes) is seen too: a readable executable link is compared every scan, and names and
+    details are read again at least every 10 s (finding 6, rest).
+  - CPU replacement at an equal count (`[0,1]` → `[0,2]`, or a same-group swap across clusters)
+    starts a new session and per-core history too; the daemon resets the model on every change of
+    the measured CPU set (`HostModel::replace_topology`), not only on a changed count or groups
+    (finding 10).
+  - Recovery no longer depends on the feed setting: an invalid feed in the package default or
+    `update.conf` is recorded (check/apply refuse with exit 2 and the reason, `thermo doctor`
+    fails it) instead of stopping every update command, so `update _recover` restores an
+    interrupted update with any feed configuration (finding 11).
+  - An orphan recovery marker (a crash after it was written, before the transaction's first
+    journal — nothing changed) is cleared by the recovery instead of failing every 5 minutes and
+    keeping remote updates `busy`; a journal that exists but cannot be read keeps the marker and
+    blocks updates (`recovery_failed`, 16) (finding 9).
+  - Recovery survives the package: its units are now the updater's own
+    (`/etc/systemd/system/thermo-recover.{service,timer}`, written before the marker, removed with
+    it), not package files, so the downgrade fallback's `dpkg --remove` or an older package without
+    them cannot delete them; the updater marks its own dpkg runs (`THERMO_UPDATE_TRANSACTION=1`),
+    and only a deliberate `apt remove`/`purge` cancels a pending recovery, under the update lock
+    (finding 8).
+- **Linux review round 3** (`Reports/ports/review-phase4-linux-round3-sol.md`; mapping in
+  `Reports/ports/phase4-linux-headless.md`, "Round 3 fixes") — a simplification:
+  - Rollback, undo and recovery are a plain `dpkg -i` of the retained package; the Linux updater
+    never removes the package (no uninstall/downgrade fallback). Thermo packages ship no `preinst`
+    (`build-deb.sh` refuses one; tested), and a downgrade target that ships one is refused inside
+    the journaled transaction before dpkg runs.
+  - The dpkg state decides recovery: a package that is not installed, has only its configuration
+    left, or whose removal was requested was removed deliberately — recovery cancels the unfinished
+    update (journal set aside, marker and units removed) and never reinstalls; unfinished dpkg
+    states and a wrong installed version are restored. The install step refuses to reinstall a
+    removed package, and an update, rollback or recovery that a removal interrupted while it ran
+    (e.g. during its health check) is cancelled by that same run instead of leaving a pending
+    journal behind. Removed: the `THERMO_UPDATE_TRANSACTION` flag and the `prerm` cancellation
+    under `flock`; `prerm remove` only disarms a pending recovery as a best-effort courtesy
+    (findings 13, 14, 15, rest of 8).
+  - Pre-release development packages must be purged before installing the first public package
+    (no migration from their recovery layouts; finding 12).
+- **Linux review round 4** (`Reports/ports/review-phase4-linux-round4-sol.md`; mapping in
+  `Reports/ports/phase4-linux-headless.md`, "Round 4 fixes"):
+  - Every `dpkg -i` of the updater runs under dpkg's frontend lock (`/var/lib/dpkg/lock-frontend`,
+    the lock apt takes), taken before the package's state is checked and held until dpkg exits
+    (`DPKG_FRONTEND_LOCKED=1`): a removal can no longer finish between the check and the install
+    and be undone (finding 16).
+  - A run acts only on its own package: dpkg's status, version and the identity of
+    `/var/lib/dpkg/info/thermo.list` (new on every unpack) are recorded under that lock before and
+    after each `dpkg -i` (`ownership.json`). A removal or any install by someone else since then
+    cancels the run — at every health-check poll (no more waiting out the deadline), before an
+    undo, a commit, a recovery and every install — instead of rolling back over, committing, or
+    later "recovering" the administrator's package; a cancelled run changes no policy (finding 17).
 - Shared code: `HostModel` (collector samples → `SharedSnapshot`) moved from the Windows app into
   `thermo_core::host`; `thermo_sys::model::Disk.physical_name` and `SensorKind::Dram`; https feeds
   on Linux through `/usr/bin/curl`.

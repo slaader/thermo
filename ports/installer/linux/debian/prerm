@@ -1,11 +1,29 @@
 #!/bin/sh
-# Thermo prerm: stop the daemon and the update trigger on removal (an upgrade restarts in postinst;
-# thermo-update.service itself may be the one running this upgrade, so it is never stopped here).
+# Thermo prerm: stop the daemon and the update trigger on removal (an upgrade or downgrade restarts
+# them in postinst; thermo-update.service or thermo-recover.service may be the one running it, so
+# neither is ever stopped here).
+#
+# The updater never removes the package (rollback and recovery are a plain dpkg -i), so a removal is
+# always deliberate. Whether an unfinished update is then cancelled is decided by the recovery
+# itself from dpkg's state — not installed or only config files left means cancel, never reinstall
+# (Docs/UPDATES.md, "Linux"). No flag and no lock are needed for that. As a best-effort courtesy this
+# script disarms a pending recovery at once (the recovery would do the same at its next check,
+# within 5 minutes or at boot).
 set -e
 
-if [ -d /run/systemd/system ] && [ "$1" = remove ]; then
-    deb-systemd-invoke stop thermo-update.path >/dev/null 2>&1 || true
-    deb-systemd-invoke stop thermo.service >/dev/null 2>&1 || true
+if [ "$1" = remove ]; then
+    d=/var/lib/thermo-update
+    if [ -f "$d/journal.json" ] && ! grep -q '"phase": "done"' "$d/journal.json" 2>/dev/null; then
+        mv -f "$d/journal.json" "$d/journal.cancelled.json" 2>/dev/null || true
+    fi
+    rm -f "$d/recovery-needed" /etc/systemd/system/timers.target.wants/thermo-recover.timer \
+        /etc/systemd/system/thermo-recover.timer /etc/systemd/system/thermo-recover.service || true
+    if [ -d /run/systemd/system ]; then
+        deb-systemd-invoke stop thermo-recover.timer >/dev/null 2>&1 || true
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        deb-systemd-invoke stop thermo-update.path >/dev/null 2>&1 || true
+        deb-systemd-invoke stop thermo.service >/dev/null 2>&1 || true
+    fi
 fi
 
 exit 0

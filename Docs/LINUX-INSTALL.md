@@ -15,13 +15,14 @@ TCP 49286; on the host itself there is the `thermo` command line. Debian 12+/Ubu
 | `/usr/libexec/thermo/thermod` | the daemon |
 | `/usr/lib/systemd/system/thermo.service` | the daemon's unit (enabled and started on install) |
 | `/usr/lib/systemd/system/thermo-update.path`, `thermo-update.service` | the remote-update trigger and the root oneshot it may start |
+| `/etc/systemd/system/thermo-recover.service`, `.timer` | written by the updater (not package files) only while an update is unfinished: recover it at boot, every 5 min and when the update unit fails |
 | `/usr/lib/sysusers.d/thermo.conf` | the system user and group `thermo` |
 | `/usr/share/thermo/keys/UpdatePublicKeys.txt` | the update trust anchor (package-managed) |
 | `/usr/share/thermo/update-feed.txt` | the default feed: `Config/UpdateFeedURL.txt` + `/linux/` |
 | `/etc/thermo/update.conf` | conffile: `feed =` override, `remote-updates = yes/no` |
 | `/var/lib/thermo/` (thermo, 0750) | `Sharing/` (accounts, device tokens, TLS identity; 0700), `History/` (minute files, 8 UTC days), `update-request` |
 | `/run/thermo/status.json` (0644) | the daemon's status, read by `thermo status` and the update health check |
-| `/var/lib/thermo-update/` (root) | the updater: journal, policy, last check/run, log (0644), `store/` and `incoming/` (0700) |
+| `/var/lib/thermo-update/` (root) | the updater: journal, policy, last check/run, log (0644), `store/`, `incoming/`, `bin/thermo-recover` (0700; the recovery runner, a copy of the CLI from before the last update), `recovery-needed` and `ownership.json` (only while an update is unfinished; the latter records what its last `dpkg -i` left installed) |
 
 Dependencies: `libc6 (>= 2.34)` (the highest non-weak glibc symbol version of the binaries), `systemd`,
 `curl` (https feeds).
@@ -69,6 +70,20 @@ Options (`systemctl edit thermo.service`, then an `ExecStart=` override): `--hz 
 default 4), `--idle-hz 1|2|4` (default 1), `--no-share`, `--bind <addr:port>`, `--extended-sources`
 (power/extended source names for Macs ≥ 0.15).
 
+CPU hot-plug (offlining a CPU, `chcpu`, a container's CPU set changing): the daemon follows the CPUs
+`/proc/stat` lists, rebuilds the core groups, and starts a new session with fresh per-core history
+on every change of that set — also when other CPUs replace the same number of CPUs (viewers see
+the new set after one sample).
+
+Processes keep their identity (pid + start time) across `exec()`, as on the Mac; their name and
+executable follow the program they run now (a changed `comm` or executable link is noticed at the
+next scan; otherwise names and details are read again at least every 10 s), their user is the
+effective uid (`ps` USER).
+
+Power: CPU-package power comes from RAPL `package-N` zones only, and only where the counter is
+readable (root-only since Linux 5.10, so normally not for the daemon); the platform zone `psys` and
+the child zones are shown separately and never added to it.
+
 Logs: `journalctl -u thermo.service`. Overhead measured on the test host (Ryzen 9 7900, 4 vCPU
 container): 0.22 % of one core idle (1 Hz), 0.78 % with a live 4 Hz viewer, 5.3 MB RSS.
 
@@ -93,7 +108,9 @@ needs paired hosts of its own; `hosts login --test` works at any time.
 `thermo update check` (any user) only asks (exit 10 = available). Another computer's "Update all"
 reaches this host through the daemon and the `thermo-update.path` → `thermo-update.service` oneshot,
 which installs only a validly signed newer build from the system feed; `remote-updates = no` in
-`/etc/thermo/update.conf` turns that off. Details: [UPDATES.md](UPDATES.md#linux).
+`/etc/thermo/update.conf` turns that off. Keep that file readable (0644, as installed): one the
+daemon cannot read or parse refuses remote updates altogether, and `thermo doctor` says why. Details:
+[UPDATES.md](UPDATES.md#linux).
 
 Manual upgrade with a newer `.deb`: `sudo apt install ./thermo_<newer>.deb` (keeps accounts, identity,
 history and your `update.conf`).
@@ -101,9 +118,21 @@ history and your `update.conf`).
 ## Remove
 
 ```sh
-sudo apt remove thermo     # stops and disables the units; keeps /var/lib/thermo, the user, update.conf
+sudo apt remove thermo     # stops and disables the units; keeps /var/lib/thermo, the user, update.conf;
+                           # an unfinished update is cancelled, never completed by reinstalling
 sudo apt purge thermo      # also removes /var/lib/thermo, /var/lib/thermo-update, /etc/thermo, the user and group
 ```
+
+A removal is always deliberate (the updater itself never removes the package): if an update was
+unfinished, its recovery sees dpkg's "removed" state and cancels instead of reinstalling. The same
+holds for an update or recovery that is running at that moment: it ends `cancelled` — also when you
+install a package again right away (another build or the same one): the old run never rolls back,
+claims or later "recovers" your install.
+
+**Pre-release builds:** Thermo for Linux has not been released yet. Development packages built
+before the first public release (up to round 3 of the phase-4 review) used other recovery-unit
+layouts; purge them (`sudo apt purge thermo`) before installing the first public package. There is
+no migration from them.
 
 After a purge the host has a new identity (TLS fingerprint and host id) when installed again; Macs
 must sign in again.

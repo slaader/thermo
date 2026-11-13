@@ -241,6 +241,17 @@ impl HostModel {
     /// Topology from the collector's `hello` (or the in-process collector). A change of the CPU
     /// count starts every accumulator over (Mac: `n != count`).
     pub fn set_topology(&mut self, t: &sys::HostTopology) {
+        self.apply_topology(t, false)
+    }
+
+    /// The measured CPU set changed (Linux hot-plug, a container's CPUs replaced): every dense id
+    /// may now name another CPU, so the session and every per-core accumulator start over even
+    /// when the count and the groups look the same (review round 2, finding 10).
+    pub fn replace_topology(&mut self, t: &sys::HostTopology) {
+        self.apply_topology(t, true)
+    }
+
+    fn apply_topology(&mut self, t: &sys::HostTopology, replaced: bool) {
         let cores = t.logical_cpus as usize;
         let mut groups: Vec<CoreGroupInfo> = t
             .groups
@@ -283,7 +294,10 @@ impl HostModel {
             groups,
             ..HostInfo::default()
         };
-        if cores != self.cores {
+        // A different CPU count, or the same count with other CPUs (Linux hot-plug: the dense ids
+        // now name other CPUs), starts every accumulator and the session over.
+        let regrouped = self.host.as_ref().is_some_and(|h| h.groups != host.groups);
+        if cores != self.cores || regrouped || replaced {
             self.rolling = RollingStore::new();
             self.counters.reset();
             self.bins.reset(cores);

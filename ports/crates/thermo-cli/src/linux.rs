@@ -387,10 +387,19 @@ pub fn doctor(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         Some(s) => {
             c.add(
                 "update feed and keys",
-                if s.configured() { Some(true) } else { None },
+                if s.feed_problem.is_some() {
+                    Some(false)
+                } else if s.configured() {
+                    Some(true)
+                } else {
+                    None
+                },
                 format!(
                     "{} ({}) · {} key(s){}",
-                    s.envelope_url().unwrap_or_else(|| "no feed".into()),
+                    s.feed_problem
+                        .clone()
+                        .or_else(|| s.envelope_url())
+                        .unwrap_or_else(|| "no feed".into()),
                     s.feed_source,
                     s.keys.len(),
                     s.keys_problem
@@ -399,6 +408,18 @@ pub fn doctor(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
                         .unwrap_or_default()
                 ),
                 "Set feed = <url> in /etc/thermo/update.conf; keys come with the package",
+            );
+            c.add(
+                "update.conf",
+                Some(s.config_problem.is_none()),
+                s.config_problem.clone().unwrap_or_else(|| {
+                    format!(
+                        "{} readable; remote updates {}",
+                        s.layout.config_file().display(),
+                        if s.remote_updates { "allowed" } else { "off" }
+                    )
+                }),
+                "Make /etc/thermo/update.conf readable (0644) and fix the line it names; until then remote updates are refused",
             );
             let v = up::status_value(&s);
             c.add(
@@ -532,10 +553,17 @@ fn load(a: &Args) -> Result<Settings, CliError> {
 
 fn apply_options(a: &Args, reason: &str) -> Result<ApplyOptions, CliError> {
     let timeout = a.integer("--timeout", 60, 5, 600)? as u64;
-    let mut faults = match a.opt("--test-inject") {
+    // Linux-only hooks around the policy write (review round 1, finding 3), then the shared ones.
+    let inject = a.opt("--test-inject");
+    let crash_before_policy = inject == Some("crash-after:policy");
+    let fail_policy_write = inject == Some("fail:policy-write");
+    let crash_after_marker = inject == Some("crash-after:marker");
+    let mut faults = match inject
+        .filter(|_| !crash_before_policy && !fail_policy_write && !crash_after_marker)
+    {
         Some(i) => Faults::parse(i).ok_or_else(|| {
             CliError::Usage(format!(
-                "--test-inject: crash-after:<step> or fail:<step>; steps: {}",
+                "--test-inject: crash-after:<step> or fail:<step>; steps: {}, policy; fail:policy-write",
                 Faults::CRASH_POINTS.join(", ")
             ))
         })?,
@@ -550,6 +578,10 @@ fn apply_options(a: &Args, reason: &str) -> Result<ApplyOptions, CliError> {
         timeout,
         faults,
         reason: reason.into(),
+        unattended: a.flag("--unattended"),
+        crash_before_policy,
+        fail_policy_write,
+        crash_after_marker,
     })
 }
 
@@ -598,6 +630,19 @@ pub fn apply(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
         }
     };
     let r = up::apply(&s, &o, &say);
+    Ok(report(ctx, a, &r))
+}
+
+/// `thermo update _recover`: recovery only (review round 1, finding 2).
+pub fn recover_entry(ctx: &mut Ctx, a: &Args) -> Result<i32, CliError> {
+    let s = load(a)?;
+    let quiet = a.json();
+    let say = |m: &str| {
+        if !quiet {
+            println!("{m}");
+        }
+    };
+    let r = up::recover_entry(&s, &say);
     Ok(report(ctx, a, &r))
 }
 

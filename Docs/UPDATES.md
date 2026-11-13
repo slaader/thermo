@@ -1152,6 +1152,10 @@ Default feed: `Config/UpdateFeedURL.txt` + `/linux/` (today
 `https://mini-server.home.sgdovin.xyz/thermo/updates/linux/`), installed as
 `/usr/share/thermo/update-feed.txt`; `feed = <url>` in `/etc/thermo/update.conf` (a conffile, kept
 across upgrades) overrides it, `--feed` overrides both for one command. `https://` or `file://`.
+An invalid `--feed` is a usage error (2) at once; an invalid feed from either file only disables
+what needs a feed — `check`, `apply` and remote requests refuse with exit 2 and the reason, `thermo
+doctor` fails it — and never recovery, which uses only the journal and the retained packages
+(review round 2, finding 11).
 
 ```
 <feed>/linux/stable.json                                  signed envelope (the only mutable file)
@@ -1181,13 +1185,22 @@ dpkg orders exactly as Thermo does.
   (held → 5), recover an interrupted transaction first, check, make sure the store has a verified
   package of the **installed** build (else download `releases/<installed>/stable.json` and its
   `.deb`; without one the update is refused unless `--allow-no-rollback`), download and store the
-  new package, then run the transaction. `--allow-quarantined` retries a quarantined build.
+  new package, then run the transaction. `--allow-quarantined` retries a quarantined build. A
+  retained package whose bytes no longer match its metadata is replaced by the feed's verified copy
+  (moved aside, the new one renamed in, the old one removed), and the installed build's retained
+  bytes are re-verified before the update counts as rollback-safe (review round 1, finding 1).
 * `sudo thermo update rollback [--to <build>] --yes`: reinstall a kept package (newest below the
   installed build; rolling forward needs `--to`); a finished manual rollback quarantines the build
   rolled back from.
 * `thermo update status`: feed, keys, glibc, last check and run, pending journal, kept packages
   (root only), quarantine; as root it first recovers an interrupted transaction (exit 16 while a
   rollback stays incomplete).
+* **Opt-out** (`remote-updates` in `/etc/thermo/update.conf`): `yes` (default when the key or the
+  file is absent) or `no`. A file that exists but cannot be read or parsed — permissions the daemon
+  lacks, larger than 64 KiB, not UTF-8, a value that is neither yes nor no — refuses remote updates
+  (fail closed; `disabled` with the reason). The root `thermo update apply --unattended` started by
+  `thermo-update.service` reads the file itself and installs nothing when remote updates are off;
+  a manual `sudo thermo update` is not affected (review round 1, finding 4).
 * **Remote** (another computer's "Update all"): the daemon checks the feed itself (unprivileged)
   and answers `upToDate`, `refused` (quarantined, stale, downgrade, glibc), `disabled`
   (`remote-updates = no`), `unconfigured`, `busy` (the update lock is held) or — for an installable
@@ -1196,16 +1209,139 @@ dpkg orders exactly as Thermo does.
   `thermo update apply --unattended` from scratch. The daemon is restarted by the package and the
   viewer reconnects to the new build.
 
+### Recovery of an interrupted update (Linux)
+
+Recovery must not depend on the build being installed, on the daemon, or on `/usr/bin/thermo` (an
+interrupted unpack or a broken new package may take any of them away). Before a transaction changes
+anything, the root updater
+
+1. copies the current, root-owned `/usr/bin/thermo` (checked: regular file, uid 0, not
+   group/other-writable) to `/var/lib/thermo-update/bin/thermo-recover` (directory 0700), outside
+   the files dpkg manages, and
+2. writes `/var/lib/thermo-update/recovery-needed` durably (run id).
+
+The marker is removed only when the journal is terminal **and** its policy is saved.
+
+**Registration owned by the updater, not by the package** (review round 2, finding 8). Before the
+marker, the updater writes `/etc/systemd/system/thermo-recover.service` and
+`thermo-recover.timer`, links the timer into `timers.target.wants`, reloads systemd and starts the
+timer; it removes them again together with the marker. They are not dpkg files, so no package
+version a transaction installs (including an older one that predates them) can delete them. `thermo-recover.service` (root oneshot,
+`ConditionPathExists=` the marker, `ConditionFileIsExecutable=` the runner) runs
+`thermo-recover update _recover`:
+
+* at boot (`OnBootSec=1min`) and every 5 minutes (`thermo-recover.timer`; without the marker the
+  conditions fail and no process starts);
+* at once when `thermo-update.service` (a remote request's run) fails or is killed (`OnFailure=`).
+
+The runner ignores SIGTERM while it works, so a shutdown waits for a running recovery (the
+health check is bounded by 60 s); a recovery interrupted anyway is simply continued at the next boot.
+
+**The dpkg state decides** (review round 3). The updater never removes the package — a rollback,
+an undo and a recovery are each a plain `dpkg -i` of a retained package — so a package that dpkg
+reports as not installed, with only its configuration files left (`rc`), or with a removal requested
+(desired `deinstall`/`purge`) was removed **deliberately**. Recovery then cancels the unfinished
+update: the journal is set aside as `journal.cancelled.json`, the marker and the recovery units are
+removed, the result is `cancelled`, and nothing is reinstalled — also when the removal ran an older
+package's scripts or happened with any environment. Half-installed, unpacked, half-configured and
+trigger-pending states, and an installed version other than the journal's, are the updater's own
+unfinished work: recovery restores. A dpkg that cannot be asked leaves the recovery pending. The
+install step itself refuses to reinstall a removed package, so a run whose package is removed while
+it runs (an `apt remove` during its health check) never undoes the removal. The same rule is applied
+again when an update, a rollback or a recovery returns unfinished: a removal made meanwhile cancels
+it in that same run (result `cancelled`). Without that, its journal was written back as
+`rollback_incomplete` after the `prerm` had set it aside, with nothing left to recover it — and a
+later reinstall by hand was then "recovered" to the old build (seen on real dpkg).
+
+**dpkg's frontend lock** (review round 4, finding 16). Every `dpkg -i` of the updater (forward,
+rollback, undo, recovery) runs under `/var/lib/dpkg/lock-frontend`, the fcntl lock apt and dpkg take
+for a whole package operation. The updater takes it **before** it reads the package's state and
+holds it until dpkg has exited, and runs dpkg with `DPKG_FRONTEND_LOCKED=1` (dpkg(1): the frontend
+already holds it). A removal therefore either finished before the check (which sees it: nothing is
+installed, the run is cancelled) or waits until the install is done (`apt` reports the lock held by
+`thermo`, or waits with `-o DPkg::Lock::Timeout=…`) and then takes effect, and the run notices it
+afterwards. Before, the state was read first and dpkg took its lock only when it started, so a
+removal that finished in between — a preempted or delayed `dpkg` child — was reinstalled. The
+updater waits up to 300 s for the lock while another package operation runs. It is a classic POSIX
+record lock, like apt's, held only in the updater's own process.
+
+**Only this run's own package** (review round 4, finding 17). Under that lock, right before its
+`dpkg -i` and again as soon as dpkg has exited, the updater records in
+`/var/lib/thermo-update/ownership.json` what the package is: dpkg's status and version and the
+identity (inode, modification and change times, size) of dpkg's file list `/var/lib/dpkg/info/thermo.list`.
+dpkg writes that file anew on every unpack, even of the identical package, and deletes it on
+removal (`--configure` leaves it alone; verified on Debian 13). So any removal and any install by
+someone else change it, also a reinstall of the very same build. A run acts on the package only
+while it is exactly what the run started from (before its first `dpkg -i`) or what its last
+`dpkg -i` left. If that dpkg was interrupted together with the run, the package may also be in an
+unfinished state, or at the build from before or the one being installed. This is checked:
+* under the lock before every `dpkg -i` (forward, undo, recovery);
+* at every poll of a health check, which stops at once instead of waiting out its deadline;
+* before the undo, and before the commit;
+* when a recovery starts.
+
+If the package is not the run's own any more, the run is **cancelled**: no undo, no commit,
+nothing installed or rolled back over the administrator's package, and no policy change (no
+quarantine). Its journal is set aside as `journal.cancelled.json`, and the marker, the units and
+the ownership record are removed. Before this, a removal during a health check followed by a
+prompt reinstall was forgotten. The run rolled back over the administrator's build, committed
+their reinstall as its own, or wrote a pending journal back that "recovered" it later. One narrow
+window remains: if a run is killed between its dpkg finishing and the record being written, and
+someone then installs exactly the build it was installing before the recovery runs, the recovery
+takes that build for its own.
+
+`prerm remove` needs no flag and no lock for this. As a documented best-effort courtesy it disarms
+a pending recovery at once (sets an unfinished journal aside, removes the marker and units, stops
+the timer); if it does not get to (an older package's script, a failure), the recovery cancels at
+its next check, within 5 minutes or at boot. Purge removes all of `/var/lib/thermo-update` and the
+units.
+
+Removed in round 3 (they existed only to tell the updater's own removal from an administrator's):
+the uninstall + reinstall downgrade fallback on Linux, the `THERMO_UPDATE_TRANSACTION` flag on the
+updater's dpkg runs, and the `prerm` cancellation under `flock`.
+
+A transaction writes its journal before its first effect, so a marker **without** a journal file (a
+crash between the two) means nothing was changed: recovery clears it. A journal that exists but
+cannot be read or parsed may describe a half-done change: recovery keeps the marker, reports
+`recovery_failed` (16) and blocks further updates until an administrator inspects it (fail closed;
+review round 2, finding 9). Simulation hook: `--test-inject crash-after:marker`.
+
+`update _recover` only recovers: it takes the update lock (held = a live run that finishes its own
+transaction; exit 0), waits while dpkg's frontend lock is held (the journal stays pending, retried),
+restores or finishes the journaled transaction, applies its terminal policy, clears the marker, and
+never checks a feed or installs anything new. A root `thermo update status`, `apply` or `rollback`
+still recovers first as before. While a transaction is pending, the daemon answers a remote `update`
+with `busy` ("an interrupted update is being recovered first") and touches the request file, so
+the root oneshot recovers before it does anything else; it never says `upToDate` because dpkg
+already lists the offered build (review round 1, finding 2).
+
 ### Transaction and health check (Linux)
 
 The Windows transaction and journal (`txn::Transaction`, `journal.json` in
 `/var/lib/thermo-update`), with Linux effects: there are no app instances to stop (headless);
 `install` = `dpkg -i --force-confold <store>/<build>/thermo_….deb` (the package's `postinst` runs
-`systemd-sysusers`, `daemon-reload` and `deb-systemd-invoke restart thermo.service`); `uninstall`
-(only the downgrade fallback, which dpkg normally does not need) = `dpkg --remove thermo` (not purge);
-`start_service` = `systemctl start thermo.service`. Recovery waits while dpkg's frontend lock is held
+`systemd-sysusers`, `daemon-reload` and `deb-systemd-invoke restart thermo.service`);
+`start_service` = `systemctl start thermo.service`. **There is no uninstall** (review round 3): dpkg
+installs a lower version directly (its `downgrade` force is on by default; it only warns
+"downgrading"), so a rollback, an undo and a recovery are always a plain `dpkg -i` of the retained
+package, and the Linux updater never removes the package (`Effects::uninstall_fallback` is false;
+the shared transaction's uninstall + reinstall fallback is for MSIs that refuse a downgrade). What
+could refuse such a `dpkg -i` is the target package's own `preinst`: Thermo's packages ship none
+(`build-deb.sh` refuses to build one; `tests/packaging.rs` checks it and that the upgrade/downgrade
+branches of the other scripts succeed). A downgrade target that does ship a `preinst` is refused in
+the transaction's package verification — journaled, before dpkg runs — and the run ends `aborted`
+(1) with the installed build untouched. Recovery waits while dpkg's frontend lock is held
 (apt running). Every phase is durable before the next step; recovery inspects what dpkg reports as
 installed, so every step is idempotent.
+
+**Terminal policy.** The journal's terminal record is durable before the policy (quarantine, release,
+stale-feed floor) is written. Every later `check`, `apply`, `rollback` and recovery first applies the
+last journal's policy again under the policy lock (idempotent; an unprivileged check or the daemon
+applies it in memory), so a crash between the two writes or a failed policy write never lets a
+failed or rolled-back build be offered again. A policy that cannot be saved is reported in the run
+result, and no new transaction starts (exit 1) until it can, so the journal is never replaced while
+it is the only evidence (review round 1, finding 3). Simulation hooks: `--test-inject
+crash-after:policy`, `--test-inject fail:policy-write`.
 
 **Health check** (default 60 s, `--timeout`): dpkg reports exactly the new `<version>-<build>` as
 installed (`ii`); `thermo.service` is `active/running`; `/run/thermo/status.json` comes from the
@@ -1246,7 +1382,7 @@ recorded version (maintainer scripts never run), "systemd" is the package's own
 Tools/test-update-sim-linux.sh            # on Debian/Ubuntu as a normal user; [<case substring>]
 ```
 
-`ports/crates/thermo-linux/examples/update-sim.rs` builds synthetic packages with `dpkg-deb`
+`ports/crates/thermo-linux/examples/linux-update-sim.rs` builds synthetic packages with `dpkg-deb`
 (their `thermod` is a shell script: healthy, reporting a wrong build, crashing), signs a `file://`
 feed with throwaway keys and runs, each in its own root: check codes; the happy path with seeding
 the rollback package, a manual rollback (quarantine) and an explicit roll-forward; health failures
@@ -1257,6 +1393,37 @@ Windows manifest; feed missing 14, no keys 15); stale feed (12); no rollback pac
 `disabled`); a crash after every step (journal, stop-apps, install, start, health, commit,
 undo-install, undo-start) recovered by `update status`; prefix rules; and a real `apply` as a normal
 user (11, nothing changed).
+
+Round 1 cases (`Reports/ports/review-phase4-linux-sol.md`): an update interrupted after `install`
+and after `undo-install`, with the new daemon and the new CLI both unable to run, recovered only by
+running the recovery service's own `ExecStart` (mapped into the simulation root) once its
+conditions hold — the "boot" — and a remote request meanwhile answered `busy`, not
+`upToDate`; a crash between the terminal journal and the policy write, after a failed health check
+and after a manual rollback, and a failed policy write, each keeping the quarantine; a damaged
+retained rollback package repaired from the feed before an unhealthy update that then rolls back
+(13); an unreadable, oversized, non-UTF-8 or invalid-valued `update.conf` refusing remote requests,
+and `--unattended` honouring `remote-updates = no` while a manual apply still installs. The wrapper
+builds the real `thermo` CLI (`THERMO_SIM_CLI`) and installs it into every simulation root, so the
+recovery runner is the real binary. Round 2 cases: an orphan marker (crash after it, before the
+first journal) cleared by the entry point, corrupt and unreadable journals keeping it; recovery with
+an invalid default or `update.conf` feed; the boot cases read the updater's own units generated in
+the simulation root's `/etc/systemd/system`. Round 3: a rollback target that ships a `preinst` is
+refused, journaled, with dpkg untouched (it replaces round 2's "survives the uninstall fallback"
+case: the updater no longer removes the package); a deliberate removal (`rc` and purged) while an
+update is pending, after a rollback to an older package, and under update-lock contention, each
+staying removed through the registered "boot" entry point and a later apply; a removal during an
+update's health check and during a recovery's (with the `prerm`'s cleanup lost, and done meanwhile)
+cancelled by that run, with no journal written back and a later reinstall left alone; and the
+unfinished dpkg states `iU`, `iF`, `iH` restored. Round 4: a removal racing an install (forward and
+recovery, remove and purge) with a test barrier right before the run's "dpkg" (after its state
+check; simulation only: `<root>/.thermo-sim-hold-dpkg`) and the harness taking the root's
+`lock-frontend` as apt does — install first: the removal must wait, then stays; removal first: the
+run waits, then is cancelled without installing. A removal during the update's health check
+followed by a reinstall of another build (polled), or of the same build before the next poll, and
+during a recovery's health check with another build: each run `cancelled`, the administrator's
+build left alone, no journal written back, and nothing on a later status or timer run. (The
+simulation's partial-state cases write what a dpkg killed with its run leaves: the unfinished
+status and an ownership record without the state after dpkg.)
 
 Found by the simulation: the transaction ignores SIGHUP/SIGINT/SIGTERM and ignored signals survive
 `exec`, so a daemon it started could not be stopped by the next restart — the simulated daemon is now

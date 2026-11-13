@@ -29,6 +29,7 @@ name = "thermod"
 path = "src/bin/thermod.rs"
 
 # The Linux update simulation driver (Tools/test-update-sim-linux.sh).
+# Named apart from thermo-service's Windows `update-sim` (cargo warns on colliding example names).
 [[example]]
-name = "update-sim"
-path = "examples/update-sim.rs"
+name = "linux-update-sim"
+path = "examples/linux-update-sim.rs"

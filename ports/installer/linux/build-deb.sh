@@ -68,7 +68,10 @@ install -d -m 0755 "$P"/DEBIAN "$P"/usr/bin "$P"/usr/libexec/thermo "$P"/usr/lib
   "$P"/usr/share/man/man1 "$P"/usr/share/man/man8 "$P"/etc/thermo
 install -m 0755 "$BIN/thermo" "$P/usr/bin/thermo"
 install -m 0755 "$BIN/thermod" "$P/usr/libexec/thermo/thermod"
-install -m 0644 "$L"/systemd/thermo.service "$L"/systemd/thermo-update.service "$L"/systemd/thermo-update.path "$P/usr/lib/systemd/system/"
+# The recovery units are not package files: the updater writes them while an update is
+# unfinished (review round 2, finding 8).
+install -m 0644 "$L"/systemd/thermo.service "$L"/systemd/thermo-update.service "$L"/systemd/thermo-update.path \
+  "$P/usr/lib/systemd/system/"
 install -m 0644 "$L/sysusers.conf" "$P/usr/lib/sysusers.d/thermo.conf"
 grep -v '^#' "$KEYS" | sed '/^[[:space:]]*$/d' > "$STAGE/keys.txt"
 install -m 0644 "$STAGE/keys.txt" "$P/usr/share/thermo/keys/UpdatePublicKeys.txt"
@@ -76,6 +79,9 @@ if [[ -n $FEED ]]; then printf '%s\n' "$FEED" > "$STAGE/feed.txt"; install -m 06
 install -m 0644 "$L/update.conf" "$P/etc/thermo/update.conf"
 printf '/etc/thermo/update.conf\n' > "$P/DEBIAN/conffiles"
 install -m 0755 "$L"/debian/postinst "$L"/debian/prerm "$L"/debian/postrm "$P/DEBIAN/"
+# The updater installs a lower build directly with dpkg -i and never removes the package (rollback,
+# recovery): Thermo packages never ship a preinst, which could refuse that downgrade.
+[[ ! -e "$P/DEBIAN/preinst" ]] || die "Thermo packages never ship a preinst (it could refuse a downgrade)"
 # Justified lintian overrides (each explained in the file).
 install -d -m 0755 "$P/usr/share/lintian/overrides"
 install -m 0644 "$L/debian/lintian-overrides" "$P/usr/share/lintian/overrides/thermo"

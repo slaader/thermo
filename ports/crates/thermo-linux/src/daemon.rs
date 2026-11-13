@@ -185,6 +185,30 @@ fn private_dir(p: &std::path::Path, mode: u32) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", p.display()))
 }
 
+/// One collector sample into the model; returns the sample (for the status file).
+pub fn ingest(
+    collector: &mut LinuxCollector,
+    model: &mut HostModel,
+    hz: u32,
+    continuous: f64,
+) -> thermo_sys::model::Sample {
+    let s = collector.sample();
+    // A CPU went offline or came online: the collector rebuilt its topology for the new set
+    // (review round 1, finding 5); the model starts over on it before this sample.
+    if collector.take_topology_change() {
+        let t = collector.topology();
+        log(&format!(
+            "thermod: CPU set changed to {} CPUs {:?}",
+            t.logical_cpus,
+            collector.host_extra().kernel_ids
+        ));
+        model.replace_topology(t);
+    }
+    model.hz = hz;
+    model.ingest_sample(&s, continuous);
+    s
+}
+
 pub fn run(o: Options) -> Result<(), String> {
     let stop = signals();
     let l = o.layout.clone();
@@ -310,24 +334,23 @@ pub fn run(o: Options) -> Result<(), String> {
         if stop.load(Ordering::SeqCst) {
             break;
         }
-        let s = collector.sample();
         samples += 1;
-        let shared = {
+        let (s, shared) = {
             let mut m = model.lock().unwrap();
-            m.hz = hz;
-            m.ingest_sample(&s, continuous_now());
+            let s = ingest(&mut collector, &mut m, hz, continuous_now());
             let fast = live.load(Ordering::SeqCst);
             let seq = m.snapshot_sequence();
             let now = continuous_now();
             let due = (fast || seq.is_multiple_of(hz.max(1) as u64))
                 && (fast || seq <= 24 || now - last_shared >= 30.0);
-            if due {
+            let shared = if due {
                 last_shared = now;
                 let sel = selections.lock().map(|x| x.clone()).unwrap_or_default();
                 m.shared(&sel, o.extended_sources)
             } else {
                 None
-            }
+            };
+            (s, shared)
         };
         if let Some(snap) = shared {
             if let Some(srv) = server.lock().unwrap().as_ref() {
@@ -479,5 +502,151 @@ fn status(
         sharing,
         simulate: o.layout.simulate(),
         last_remote_update: last_remote.lock().unwrap().clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use thermo_sys::linux::Roots;
+
+    /// Review round 2, finding 10: replacing CPUs keeps count and groups but changes which CPU a
+    /// dense id names: a new session (set together with the reset of the rolling ledger, the
+    /// counter window and the history bins), valid snapshots afterwards.
+    #[test]
+    fn cpu_replacement_with_the_same_count_starts_over() {
+        for (tag, l3, before, after) in [
+            ("single", None, [0u32, 1], [0u32, 2]),
+            (
+                "clusters",
+                Some(["0-1", "0-1", "2-3", "2-3"]),
+                [0, 2],
+                [1, 2],
+            ),
+        ] {
+            let root =
+                std::env::temp_dir().join(format!("thermod-replace-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let w = |p: &str, t: &str| {
+                let p = root.join(p);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, t).unwrap();
+            };
+            w(
+                "proc/meminfo",
+                "MemTotal: 1048576 kB\nMemAvailable: 524288 kB\nMemFree: 1000 kB\n",
+            );
+            w("proc/self/mountinfo", "");
+            if let Some(l3) = l3 {
+                for (k, list) in l3.iter().enumerate() {
+                    w(
+                        &format!("sys/devices/system/cpu/cpu{k}/cache/index3/level"),
+                        "3\n",
+                    );
+                    w(
+                        &format!("sys/devices/system/cpu/cpu{k}/cache/index3/shared_cpu_list"),
+                        list,
+                    );
+                }
+            }
+            let stat = |ids: [u32; 2], n: u64| {
+                let t: String = ids
+                    .iter()
+                    .map(|k| format!("cpu{k} {} 0 0 {} 0 0 0 0 0 0\n", 50 * n, 50 * n))
+                    .collect();
+                w("proc/stat", &t);
+            };
+            stat(before, 0);
+            let mut c = LinuxCollector::with_roots(Roots::under(&root));
+            let mut m = HostModel::new(
+                "0F8E6C3A-5B1D-4C2E-9A7F-112233445566".into(),
+                "test".into(),
+                root.join("History"),
+            );
+            m.set_topology(c.topology());
+            let mut t = 100.0;
+            for n in 1..4 {
+                stat(before, n);
+                t += 1.0;
+                ingest(&mut c, &mut m, 1, t);
+            }
+            let session = m.session().to_string();
+            let groups = m.shared(&[], false).expect("snapshot before").host.groups;
+            stat(after, 4);
+            t += 1.0;
+            ingest(&mut c, &mut m, 1, t);
+            assert_eq!(c.host_extra().kernel_ids, after.to_vec(), "{tag}");
+            assert_eq!(m.cores(), 2, "{tag}: same count");
+            assert_ne!(m.session(), session, "{tag}: a new session for other CPUs");
+            stat(after, 5);
+            t += 1.0;
+            ingest(&mut c, &mut m, 1, t);
+            let snap = m.shared(&[], false).expect("valid after the replacement");
+            assert_eq!(
+                snap.host.groups, groups,
+                "{tag}: count and groups look the same"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Review round 1, finding 5: a CPU going offline reaches the model as a new topology (new
+    /// session, accumulators restarted) and the remaining CPUs keep producing valid snapshots.
+    #[test]
+    fn cpu_set_change_reaches_the_model() {
+        let root = std::env::temp_dir().join(format!("thermod-hotplug-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let w = |p: &str, t: &str| {
+            let p = root.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        };
+        w(
+            "proc/meminfo",
+            "MemTotal: 1048576 kB\nMemAvailable: 524288 kB\nMemFree: 1000 kB\n",
+        );
+        w("proc/self/mountinfo", "");
+        w(
+            "etc/os-release",
+            "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n",
+        );
+        let stat = |rows: &[(u32, u64, u64)]| {
+            let mut t = String::new();
+            for (k, b, i) in rows {
+                t += &format!("cpu{k} {b} 0 0 {i} 0 0 0 0 0 0\n");
+            }
+            w("proc/stat", &t);
+        };
+        stat(&[(0, 0, 0), (1, 0, 0)]);
+        let mut c = LinuxCollector::with_roots(Roots::under(&root));
+        let mut m = HostModel::new(
+            "0F8E6C3A-5B1D-4C2E-9A7F-112233445566".into(),
+            "test".into(),
+            root.join("History"),
+        );
+        m.set_topology(c.topology());
+        let mut t = 100.0;
+        let mut step = |c: &mut LinuxCollector, m: &mut HostModel| {
+            t += 1.0;
+            ingest(c, m, 1, t);
+        };
+        step(&mut c, &mut m);
+        stat(&[(0, 50, 50), (1, 20, 80)]);
+        step(&mut c, &mut m);
+        let session = m.session().to_string();
+        assert_eq!(m.cores(), 2);
+        stat(&[(0, 100, 100)]); // cpu1 offline
+        step(&mut c, &mut m);
+        assert_eq!(m.cores(), 1, "the model follows the collector's CPU set");
+        assert_ne!(
+            m.session(),
+            session,
+            "a new session for the new core numbering"
+        );
+        stat(&[(0, 150, 150)]);
+        step(&mut c, &mut m);
+        let snap = m.shared(&[], false).expect("a valid snapshot with one CPU");
+        assert_eq!(snap.host.cores, 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
