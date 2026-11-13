@@ -626,7 +626,8 @@ mod win {
         // Secure (or take over) the store exactly as the service would before using it.
         crate::update::service::configure(l.sim.clone());
         crate::update::service::prepare().map_err(|e| ClientError::new(1, e))?;
-        if !matches!(Lock::try_acquire(&l.lock()), Ok(Some(_))) {
+        // A status read holds the lock for a moment: retry for up to 1 s.
+        if !matches!(Lock::acquire_within(&l.lock(), 10), Ok(Some(_))) {
             return Ok(None);
         }
         // The protected entry point survives `msiexec /x` (review phase 3, finding 2); else the

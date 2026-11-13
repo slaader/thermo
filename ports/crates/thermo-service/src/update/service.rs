@@ -263,8 +263,8 @@ fn on_start_once() {
     }
 }
 
-/// Runner starts in progress in this service (from writing the request to writing the runner's
-/// marker): the status answers busy meanwhile (review round 4, finding 11).
+/// Runner starts in progress in this service, from before the upload/rollback lock is released to
+/// the runner's record written: the status answers busy meanwhile (review rounds 4 and 5).
 static STARTING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct Starting;
@@ -334,23 +334,22 @@ pub fn spawn_runner(l: &Layout, exe: &std::path::Path, req: RunRequest) -> Resul
     let child = spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
         .or_else(|_| spawn(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP))
         .map_err(|e| format!("start the runner: {e}"))?;
-    // The runner's identity: until it publishes its result, a live runner is update activity
-    // even before it holds the lock (`activity::runner_in_flight`; review round 4, finding 11).
+    // The runner's record: until it publishes its result, a live runner is update activity even
+    // before it holds the lock, and it acts only once this record names it (`activity::recorded`;
+    // review rounds 4 and 5). Without a record it gives up on its own, so a failure here is an
+    // error, not a logged success.
     let pid = child.id();
-    let marked = write_json(
+    let created = super::effects::creation_time(pid)
+        .ok_or_else(|| format!("run {}: the runner's identity cannot be read", req.run_id))?;
+    write_json(
         &super::runner::accepted(l, &req.run_id),
         &super::runner::Accepted {
             pid,
-            created: super::effects::creation_time(pid).unwrap_or(0),
+            created,
             at: now_iso(),
         },
-    );
-    if let Err(e) = marked {
-        l.log(&format!(
-            "run {}: cannot record the runner: {e}",
-            req.run_id
-        ));
-    }
+    )
+    .map_err(|e| format!("run {}: cannot record the runner: {e}", req.run_id))?;
     l.log(&format!(
         "run {}: runner started (pid {pid}, {})",
         req.run_id, req.mode
@@ -365,7 +364,13 @@ fn status_info() -> StatusInfo {
         Ok(k) => (k.len(), None),
         Err((_, e)) => (0, Some(e)),
     };
-    let journal = Journal::load(&l.journal());
+    // One read under the update lock: activity and journal together (review round 5, finding 15).
+    let now = super::activity::snapshot(
+        l,
+        &|| STARTING.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        &super::effects::alive,
+    );
+    let journal = now.journal;
     let me = self_version();
     StatusInfo {
         simulate: l.simulate(),
@@ -376,10 +381,8 @@ fn status_info() -> StatusInfo {
         keys_problem,
         policy: load_policy(),
         store: Store::new(l.store()).summary(),
-        // The lock, a runner on its way to it, or a runner start in progress (review round 4).
-        busy: Lock::held(&l.lock())
-            || STARTING.load(std::sync::atomic::Ordering::SeqCst) > 0
-            || super::activity::runner_in_flight(l, &super::effects::alive),
+        busy: now.busy.is_some(),
+        activity: now.busy,
         pending: journal.as_ref().is_some_and(|j| j.pending()),
         journal: journal.and_then(|j| serde_json::to_value(j).ok()),
         os: os_version(),
@@ -533,7 +536,8 @@ impl PipeSession {
     ) -> UpdateResponse {
         let l = layout();
         self.upload = None;
-        let lock = match Lock::try_acquire(&l.lock()) {
+        // A status read holds the lock for a moment (activity::snapshot): retry for up to 1 s.
+        let lock = match Lock::acquire_within(&l.lock(), 10) {
             Ok(Some(lock)) => lock,
             Ok(None) => return err(
                 5,
@@ -703,6 +707,9 @@ impl PipeSession {
             handed: false,
         };
         let run_id = req.run_id.clone();
+        // Counted as a start before the lock is released, so the status never sees a gap
+        // (review round 5, finding 14).
+        let _starting = Starting::new();
         drop(u); // releases the lock: the runner takes it (and re-checks everything under it)
         match start_runner(req) {
             Ok(()) => UpdateResponse::Started { run_id },
@@ -738,7 +745,7 @@ fn rollback(to: Option<i64>, expect_current: Option<i64>, options: RunOptions) -
         return e;
     }
     let lock =
-        match Lock::try_acquire(&l.lock()) {
+        match Lock::acquire_within(&l.lock(), 10) {
             Ok(Some(lock)) => lock,
             Ok(None) => return err(
                 5,
@@ -817,6 +824,7 @@ fn rollback(to: Option<i64>, expect_current: Option<i64>, options: RunOptions) -
         handed: false,
     };
     let run_id = req.run_id.clone();
+    let _starting = Starting::new();
     drop(lock);
     match start_runner(req) {
         Ok(()) => UpdateResponse::Started { run_id },

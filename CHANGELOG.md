@@ -92,6 +92,12 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
     after its refusal checks, never in the app or the service, and says when the administrator lacks
     it; every action except Resume refuses a process Windows marks critical (checked on its handle,
     failing closed), and `LogonUI.exe` joins the refused list (finding 6 and the reviewer's notes).
+- **Review round 5 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round5-sol.md`):
+  the service's "is an update running or pending here" is one read taken under its update lock, so
+  the activity and the journal it reports always belong together (finding 15); a runner start is
+  counted from before the upload or rollback lock is released, and a runner acts only once its own
+  start is on record — a start that cannot be recorded fails, and a runner without a record ends
+  without acting — so no runner can act unseen by the status (finding 14; completes 5 and 11).
 - **Review rounds 3 and 4 of the Windows parity work fixed** (`Reports/ports/review-phase4-windows-round3-sol.md`,
   `-round4-sol.md`): whether an update runs on this PC is now only the ThermoCollector service's answer.
   Its status counts a runner it started as busy until the runner published its result or its process

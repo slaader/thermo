@@ -164,8 +164,12 @@ pub struct StatusInfo {
     pub keys_problem: Option<String>,
     pub policy: UpdatePolicy,
     pub store: Vec<StoredPackage>,
-    /// The update lock is held (an install, rollback or recovery runs).
+    /// An install, rollback or recovery runs: the update lock is held, a runner is being started,
+    /// or a started runner has not published its result (review rounds 4 and 5).
     pub busy: bool,
+    /// What makes it busy, e.g. "run <id>: runner pid <pid> since <time>" (None = not busy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
     pub pending: bool,
     /// The last journal (pretty JSON object), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]

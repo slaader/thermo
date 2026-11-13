@@ -940,13 +940,20 @@ reconnects with a newer build (kept 10 minutes across reopening). The panel refr
 It replaces the Yes/No message box for this PC. Before build 121 the check asked **Ano** in a
 confirmation box for this PC alone.
 
-**Who decides that an update is running** (review rounds 1–4; simplified in round 4). The
-ThermoCollector service is the only authority on update activity on this PC. Its status answers
-`busy` while its update lock is held, while a runner it started has not published its result and its
-process (pid + creation time) is alive — also before that runner took the lock — and for 90 s after a
-run was handed to the SYSTEM task; `pending` while its journal holds an interrupted transaction. Every
-`apply` already asks it first (busy = exit 5, pending = recovered first), whoever calls it: the app,
-`thermo update`, or another user's session.
+**Who decides that an update is running** (review rounds 1–5; simplified in round 4). The
+ThermoCollector service is the only authority on update activity on this PC, and its status is **one
+read taken under its update lock** (`update::activity::snapshot`): while it reads, no runner can start
+a transaction or change the journal, so the activity and the journal it reports belong together. It
+answers `busy` while the lock is held, while a runner start is in progress in the service (counted
+from before the upload or rollback lock is released), while a runner that was started has not
+published its result and its process (pid + creation time, its record) is alive — also before that
+runner took the lock — and for 90 s after a run was handed to the SYSTEM task; it names that activity
+("run <id>: runner pid <pid> since <time>"). `pending` is the journal read under the same lock. A
+runner acts only once its own record names it: whoever starts it writes the record and fails the
+start if it cannot, and a runner whose record does not appear within 30 s ends without acting — so a
+runner the status does not count never acts (review round 5). Every `apply` already asks the service
+first (busy = exit 5, pending = recovered first), whoever calls it: the app, `thermo update`, or
+another user's session.
 
 The app adds only an in-process guard, so that its own operations do not overlap: an update-center
 round holds it from its start until it handed this PC's install to the service (or ended); the

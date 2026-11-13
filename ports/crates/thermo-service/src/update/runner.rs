@@ -209,10 +209,25 @@ pub fn main(args: &[String]) -> i32 {
         eprintln!("update store: {e}");
         return 1;
     }
-    l.log(&format!(
-        "run {run_id}: runner pid {} started",
-        std::process::id()
-    ));
+    let me = std::process::id();
+    l.log(&format!("run {run_id}: runner pid {me} started"));
+    // It acts only once its start is on record, the record the service's status counts (review
+    // round 5, finding 14); a runner nobody counts ends here without touching anything.
+    let me = (me, super::effects::creation_time(me));
+    if !super::activity::recorded(l, &run_id, me, super::activity::RECORD_WAIT) {
+        l.log(&format!(
+            "run {run_id}: this runner's start was not recorded; it ends without acting"
+        ));
+        if pending_journal().is_none_or(|j| j.id != run_id) && !l.run_result(&run_id).exists() {
+            write_result(&result(
+                &run_id,
+                "failed",
+                "the runner's start was not recorded; nothing was changed",
+                None,
+            ));
+        }
+        return 0;
+    }
     let lock = match Lock::acquire_within(&l.lock(), 50) {
         Ok(Some(lock)) => lock,
         _ => {
@@ -525,6 +540,19 @@ pub fn recover_entry(args: &[String]) -> i32 {
     let mut a = vec!["--update-runner".to_string(), "--run".into(), id.clone()];
     if let Some(r) = sim {
         a.extend(["--update-sim-root".into(), r]);
+    }
+    if handed.is_none() {
+        // This process is the runner: its own record, as a handed one writes above (review round
+        // 5, finding 14).
+        let me = std::process::id();
+        let _ = write_json(
+            &accepted(l, &id),
+            &Accepted {
+                pid: me,
+                created: super::effects::creation_time(me).unwrap_or(0),
+                at: now_iso(),
+            },
+        );
     }
     if handed.is_some() {
         // Another runner (the boot task, the restarted service) may be finishing the same
