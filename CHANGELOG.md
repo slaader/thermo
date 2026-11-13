@@ -5,6 +5,31 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.19.0] - 2026-11-13 (build 122)
+
+macOS only; Thermo for Windows and Linux stay at 0.18.0.
+
+### Added
+- **Charts survive a restart or an update.** The 10-minute CPU, GPU and memory charts are saved to
+  `~/Library/Application Support/Thermo/History/charts.json` every 10 s and when the app quits, and are
+  restored at start when the file is at most 10 minutes old. Restored together with them: the per-core and
+  temperature history bars of the last 5 minutes (same boot only; the process breakdown of those intervals is
+  not saved, and the core detail says so), and the trend of the selected process, which comes back when the
+  same process (same PID and start time) is selected again within 10 minutes, also after deselecting it.
+  The file holds only the last 10 minutes and is overwritten, about 30-60 KB.
+- `Docs/STORAGE.md`: what Thermo measures, where each measurement is stored and for how long.
+
+### Unchanged
+- Home Hub, remote viewers and the other platforms: the restored state only feeds this Mac's own charts. The
+  1 s readings ring (`samples`) still starts empty with a new session after a restart and the minute files
+  (`minutes`) are never re-written from it, so no second is delivered twice. No wire format change.
+
+### Notes
+- Written on 2026-11-08 and never released; ported onto 0.18.0. One fix on the way: since 0.15.1 an
+  average is clamped to its smallest and largest value, and the saved state did not carry those bounds, so a
+  restored chart average became −∞ and the app trapped converting it to bytes at start. The saved state now
+  keeps the bounds (a file without them derives them from the average).
+
 ## [0.18.0] - 2026-11-13 (build 121)
 
 The first release for all three platforms from one repository, with one version and build number:

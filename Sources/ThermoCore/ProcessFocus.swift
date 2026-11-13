@@ -31,6 +31,19 @@ public struct ProcessFocusTrend:Sendable {
   reset(owner)
   for (i,v) in perSecond.enumerated(){guard let v else{continue};add(owner:owner,unix:end-Double(perSecond.count-1-i),cores:v,gpu:nil,memory:nil)}
  }
+ /// Weighted state of the selected process for restoring it after the app restarts (since 0.10).
+ public var saved:SavedFocus?{owner.map{o in SavedFocus(owner:o,newest:newest,bins:bins.keys.sorted().compactMap{k in bins[k].map{SavedFocusBin(id:k,cpu:SavedStat($0.cpu),gpu:SavedStat($0.gpu),memory:SavedStat($0.memory))}})}}
+ /// Replaces the trend with saved bins of the same process from the last ten minutes before `now`.
+ @discardableResult
+ public mutating func restore(_ s:SavedFocus,now:Double)->Bool{
+  guard now.isFinite,now>0,(try? s.validate()) != nil else{return false}
+  let current=Int64((now/10).rounded(.down))
+  if let n=s.newest,n>current+1{return false}   // the clock stepped back since the save
+  var restored:[Int64:Bin]=[:]
+  for b in s.bins where b.id>current-60 && b.id<=current{restored[b.id]=Bin(cpu:b.cpu.stat,gpu:b.gpu.stat,memory:b.memory.stat)}
+  guard !restored.isEmpty else{return false}
+  owner=s.owner;bins=restored;newest=restored.keys.max();return true
+ }
  public var points:[FocusPoint]{bins.keys.sorted().compactMap{k in bins[k].map{b in FocusPoint(t:Double(k)*10,cpu:b.cpu.mean,cpuPeak:b.cpu.max,gpu:b.gpu.mean,memory:b.memory.mean.map{UInt64($0)})}}}
 }
 /// Name of the selected process (since 0.15.2). Once the process exits it is no longer listed anywhere, so

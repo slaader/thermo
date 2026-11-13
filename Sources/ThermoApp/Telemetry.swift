@@ -93,6 +93,10 @@ final class Telemetry {
     private var lastSampleTick: UInt64 = 0
     private var lastProcessScan: UInt64 = 0
     private var focusTrend = ProcessFocusTrend()
+    private let chartStore = ChartStore()
+    /// Saved trend of a process that is not selected now (from before a restart, or deselected); restored
+    /// if the same process is selected again within ten minutes.
+    private var parkedFocus: SavedFocus?
     private var hardwareGeneration=0,sensorFullSweep=false
     private var previousInterval=SampleRate.intervalNS(SampleRate.defaultHz)
     private var lastPressureRelief: UInt64 = 0
@@ -184,6 +188,7 @@ final class Telemetry {
             previousTime = thermo_now_ns()
             snapshot.topology = HardwareTopology.detect(count:Int(count))
             configureHost();continuousPrevious=ContinuousTime.now
+            restoreCharts()
             started=true;snapshot.traceStatus=Self.idleStatus;applyTraceDemand()
             let source = DispatchSource.makeTimerSource(queue: queue)
             let clock = DispatchTime.now().uptimeNanoseconds
@@ -244,7 +249,7 @@ final class Telemetry {
     } }
     func stop() {
         powerSampler.stop()
-        queue.sync { stopping = true; timer?.cancel(); timer = nil; stopTrace() }
+        queue.sync { stopping = true; timer?.cancel(); timer = nil; if !sleeping{saveCharts(wait:true)}; stopTrace() }
         hardwareQueue.sync { thermo_sensors_destroy(sensors);sensors = nil }
     }
     private func stopTrace() {
@@ -416,7 +421,7 @@ final class Telemetry {
         guard rolling.ingest(frame) else { failTrace("Rozpad přerušen: nesouhlasí účetnictví");return }
         if frame.end_ns%10_000_000_000==0 {
             let closed=rolling.closedHistory(id:id);var b=bin(id)
-            b.attribution=closed.rows;b.traceDuration=10;b.traceCovered=closed.covered;b.compacted=true;bins[id]=b
+            b.attribution=closed.rows;b.traceDuration=10;b.traceCovered=closed.covered;b.compacted=true;b.restored=false;bins[id]=b
         }
     }
     private func tick() {
@@ -461,13 +466,14 @@ final class Telemetry {
         for id in Array(bins.keys) where (id+1)*10_000_000_000<=now {
             guard bins[id]?.compacted==false,(!acceptingTrace || now>=(id+1)*10_000_000_000+1_250_000_000) else{continue}
             let closed=rolling.closedHistory(id:id);var b=bin(id)
-            b.attribution=closed.rows;b.traceDuration=10;b.traceCovered=closed.covered;b.compacted=true;bins[id]=b
+            b.attribution=closed.rows;b.traceDuration=10;b.traceCovered=closed.covered;b.compacted=true;b.restored=false;bins[id]=b
         }
         let currentID=now/10_000_000_000
         if lastPrunedHistory != currentID {
             let oldest=currentID>30 ? currentID-30:0
             for id in Array(bins.keys) where id<oldest {bins.removeValue(forKey:id);historySummaries.removeValue(forKey:id);dirtyHistory.remove(id)}
             lastPrunedHistory=currentID
+            saveCharts()
         }
         if historySelection != selectedCore {historySummaries.removeAll();historySelection=selectedCore}
         snapshot.history=bins.keys.sorted().suffix(30).compactMap {id in
@@ -630,7 +636,9 @@ final class Telemetry {
     }
     /// Selected process: values for the focus cards and a 10-minute trend (10 s points).
     private func updateFocus(weight:Double){
-        guard let key=selectedProcess,key.kind=="application" else{focusTrend.reset(nil);snapshot.focus=nil;return}
+        guard let key=selectedProcess,key.kind=="application" else{
+            if let saved=focusTrend.saved{parkedFocus=saved};focusTrend.reset(nil);snapshot.focus=nil;return
+        }
         let row=snapshot.traceAvailable ? snapshot.rolling.processes.first{$0.key==key}:nil
         let fallback=row==nil ? snapshot.processes.first{$0.id==key}:nil
         let (memory,status)=processMemory(key)
@@ -640,10 +648,39 @@ final class Telemetry {
         let gpu=snapshot.gpuAttributedPercent != nil ? (snapshot.gpuConsumers.first{$0.key==key}?.percent ?? 0):nil
         let gpuNow=snapshot.gpuWindows.first{$0.seconds==1}.map{w in w.consumers.first{OwnerKey($0.owner)==key}?.percent ?? 0}
         let owner=key.identity
-        if focusTrend.owner != owner{focusTrend.reset(owner);if let row{focusTrend.seed(owner:owner,end:Date().timeIntervalSince1970,perSecond:row.spark)}}
+        if focusTrend.owner != owner{
+            let now=Date().timeIntervalSince1970,previous=focusTrend.saved
+            if let parked=parkedFocus,parked.owner==owner,focusTrend.restore(parked,now:now){
+                // Saved bins first, then the seconds of the 60 s sparkline that came after them.
+                if let row,let newest=parked.newest{
+                    let after=Double(newest+1)*10
+                    for (i,v) in row.spark.enumerated(){let t=now-Double(row.spark.count-1-i);if let v,t>=after{focusTrend.add(owner:owner,unix:t,cores:v,gpu:nil,memory:nil)}}
+                }
+            }else{focusTrend.reset(owner);if let row{focusTrend.seed(owner:owner,end:now,perSecond:row.spark)}}
+            if let previous{parkedFocus=previous}else if parkedFocus?.owner==owner{parkedFocus=nil}
+        }
         focusTrend.add(owner:owner,unix:Date().timeIntervalSince1970,cores:snapshot.traceAvailable ? nil:live,gpu:gpuNow,memory:memory,weight:weight)
         let name=focusName.resolve(owner,seen:row?.name ?? fallback?.name ?? snapshot.gpuConsumers.first{$0.key==key}?.name)
         snapshot.focus=ProcessFocus(key:key,name:name,color:row?.color ?? processColor(key,name:name),liveCores:live,rollingCores:rollingCores,gpuPercent:gpu,gpuNow:gpuNow,memory:memory,memoryState:memory != nil ? .ok : status == -1 ? .denied : status == -3 ? .unverified : .gone,trend:focusTrend.points)
+    }
+    /// Chart state for the next start: whole-Mac trend, the selected (or parked) process, per-core bins.
+    private func saveCharts(wait:Bool=false){
+        let cores=Int(count);guard cores>0 else{return}
+        let closed=bins.values.sorted{$0.id<$1.id}.suffix(30).filter{$0.cpu.count==cores}.map(SavedHistoryBin.init)
+        chartStore.save(ChartState(savedAt:Date().timeIntervalSince1970,boot:ChartState.bootSession,cores:cores,trend:historyEngine.savedTrend,focus:focusTrend.saved ?? parkedFocus,bins:closed),wait:wait)
+    }
+    /// Once at start. Anything stale, from another boot (per-core bins) or another core count is ignored.
+    private func restoreCharts(){
+        let now=Date().timeIntervalSince1970
+        guard let state=chartStore.load(),state.fresh(now:now) else{return}
+        historyEngine.restoreTrends(state.trend,now:now)
+        if let focus=state.focus,(try? focus.validate()) != nil{parkedFocus=focus}
+        let cores=Int(count)
+        guard cores>0,state.cores==cores,let boot=state.boot,boot==ChartState.bootSession else{return}
+        let currentID=thermo_now_ns()/10_000_000_000,oldest=currentID>30 ? currentID-30:0
+        for saved in state.bins where saved.id>=oldest && saved.id<=currentID && saved.valid(cores:cores){
+            bins[saved.id]=saved.bin(cores:cores,closed:saved.id<currentID);dirtyHistory.insert(saved.id)
+        }
     }
     private func configureHost(){
         let c=PrivateFiles.load();host.id=c.hostID;host.name=PrivateFiles.computerName;host.os=ProcessInfo.processInfo.operatingSystemVersionString

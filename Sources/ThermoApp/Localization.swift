@@ -27,6 +27,7 @@ enum L {
   ("Barevné části = čas procesů · šedá = volná kapacita · ? = nepřiřazeno. Klikni na jádro pro detail.","Colors show process time · gray is idle · ? is unknown. Click a core for details."),
   ("Historie CPU čítačů · 10 s / sloupec · kliknutím vybereš rozpad","CPU history · 10 s per bar · click for process breakdown"),
   ("Interval ještě není uzavřený · historický rozpad zatím není dostupný","This interval is still open · historical breakdown is pending"),
+  ("Obnoveno po restartu aplikace · rozpad procesů se neukládá","Restored after an app restart · the process breakdown is not saved"),
   ("Aktuální rozpad není dostupný. Historie zůstává k dispozici.","Live attribution is unavailable. History is retained."),
   ("rozpad po jádrech není dostupný","per-core attribution unavailable"),("stejná barva na všech jádrech","same color across all cores"),
   ("podíl celé kapacity jádra","share of full core capacity"),("Časové pokrytí","Time coverage"),("historický interval","historical interval"),

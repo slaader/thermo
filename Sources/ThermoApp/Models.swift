@@ -49,6 +49,8 @@ struct HistoryBin {
     var traceDuration: Double = 0
     var traceCovered: Double = 0
     var compacted = false
+    /// Restored after an app restart: CPU, GPU and temperature are back, the process breakdown is not.
+    var restored = false
     var temp: Double? { tempWeight > 0 ? temperature / tempWeight : nil }
     var gpuAverage: Double? { boundedPercentMean(gpuWeight > 0 ? gpu / gpuWeight : nil) }
     func load(_ core: Int?) -> Double? {

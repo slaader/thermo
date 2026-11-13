@@ -125,6 +125,9 @@ final class HistoryEngine {
  private var trendRing=TrendRing()
  var trends:[TrendPoint]{trendRing.points}
  func resetTrends(){seconds=SecondAggregator();trendRing=TrendRing()}
+ var savedTrend:SavedTrend{trendRing.saved}
+ /// Restores only the chart ring. The readings ring and the minute files are not touched.
+ func restoreTrends(_ saved:SavedTrend,now:Double){trendRing.restore(saved,now:now)}
  private var disks:[DiskSpace]=[],disksAt:Double?
  let store=MinuteStore()
  private let queue:DispatchQueue

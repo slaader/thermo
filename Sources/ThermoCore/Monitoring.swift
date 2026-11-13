@@ -100,4 +100,25 @@ public struct TrendRing:Sendable {
   b.point.memoryUsed=b.memory.mean.map{UInt64($0)};b.point.gpuHeld=b.held.mean.map{UInt64($0)};b.point.gpuActive=b.active.mean.map{UInt64($0)};bins[id]=b
  }
  public var points:[TrendPoint]{bins.keys.sorted().compactMap{bins[$0]?.point}}
+ /// Weighted state for restoring the chart after the app restarts (since 0.10).
+ public var saved:SavedTrend{SavedTrend(lastSecond:lastSecond,bins:bins.keys.sorted().compactMap{k in bins[k].map{b in
+  SavedTrendBin(id:k,seconds:b.point.seconds,cpu:SavedStat(b.cpu),gpu:SavedStat(b.gpu),memory:SavedStat(b.memory),held:SavedStat(b.held),active:SavedStat(b.active))}})}
+ /// Replaces the ring with saved bins from the last ten minutes before `now`. Invalid input restores nothing.
+ /// The restored last second is kept, so a reading the previous process already counted is not counted twice.
+ @discardableResult
+ public mutating func restore(_ s:SavedTrend,now:Double)->Bool{
+  guard now.isFinite,now>0,(try? s.validate()) != nil else{return false}
+  if let last=s.lastSecond,last>now+1{return false}   // the clock stepped back since the save
+  let newest=Int64(floor(now/10))
+  var restored:[Int64:Bin]=[:]
+  for b in s.bins where b.id>=newest-59 && b.id<=newest{
+   var bin=Bin(point:TrendPoint(t:Double(b.id)*10,seconds:b.seconds))
+   bin.cpu=b.cpu.stat;bin.gpu=b.gpu.stat;bin.memory=b.memory.stat;bin.held=b.held.stat;bin.active=b.active.stat
+   bin.point.cpu=bin.cpu.mean;bin.point.cpuPeak=bin.cpu.max;bin.point.gpu=bin.gpu.mean;bin.point.gpuPeak=bin.gpu.max
+   bin.point.memoryUsed=bin.memory.mean.map{UInt64($0)};bin.point.gpuHeld=bin.held.mean.map{UInt64($0)};bin.point.gpuActive=bin.active.mean.map{UInt64($0)}
+   restored[b.id]=bin
+  }
+  guard !restored.isEmpty else{return false}
+  bins=restored;lastSecond=s.lastSecond;return true
+ }
 }

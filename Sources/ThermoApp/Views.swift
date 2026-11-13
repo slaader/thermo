@@ -315,7 +315,7 @@ final class MonitorCanvas:NSView {
   let historical=selectedHistory.flatMap{id in snapshot.history.first{$0.id==id}}
   let title=historical.map{_ in "Jádro \(coreID+1) · historický interval 10 s"} ?? (snapshot.traceAvailable ? "Jádro \(coreID+1) · \(state.seconds) s rolling" : "Jádro \(coreID+1) · rozpad nedostupný")
   label(title,r.minX+16,r.minY+12,17,theme.ink,.semibold)
-  label(historical.map{$0.compacted ? String(format:"Pokrytí %.2f / 10 s · podíl celé kapacity jádra",$0.traceCovered) : "Interval ještě není uzavřený · historický rozpad zatím není dostupný"} ?? (snapshot.traceAvailable ? String(format:"Časové pokrytí %.1f %% · podíl celé kapacity jádra",snapshot.rolling.coverage*100) : "Aktuální rozpad není dostupný. Historie zůstává k dispozici."),r.minX+16,r.minY+42,11,theme.muted)
+  label(historical.map{$0.restored ? "Obnoveno po restartu aplikace · rozpad procesů se neukládá" : $0.compacted ? String(format:"Pokrytí %.2f / 10 s · podíl celé kapacity jádra",$0.traceCovered) : "Interval ještě není uzavřený · historický rozpad zatím není dostupný"} ?? (snapshot.traceAvailable ? String(format:"Časové pokrytí %.1f %% · podíl celé kapacity jádra",snapshot.rolling.coverage*100) : "Aktuální rozpad není dostupný. Historie zůstává k dispozici."),r.minX+16,r.minY+42,11,theme.muted)
   var entries:[BreakdownRow]
   let denominator:Double
   if let historical,historical.attribution.indices.contains(coreID){entries=historical.attribution[coreID].values.sorted{$0.ns>$1.ns};denominator=10}
