@@ -51,6 +51,8 @@ struct Center {
     baseline: HashMap<String, i64>,
     started_at: HashMap<String, f64>,
     running: bool,
+    /// Why the last Update did not start (another update holds this PC's updater).
+    notice: Option<String>,
     /// Bumped by every open: a check that belongs to an older one is thrown away.
     generation: u64,
 }
@@ -111,6 +113,7 @@ pub async fn update_center_open(app: AppHandle) -> Value {
         c.local = None;
         c.manifest = None;
         c.offered = None;
+        c.notice = None;
         c.choice.clear();
         c.generation += 1;
         Some(c.generation)
@@ -293,6 +296,7 @@ fn state_value(app: &AppHandle) -> Value {
         json!({
             "local": local_value(c.local.as_ref()), "offered": c.offered, "running": c.running,
             "checking": c.local.is_none(), "lines": lines, "action": {"kind": kind, "count": n},
+            "notice": c.notice,
             "localTicked": c.candidates.iter().any(|l| l.is_local && c.selected(l)),
         })
     })
@@ -317,6 +321,20 @@ pub async fn update_center_run(app: AppHandle) -> Value {
         if remote.is_empty() && local.is_none() {
             return None;
         }
+        // The whole round holds the updater (review round 1, finding 5): no scheduled install and
+        // no inbound "update" request may start this PC's install before the asked hosts answered.
+        let Some(reservation) = crate::updates::reserve("update center") else {
+            c.notice = Some(
+                if en {
+                    "An update is already running on this PC; try again once it has finished."
+                } else {
+                    "Na tomto PC už aktualizace běží; zkus to znovu, až doběhne."
+                }
+                .into(),
+            );
+            return None;
+        };
+        c.notice = None;
         c.running = true;
         for l in &chosen {
             c.progress.remove(&l.id);
@@ -326,9 +344,9 @@ pub async fn update_center_run(app: AppHandle) -> Value {
                 .then(|| c.manifest.clone())
                 .flatten()
         });
-        Some((remote, local, install))
+        Some((remote, local, install, reservation))
     });
-    let Some((remote, local, install)) = round else {
+    let Some((remote, local, install, reservation)) = round else {
         return state_value(&app);
     };
     let state = app.state::<AppState>();
@@ -391,6 +409,7 @@ pub async fn update_center_run(app: AppHandle) -> Value {
             let _ = a.await;
         }
         let Some(local) = local else {
+            drop(reservation);
             with(|c| c.running = false);
             return;
         };
@@ -411,6 +430,7 @@ pub async fn update_center_run(app: AppHandle) -> Value {
                 );
                 c.running = false;
             });
+            drop(reservation);
             return;
         };
         with(|c| {
@@ -418,9 +438,13 @@ pub async fn update_center_run(app: AppHandle) -> Value {
         });
         crate::log("gui: update center installs on this PC");
         // The service quits this app before msiexec runs; an error comes back here.
-        let result =
-            tauri::async_runtime::spawn_blocking(move || crate::updates::install(&manifest, true))
-                .await;
+        // Released once the install has started (its Updating state keeps the updater busy) or failed.
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let r = crate::updates::install(&manifest, true);
+            drop(reservation);
+            r
+        })
+        .await;
         if let Ok(Err(e)) | Err(e) = result.map_err(|e| e.to_string()) {
             with(|c| {
                 c.progress.insert(

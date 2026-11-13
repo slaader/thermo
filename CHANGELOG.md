@@ -74,6 +74,9 @@ uses the body of the matching `## [x.y.z]` section as the release notes in the u
   - A process that has exited while something still holds its handle counts as ended: End Task's
     "still running" note no longer appears for it, and a second Force End says it is gone instead of
     offering UAC (finding 4).
+  - The update center's round reserves this PC's updater: while it asks the other hosts, a scheduled
+    automatic install or an update request from another computer cannot start this PC's install
+    first (they wait or answer busy); at most one local install starts (finding 5).
 - **Updater: phase 3 review rounds 1–3 fixed** (`Reports/ports/review-phase3-sol.md`,
   `-round2-sol.md`, `-round3-sol.md`; details in Docs/UPDATES.md, "Windows"). Round 1: no writes through
   a planted store root; recovery after the downgrade fallback's uninstall (protected entry point,

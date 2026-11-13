@@ -77,6 +77,7 @@ function render(c: CenterState): void {
   close.addEventListener("click", () => closeCenter());
   const hint = c.localTicked && !c.running && c.lines.length > 1
     ? [el("p", { className: "note", textContent: tr("Toto PC se aktualizuje až po ostatních — jeho restart zavře toto okno.", "This PC updates after the others — its restart closes this window.") })] : [];
+  if (c.notice) hint.push(el("p", { className: "note warn", textContent: c.notice }));
   panel.replaceChildren(
     el("h3", { textContent: tr("Aktualizace Thermo", "Thermo updates") }),
     el("p", { className: "sub", textContent: subtitle(c) }),

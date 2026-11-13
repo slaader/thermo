@@ -940,6 +940,14 @@ reconnects with a newer build (kept 10 minutes across reopening). The panel refr
 It replaces the Yes/No message box for this PC. Before build 121 the check asked **Ano** in a
 confirmation box for this PC alone.
 
+**One update operation at a time** (review round 1, finding 5). The round, the scheduled check with its
+automatic install and an inbound `update` request each take one reservation of this PC's updater
+atomically (`updates::reserve`) before they may install, and keep it until their install has started
+(or they are done). While a round asks the other hosts, the scheduled check skips its turn and an
+inbound request is answered `busy`; a round that cannot get the reservation does not start and the
+panel says "An update is already running on this PC". So this PC never installs before the asked hosts
+answered, and at most one local install starts.
+
 Settings → Updates also has "Instalovat nové verze
 automaticky" (`autoUpdate`, off; the scheduled check 2 minutes after start and every 4 hours then
 installs without asking, `gui: unattended install of … (automatic)`), "Moje ostatní počítače tu smí

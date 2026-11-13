@@ -37,6 +37,8 @@ export interface CenterState {
   local: { kind: "checking" | "available" | "upToDate" | "refused" | "failed" | "unconfigured"; feedBuild?: number; reason?: string };
   offered?: string | null; running: boolean; checking: boolean; lines: CenterLine[];
   action: { kind: "none" | "update" | "updateAll" | "updateSelected"; count: number }; localTicked: boolean;
+  /** Why the last Update did not start (another update holds this PC's updater). */
+  notice?: string | null;
 }
 
 /** Settings → Updates (crate::updates): the update control's state. */

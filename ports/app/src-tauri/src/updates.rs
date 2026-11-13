@@ -76,8 +76,42 @@ pub fn state() -> UiState {
         .unwrap_or(UiState::Idle)
 }
 
+/// One update operation at a time (review round 1, finding 5): the update center's round (remote
+/// hosts first, then maybe this PC), the scheduled check with its automatic install, and an inbound
+/// "update" request each take this reservation **atomically** before they may install, and hold it
+/// until their install has started (or they are done). [`busy`] is true while it is held.
+static OPERATION: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// The updater, reserved for one owner until dropped.
+#[derive(Debug)]
+pub struct Reservation(&'static str);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Ok(mut o) = OPERATION.lock() {
+            if *o == Some(self.0) {
+                *o = None;
+            }
+        }
+    }
+}
+
+/// Reserves the updater for `owner`; None while another operation holds it or an install runs.
+pub fn reserve(owner: &'static str) -> Option<Reservation> {
+    let mut o = OPERATION.lock().ok()?;
+    if o.is_some() || matches!(state(), UiState::Updating(_)) {
+        return None;
+    }
+    *o = Some(owner);
+    Some(Reservation(owner))
+}
+
+fn reserved() -> bool {
+    OPERATION.lock().map(|o| o.is_some()).unwrap_or(true)
+}
+
 pub fn busy() -> bool {
-    matches!(state(), UiState::Checking | UiState::Updating(_))
+    reserved() || matches!(state(), UiState::Checking | UiState::Updating(_))
 }
 
 /// The tray menu item's text (Mac `menuTitle`).
@@ -230,6 +264,10 @@ fn periodic() {
     if s.feed.is_none() || busy() {
         return;
     }
+    // Held through the check and the install's start: an update-center round cannot interleave.
+    let Some(_reservation) = reserve("scheduled check") else {
+        return;
+    };
     let auto = s.auto_install();
     if let Ok((c, Some(offered))) = check() {
         if auto {
@@ -298,27 +336,40 @@ pub fn center_check() -> (
 
 /// The update center on another host asks: answer what this PC does, then do it.
 pub fn remote() -> UpdateReply {
-    let Ok(s) = settings() else {
-        return UpdateReply::new(UpdateState::Unconfigured, None, None, None, None);
-    };
-    if busy() {
-        let st = client::status(&s).ok().and_then(|x| x.installed);
-        return UpdateReply::new(
-            UpdateState::Busy,
-            st.as_ref().map(|v| v.version.clone()),
-            st.map(|v| v.build),
-            None,
-            None,
-        );
-    }
-    let me = thermo_wire::updates::InstalledVersion {
+    let me = || thermo_wire::updates::InstalledVersion {
         version: thermo_version::VERSION.into(),
         build: thermo_version::BUILD,
     };
-    let (reply, job) = client::remote_update(&s, Some(me));
+    let busy_reply = |s: Option<&Settings>| {
+        let st = s
+            .and_then(|s| client::status(s).ok())
+            .and_then(|x| x.installed)
+            .unwrap_or_else(me);
+        UpdateReply::new(
+            UpdateState::Busy,
+            Some(st.version),
+            Some(st.build),
+            None,
+            None,
+        )
+    };
+    // Atomically: an update-center round or a scheduled install in progress answers busy.
+    let Some(reservation) = reserve("remote request") else {
+        return busy_reply(settings().ok().as_ref());
+    };
+    let Ok(s) = settings() else {
+        return UpdateReply::new(UpdateState::Unconfigured, None, None, None, None);
+    };
+    if matches!(state(), UiState::Checking | UiState::Updating(_)) {
+        return busy_reply(Some(&s));
+    }
+    let (reply, job) = client::remote_update(&s, Some(me()));
     if let (Some(job), Some(offered)) = (job, reply.offered.clone()) {
         set(UiState::Updating(offered));
-        std::thread::spawn(job);
+        std::thread::spawn(move || {
+            let _held = reservation;
+            job();
+        });
     }
     reply
 }
@@ -396,4 +447,35 @@ pub fn update_state() -> Value {
 pub async fn update_check(app: AppHandle) -> Value {
     crate::center::open(&app);
     value()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review round 1, finding 5: while the update center's round holds the updater (remote hosts
+    /// first, this PC last), neither the scheduled check nor an inbound "update" request may start
+    /// this PC's install; once the round is done they may again.
+    #[test]
+    fn a_center_round_reserves_the_updater() {
+        let round = reserve("update center").expect("the updater is free");
+        assert!(busy());
+        assert!(
+            reserve("scheduled").is_none(),
+            "no scheduled install during a round"
+        );
+        assert_eq!(
+            remote().known(),
+            Some(UpdateState::Busy),
+            "inbound request: busy"
+        );
+        drop(round);
+        let scheduled = reserve("scheduled").expect("free again after the round");
+        assert!(
+            reserve("update center").is_none(),
+            "and the other way round"
+        );
+        drop(scheduled);
+        assert!(!busy());
+    }
 }
