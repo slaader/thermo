@@ -37,13 +37,16 @@ driver setup**.
 
 **Protected list (Windows).** Refused locally and remotely, whoever owns them: `System`, `Idle` /
 `System Idle Process`, `Registry`, `Secure System`, `Memory Compression`, `smss.exe`, `csrss.exe`,
-`wininit.exe`, `winlogon.exe`, `services.exe`, `lsass.exe`, `LsaIso.exe`, `dwm.exe`, `fontdrvhost.exe`
-— ending any of them bugchecks, logs off or blanks the session — and Thermo: the app's own PID,
-`Thermo.exe` (also matches the `thermo.exe` CLI: same name on NTFS), `thermo-app.exe` (dev builds) and
-`thermo-service.exe` (ThermoCollector). Names compare without case and with or without `.exe`. PIDs 0
-and 4 are not application rows at all. `explorer.exe`, `svchost.exe` and `sihost.exe` are not on the
-list: Task Manager allows ending them and Windows restarts the shell; a `svchost` of another account is
-refused remotely anyway (`notOwned`) and needs UAC locally.
+`wininit.exe`, `winlogon.exe`, `services.exe`, `lsass.exe`, `LsaIso.exe`, `dwm.exe`, `fontdrvhost.exe`,
+`LogonUI.exe` (round 1) — ending any of them bugchecks, logs off or blanks the session — and Thermo: the
+app's own PID, `Thermo.exe` (also matches the `thermo.exe` CLI: same name on NTFS), `thermo-app.exe`
+(dev builds), `thermo-service.exe` (ThermoCollector) and the updater's copies of it,
+`thermo-update-recover.exe` and `thermo-update-runner-<run id>.exe` (round 1, finding 3). Names compare
+without case and with or without `.exe`. PIDs 0 and 4 are not application rows at all. Since round 1
+every action except Resume also asks `IsProcessCritical` on the action's own handle and refuses a
+critical process or an unanswered query (fail closed), which covers what a name list cannot (the
+svchost instances of RPCSS / DcomLaunch). `explorer.exe`, ordinary `svchost.exe` instances and
+`sihost.exe` are not refused by name: Task Manager allows ending them and Windows restarts the shell.
 
 **Identity.** `OwnerIdentity.birth` on Windows is the creation time in Unix µs:
 `filetime_to_unix_us(create_time)` = (FILETIME − 116444736000000000) / 10, from
@@ -61,16 +64,23 @@ Suspend/Resume = `NtSuspendProcess`/`NtResumeProcess` (local only, as on the Mac
 **Remote reply `noWindow`.** A new reply state that only Thermo for Windows sends. Swift's `SignalReply`
 keeps `state` a string precisely so a newer state still decodes; a Mac shows the `message` ("… has no
 window to close, so it was not quit; Force Quit ends it", English like the Mac's own `strerror`
-messages). An elevated process of the same user is answered `failed` ("Windows refused: it runs as
-administrator there"): a UAC prompt cannot be approved from another computer.
+messages); since round 1 a Mac also knows and localises it. An elevated process of the same user is
+answered `notOwned` by `decide` itself (its token's integrity level, read on the verified handle, must
+be medium or lower), whatever token the sharing app runs with (round 1, finding 2).
 
 **Elevation.** Local actions on another user's or an elevated process get `denied` from Windows; the
 page then asks *“X” belongs to another user or runs as administrator — Continue…*, and the app starts
-**its own executable** through `ShellExecuteExW("runas")` with exactly
-`--process-action <quit|forceQuit|suspend|resume> --pid <n> --birth <µs>` (7 arguments or exit 2). That
-instance runs `preflight` before Tauri: it re-checks that the process with that creation time is alive,
-the refused list by the process's current name, acts on a freshly opened and re-checked handle, and
-exits (0 done, 3 gone, 4 refused, 5 no window, 6 denied even elevated, 7 failed). No settings, lock,
+**the installed `Thermo.exe`** through `ShellExecuteExW("runas")` with exactly
+`--process-action <quit|forceQuit|suspend|resume> --pid <n> --birth <µs>` (7 arguments or exit 2). Since
+round 1 (finding 1, P1) that is only ever `<ProgramFilesDir>\Thermo\Thermo.exe` with both locations from
+admin-only HKLM values, only when it is the copy that runs, and only after `acl::admin_only` passed for
+the exe, its directory and Program Files; the install directory is the working directory and COM is
+initialised. A development or copied build offers no UAC action. The elevated instance runs `preflight`
+before Tauri: it re-checks that the process with that creation time is alive and the refused list by the
+process's current name, then (round 1, finding 6) enables SeDebugPrivilege in its own token, and acts on
+a freshly opened and re-checked handle that is also asked `IsProcessCritical`. Exit codes: 0 done,
+3 gone, 4 refused (incl. critical), 5 no window, 6 denied with the privilege held (protected process or
+its access rules), 7 failed, 8 the approving administrator lacks SeDebugPrivilege. No settings, lock,
 window or log are touched by it; the calling app logs the outcome. The ThermoCollector service is never
 used for this, and no always-on privileged channel exists for it.
 
@@ -85,7 +95,9 @@ together. Thermo for Linux stays excluded until it has a handler.
 everything else (Update/Update Selected/Update All, remote first, this PC last, "updated to …" after a
 reconnect with a newer build, 10 minutes of "started" lines across a reopen) is the Mac's. This PC
 installs through the existing Windows updater (`updates::install`, exactly the build and SHA-256 its
-own check found); the service then quits and restarts the app.
+own check found); the service then quits and restarts the app. Since round 1 (finding 5) the round, the
+scheduled check and an inbound `update` request share one atomic reservation of the updater
+(`updates::reserve`), so nothing installs on this PC before the asked hosts answered.
 
 **PawnIO.** Thermo no longer redistributes or runs a third-party driver installer. The user installs
 PawnIO from <https://pawnio.eu> (the PawnIO.Modules wiki asks to send users there,
@@ -198,16 +210,81 @@ Runbook for the verification that is still owed (only processes started for the 
    elevated helper, the update center, the CPU card link and the exit page. Over SSH only WebView2
    DevTools renders (session 0), as in phase 1.
 
+Native checks owed for review round 1 (the reviewer's "Likely compile/runtime issues on Windows" list,
+folded in; same rule — only processes and files created for the test):
+
+7. **Compile.** No compile error was found by inspection on either side; the `cfg(windows)` code
+   (control.rs incl. the round-1 additions `owner`/`token_integrity`, `exited`/`refused_or_gone`,
+   `not_critical`/`IsProcessCritical`, `enable_debug_privilege`, `installed_locations`, `Com`;
+   process.rs `elevation_exe`/`helper_act`; the WiX changes) must build and pass clippy on the PC.
+8. **Finding 1 (UAC launcher).** In a disposable directory run a copied `Thermo.exe` and request an
+   administrator action: it must refuse **before** any UAC prompt ("only offered by the installed
+   Thermo"). Replace that copy's path with a harmless marker exe and confirm nothing runs elevated.
+   With the installed build: a junction/reparse point or a user-writable ACE planted on a disposable
+   copy of the chain is refused by `admin_only`; the real installed copy performs exactly one action on
+   a test child (UAC approved by hand), with `%ProgramFiles%\Thermo` as working directory.
+9. **Finding 2 (elevated targets).** With `remoteProcessControl` on, run the app normally and elevated;
+   ask quit/forceQuit from the Mac for a medium-integrity and a high-integrity (elevated) test child of
+   the same user: the high one is untouched (`notOwned`) in both cases. Also: another user's test
+   process, a SYSTEM process (query only) and a same-user process in another session (decided by SID:
+   allowed if unelevated; End Task only reaches windows on the app's own desktop, so expect `noWindow`).
+10. **Finding 3 (updater names).** In an isolated update simulation (`Tools/test-update-sim-windows.ps1`
+    root), right-click / remote-ask a running `thermo-update-runner-<run>.exe`: refused before any OS
+    action; the transaction lock and progress stay intact.
+11. **Finding 4 (exited object).** `cargo test -p thermo-sys --test control_windows`
+    (`an_exited_process_with_an_open_handle_is_gone`: exit 259 with the Child handle held; and the
+    existing post-exit assertions). Also a Force End racing the child's own exit: `Gone`, no UAC offer.
+12. **Finding 5 (updater reservation).** With a file:// feed in a simulation root, hold a peer's reply
+    (a test peer that answers after 40 s), start a round with this PC ticked, trigger the scheduled check
+    (`FIRST_CHECK` shortened in a dev build) and an inbound `update`: the inbound answer is `busy`, no
+    second install starts, this PC installs only after the peer answered. Repeat with only the remote host
+    ticked: no local install at all.
+13. **Finding 6 (debug privilege).** A harmless child of a second test account with a DACL admitting only
+    that account and SYSTEM: unelevated → `denied`; UAC approved → exactly that PID ends. With an account
+    whose "Debug programs" right is removed (secpol, test VM only) → "may not debug programs" (exit 8),
+    not "protected". A protected process (query `csrss.exe` only, never act) → refused by name before any
+    privilege; `IsProcessCritical` refusal is covered by `refuse_as_critical` (injected facts) — never
+    test it on a real critical process.
+14. **WM_CLOSE limits.** Owned and tool-only windows are not closed; a multi-window test app gets
+    `WM_CLOSE` on each top-level window; a hung test window accepts the message without exiting (`sent`
+    means posted — the 4 s "still running" note then points to Force End); a window of an elevated test
+    app from an unelevated app → UIPI `denied` → UAC path.
+15. **MSI/exit page.** Besides step 3: the bilingual exit text in a real dialog (220 × 80 DLU, two
+    paragraphs, no clipping); fresh install and upgrades from both an old build **with** and one
+    **without** the old PawnIO feature selected — PawnIO itself stays installed in every case.
+
 ## Open items
 
 - **Everything Windows-specific is unverified** (see Status and the runbook).
 - `thermo-linux` and `thermo-service` both have an example named `update-sim` (a cargo
   output-filename collision warning since the Linux merge; not from this work).
 
-- **Mac wording for a Windows host** (needs a Mac release; this task changed only `supported` on the
-  Swift side): the Mac's banner says "… macOS needs it" for `refused` and "quit it on that Mac" for
-  `notOwned` whoever answered, shows `noWindow` only through its English `message`, and its menu note
-  for a Windows host below build 121 is "This host's processes cannot be quit from here". Suggested:
-  pass the host's platform into `RemoteProcessControl.summary` (as the Rust `summary` does) and add
-  `noWindow` to `SignalReply.State`.
+- ~~Mac wording for a Windows host~~ — done in round 1 (78023cd): `RemoteProcessControl.summary(…,
+  platform:)`, `SignalReply.State.noWindow` in Czech and English, Windows wording in the confirmation
+  and the too-old note. It reaches users with the next Mac release.
 - The gate constant 121 assumes the next shared release is build 121.
+
+## Round 1 fixes
+
+Review: `Reports/ports/review-phase4-windows-sol.md` (Codex GPT-6.1 Sol, 1 P1 + 5 P2, cherry-picked as
+91aeaa9). All six accepted; none disputed. Each fix follows the review-round convention: test, minimal
+fix, docs + CHANGELOG `[Unreleased]` in the same commit. "Failing first" = the test was written before
+the fix and failed (assertion) or did not compile because the input the fix adds did not exist.
+
+| # | Finding | Test (macOS unless marked) | Fix | Commit |
+| --- | --- | --- | --- | --- |
+| 1 | **P1** UAC launcher elevated `current_exe()`, possibly user-writable | `process_control::only_the_installed_copy_is_elevated` (did not compile first); Windows: runbook 8 | `elevation_target` (HKLM `InstallDir` = `<ProgramFilesDir>\Thermo`, running exe = that copy) + `acl::admin_only` on exe, dir and Program Files; launch that path, `lpDirectory` = install dir, COM initialised; dev/copied builds refuse | c0109b9 |
+| 2 | P2 remote quit could reach an elevated same-user process when the app is elevated | `process_control::elevated_targets_are_never_quit_remotely` (did not compile first: elevation was no input); Windows: `control_windows` owner integrity, runbook 9 | `Target.elevated` from the target token's integrity level on the verified handle; `decide` answers `notOwned` unless known unelevated | 71932b5 |
+| 3 | P2 updater runner/recovery copies not self-protected | `process_control::updater_runner_and_recovery_are_thermo` (failed first: `None` for `thermo-update-recover.exe`), `layout::updater_executables_are_protected_by_the_process_menu`; Windows: runbook 10 | exact `thermo-update-recover.exe`, strict `thermo-update-runner-<1–64 [A-Za-z0-9-]>.exe`; the runner name is built from the shared `RUNNER_PREFIX` | 4f1fd02 |
+| 4 | P2 an exited process object counted as running | `ntinfo::still_active_needs_the_live_list_too`; Windows: `control_windows::an_exited_process_with_an_open_handle_is_gone` + the existing post-exit asserts, runbook 11 | `open_same` asks `SYNCHRONIZE` and refuses a signaled handle; query-only fallback: exit code, with 259 only counting while still listed; `alive` no longer treats `Denied` as running; refused actions re-check exit (`Gone`, no UAC) | 7cdc73c |
+| 5 | P2 scheduled / inbound updates could bypass the round's remote-first order | `updates::a_center_round_reserves_the_updater` (did not compile first: no reservation); Windows: runbook 12 | one atomic `updates::reserve` held by the round (until this PC's install started), the scheduled check and an inbound request (busy otherwise) | 82786d3 |
+| 6 | P2 UAC alone lacked SeDebugPrivilege for other users' processes | `process::elevated_helper_outcomes_are_distinct`, `ntinfo::critical_check_fails_closed`, `the_asked_host_decides` (`LogonUI.exe`) — all failed first; Windows: runbook 13 | the helper enables SeDebugPrivilege after its refusal checks (never the app/service), exit 8 = privilege not held vs 6 = protected; plus the reviewer's critical-process note: `IsProcessCritical` on the action handle (fail closed) for all actions but Resume, `LogonUI.exe` refused | ec42537 |
+| — | P3 noted by the reviewer: Mac wording for Windows hosts | `RemoteProcessControlTests.testRepliesFromAWindowsHostAreWordedForWindows` (did not compile first) | platform-aware `summary`, `noWindow` localised, Windows wording in the confirmation and too-old note | 78023cd |
+
+After round 1 on the Mac: `THERMO_REQUIRE_SWIFT=1 cargo test --workspace` **318 passed, 0 failed**;
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `git diff --check` clean;
+`swift test --filter 'ThermoCoreTests.(RemoteProcessControlTests|UpdatePlanTests|ProcessControlTests)'`
+**22 passed**, and the `Thermo` (ThermoApp) product builds with the `ProcessMenu.swift` change; UI
+`tsc --noEmit` clean, `npm test` 5 passed. Windows: still not compiled or run (PC offline); every
+round-1 native check is in the runbook above (steps 7–15).
+
