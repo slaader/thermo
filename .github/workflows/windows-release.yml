@@ -1,0 +1,48 @@
+name: Windows release build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26'
+      - name: Install Rust
+        shell: pwsh
+        run: rustup toolchain install stable --profile minimal
+      - name: Build MSI and verify static runtime
+        shell: powershell
+        run: ./ports/installer/build-msi.ps1
+      - name: Check MSI excludes the PawnIO driver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content Config/Version.txt -Raw).Trim()
+          $msi = (Resolve-Path "ports/target/installer/Thermo_${version}_x64.msi").Path
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.OpenDatabase($msi, 0)
+          $view = $db.OpenView('SELECT `FileName` FROM `File`')
+          $view.Execute()
+          $files = @()
+          while ($row = $view.Fetch()) { $files += $row.StringData(1) }
+          if ($files -match '(?i)(PawnIO_setup|\.sys($|\|))') { throw 'Driver found in MSI' }
+          foreach ($name in 'AMDFamily17.bin', 'IntelMSR.bin') {
+            if (-not ($files | Where-Object { ($_ -split '\|')[-1] -eq $name })) { throw "Missing sensor module: $name" }
+          }
+          Write-Host 'MSI contains signed sensor modules and no PawnIO driver installer.'
+      - name: Upload MSI and source receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: thermo-windows
+          path: |
+            ports/target/installer/Thermo_*.msi
+            ports/target/installer/Thermo_*.msi.receipt.json
+          if-no-files-found: error

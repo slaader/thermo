@@ -1,84 +1,34 @@
-# Distribution through GitHub — plan
+# GitHub distribution
 
-Status: **plan only, 2026-11-11. Nothing created on GitHub yet.** Decisions marked *(open)* need the owner.
+Thermo 0.20.0 is prepared for macOS (Apple Silicon ZIP) and Windows 11 x64 (MSI) downloads through GitHub Releases. Builds and release publication are currently deferred.
+The README links to the latest release. The Windows MSI never includes or runs the PawnIO driver
+installer; users install it from [upstream releases](https://github.com/namazso/PawnIO.Setup/releases/latest)
+or the [official site](https://pawnio.eu). The signed sensor modules and their licence notices remain in the MSI.
 
-Today Thermo ships from a private Forgejo (`mini-server:2222`) to a static feed on mini_server
-(`local-ai/runtime/thermo-updates`, Caddy). The goal is that macOS, Windows and Linux installers and their
-updates come from GitHub, while the existing trust model ([UPDATES.md](UPDATES.md)) stays: **trust comes from
-the Ed25519 release key, not from the host.** GitHub becomes just another untrusted feed host.
+## Building and publishing
 
-## Repositories
+1. Bump `Config/Version.txt` and `Config/BuildNumber.txt`, add the changelog entry, regenerate the Xcode
+   project and commit. All release artefacts must carry that same clean source revision.
+2. Run the manual **Windows release build** workflow (`.github/workflows/windows-release.yml`) on that
+   revision. It builds with `ports/installer/build-msi.ps1`, checks the MSI file table for driver exclusion,
+   and uploads the MSI and its receipt as the `thermo-windows` Actions artefact.
+3. On the build Mac, mirror the live feed, build and verify the macOS app, run the required release
+   checks, and publish with `Tools/publish-release.sh`. Download the Windows Actions artefact and stage
+   it with `Tools/publish-windows-release.sh --msi <MSI>`. Both scripts verify provenance and sign the
+   update manifests using the existing Keychain key. The private key never goes to GitHub.
+4. Push `main` and the release tag. Create a draft GitHub release for that tag, upload both installers,
+   their receipts, platform-specific signed manifests and `SHA256SUMS`, then publish the draft.
+5. Upload immutable artefacts to the LAN feed first and the mutable `stable.json` entry points last,
+   following [UPDATES.md](UPDATES.md). Existing clients continue using their configured update feed.
 
-| Option | Source | Downloads / feed | Trade-off |
-| --- | --- | --- | --- |
-| **A (recommended)** | private `thermo` (mirror of Forgejo `main`) | public `thermo-releases` repo: Releases + Pages | Clients download without a token; source stays private. |
-| B | public `thermo` | same repo | Simplest; source is public. |
-| C | private `thermo` only | private Releases | Every client would need a GitHub token to update — rejected. |
+GitHub hosts manual downloads. This release does not migrate installed clients to a GitHub update feed,
+add GitHub Pages, change the trust model, or publish a new Linux package. The macOS app remains ad-hoc
+signed without notarization; the Windows MSI remains unsigned. Manifest signatures authenticate
+updates; they do not remove Gatekeeper or SmartScreen warnings.
 
-*(open)* owner/organisation name, A or B, licence if B.
+## Future update-feed migration (not implemented)
 
-## One release = all platforms
-
-- One version and one **build number** per release across macOS, Windows and Linux. The updater orders by
-  build only, so platforms never disagree about "newer".
-- A platform that has no change still gets the new build (re-packaged), so `Update all Macs/PCs` stays simple.
-- CHANGELOG heading stays mandatory; sections may be tagged `[macOS]`, `[Windows]`, `[Linux]`.
-
-## Feed layout on GitHub
-
-```
-Release v0.15.0 (immutable release, tag v0.15.0)
-  Thermo-0.15.0-120-macos-arm64.zip
-  Thermo-0.15.0-120-windows-x64.msi
-  Thermo-0.15.0-120-linux-x86_64.AppImage / .deb / .rpm
-  stable-macos.json  stable-windows.json  stable-linux.json      immutable envelope copies
-
-GitHub Pages (thermo-releases/gh-pages), the only mutable entry points:
-  /feed/stable-macos.json      → envelope, url = absolute GitHub release asset URL
-  /feed/stable-windows.json
-  /feed/stable-linux.json
-```
-
-- Envelope format unchanged (`cz.sgdovin.Thermo.update-envelope` v1); the manifest gains
-  `"platform": "macos-arm64" | "windows-x64" | "linux-x86_64"` and an **absolute** `url` restricted to an
-  allow-listed prefix (`https://github.com/<owner>/thermo-releases/releases/download/`). Clients follow
-  GitHub's redirect to `objects.githubusercontent.com` but keep the byte caps and verify SHA-256.
-- GitHub *immutable releases* are enabled, so a published asset cannot be replaced (the property the
-  `releases/<build>` directory gives today).
-- mini_server stays as a LAN mirror: a scheduled job rsyncs the Pages feed + assets, so Macs keep their
-  current feed URL and the home network does not depend on GitHub.
-- Stale-feed / replay protection, quarantine and rollback rules are unchanged.
-
-## "Update service"
-
-There is deliberately **no server code**: the service is the static signed feed above plus the clients'
-updaters. What runs on GitHub:
-
-1. **`build.yml`** (push to `main`, PRs): matrix `macos-26 arm64` (Swift, pinned Xcode from
-   `Config/Toolchain.txt`), `windows-2025` (Rust MSVC + Tauri → MSI), `ubuntu-24.04` (Rust → AppImage, deb,
-   rpm). Runs the tier tests. Uploads unsigned artefacts with **GitHub artifact attestations**
-   (build provenance).
-2. **`release.yml`** (tag `v*`): rebuilds, attests, creates a *draft* release with unsigned artefacts and
-   unsigned manifests.
-3. **Signing stays off GitHub** *(recommended)*: on the build Mac, `Tools/sign-release.sh <tag>` downloads
-   the draft, verifies attestations, rebuilds the macOS artefact locally and checks it is byte-identical
-   (builds are reproducible), signs the three envelopes with the Keychain key, uploads them, publishes the
-   release and updates Pages. The Ed25519 key never leaves the Mac.
-   Alternative: key as a GitHub *environment* secret with a required reviewer — simpler, weaker *(open)*.
-4. **`feed-mirror`** (cron on mini_server, not GitHub): mirror for the LAN.
-
-## Installers
-
-| Platform | Format | Signing | Install |
-| --- | --- | --- | --- |
-| macOS | `.zip` of `Thermo.app` + first-install script; optional `.pkg` later | ad-hoc today. For other people's Macs a Developer ID + notarization avoids Gatekeeper prompts *(open, paid)* | first install: script with sudo (root installer, collectors, keys); then `thermo update` |
-| Windows | `.msi` (WiX via Tauri bundler, per-machine) | unsigned → SmartScreen warning; Azure Trusted Signing or an OV certificate removes it *(open, paid)* | installs app, `thermo.exe` on PATH, `ThermoCollector` service, keys in `%ProgramFiles%\Thermo\keys`; then in-app/`thermo update` |
-| Linux | `.deb`, `.rpm`, `.AppImage` | packages signed with the same release process (detached signature) | deb/rpm install the systemd collector unit; AppImage = viewer only (no root collector) |
-
-## Migration steps (when approved)
-
-1. Create the repos, push `main`, enable immutable releases and Pages.
-2. Add `platform` + absolute-URL support to the Mac updater; ship it from the current feed first, so Macs
-   learn the new manifest fields before any GitHub-hosted release exists.
-3. First tri-platform release; publish to GitHub and mirror to mini_server.
-4. Optionally point Macs' default feed at GitHub with mini_server as fallback.
+A public static feed may later point to GitHub assets. Before changing defaults, preserve the installed
+build's immutable manifest and installer for Windows rollback seeding, validate redirect/download rules
+and the existing stale-feed, key-rotation and quarantine checks on every platform. Keep the LAN feed
+available during migration. Linux packaging remains documented in [LINUX-INSTALL.md](LINUX-INSTALL.md).

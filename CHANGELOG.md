@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.20.0] - 2026-11-16 (build 123)
+
+- GitHub downloads for macOS (Apple Silicon ZIP) and Windows 11 x64 (MSI).
+- Short README with installation instructions and links to the detailed documentation.
+- Windows CPU temperature uses the separately installed [PawnIO driver](https://github.com/namazso/PawnIO.Setup/releases/latest). No driver or driver installer is bundled; signed sensor modules remain included.
+- Windows release builds run on GitHub Actions; release signing stays on the build Mac.
+- macOS includes the chart persistence introduced in 0.19.0; no collector or updater behavior changes.
+
 ## [0.19.0] - 2026-11-13 (build 122)
 
 macOS only; Thermo for Windows and Linux stay at 0.18.0.

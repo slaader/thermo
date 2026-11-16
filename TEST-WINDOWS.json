@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "default_budget_seconds": 120,
+  "windows": {
+    "release-docs": {
+      "category": "feature",
+      "scope": "Release metadata, README links, workflow syntax and driver exclusion configuration",
+      "commands": [
+        "python3 Tools/generate-project.py",
+        "git diff --check",
+        "ruby -e 'require \"yaml\"; YAML.load_file(\".github/workflows/windows-release.yml\")'"
+      ],
+      "budget_seconds": 120,
+      "budget_approval": null,
+      "last_run": {
+        "duration_seconds": 0.185,
+        "finished_at": "2026-11-16T23:00:20.017252Z",
+        "result": "passed"
+      }
+    },
+    "macos-build": {
+      "category": "build",
+      "scope": "Clean macOS release app, helpers, codesign and receipt",
+      "commands": [
+        "THERMO_BUILD=123 Tools/build-app.sh"
+      ],
+      "budget_seconds": 120,
+      "budget_approval": null,
+      "last_run": null
+    },
+    "windows-build": {
+      "category": "build",
+      "scope": "GitHub Windows MSI build, static runtime checks, receipt and MSI driver exclusion check",
+      "commands": [
+        "gh workflow run windows-release.yml --repo slaader/thermo --ref main"
+      ],
+      "budget_seconds": 120,
+      "budget_approval": null,
+      "last_run": null
+    },
+    "release-verification": {
+      "category": "release",
+      "scope": "Release Swift tests, isolated macOS updater simulation and dry-run packaging (sequential)",
+      "commands": [
+        "swift test -c release",
+        "python3 -I Tools/test-update-sim.py",
+        "Tools/publish-release.sh --dry-run --app Build/Thermo.app"
+      ],
+      "budget_seconds": 120,
+      "budget_approval": null,
+      "last_run": null
+    }
+  }
+}
