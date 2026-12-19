@@ -31,7 +31,7 @@ at most three entries. Both lists include `pid` and executable `name`. No paths 
 Thermo reads the process counters and footprints available to its user about every 5 s, independently
 of the scheduler trace. A process must have the same PID, start time and name throughout. A gap over
 8 s, a failed scan or a wake starts a new window. Scanning continues for up to 45 s after disconnect
-to cover reconnects. Neither pull responses nor saved charts include this summary.
+to cover reconnects. Turning sharing off clears the window immediately. Neither pull responses nor saved charts include this summary.
 
 Since 0.17 an authenticated session may send the request `signal` (`Subscription.signal`:
 `SignalRequest {pid, birth, action}`, action `quit` or `forceQuit` only) and gets a reply of type

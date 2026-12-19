@@ -202,10 +202,11 @@ final class Telemetry {
     }
     /// 4, 2 or 1 samples per second (since 0.9). The trace breakdown keeps its 250 ms frames.
     func setRate(hz:Int){queue.async{[self] in let hz=SampleRate.valid(hz);guard hz != sampleHz else{return};sampleHz=hz;lastSampleTick=0;sensorFullSweep=true;cadence.resetBaseline()}}
-    func setShareDemand(_ fast:Bool,snapshots:Bool){
+    func setShareDemand(_ fast:Bool,snapshots:Bool,enabled:Bool){
         queue.async { [self] in
             // A polling client can reconnect between snapshots. Keep the window warm briefly.
-            if snapshotSubscriber && !snapshots { keepScanningUntil=ContinuousTime.now+45 }
+            if !enabled { sustained=SustainedProcessWindow();keepScanningUntil=0 }
+            else if snapshotSubscriber && !snapshots { keepScanningUntil=ContinuousTime.now+45 }
             snapshotSubscriber=snapshots
             shareFast=fast;lastSharedContinuous=0;demand.remote=fast;applyTraceDemand()
         }
@@ -501,10 +502,12 @@ final class Telemetry {
         // Without the trace: once a second while a process list is shown or selected, otherwise every 5 s
         // for the widget's 30 s window (one read per own process, about 3 ms for 850 processes).
         let listed=dashboardVisible || selectedProcess != nil || !shareSelections.isEmpty
-        let fallback = !snapshot.traceAvailable && now-lastProcessScan>=(listed ? 900_000_000:4_900_000_000)
         let track = snapshotSubscriber || continuousNow < keepScanningUntil
         if !track && keepScanningUntil>0 { sustained=SustainedProcessWindow();keepScanningUntil=0 }
         let scanUsage = track && sustained.due(at:now)
+        // When idle, one scan feeds both windows even if a subscriber joined between scans.
+        let fallback = !snapshot.traceAvailable && ((!listed && scanUsage) ||
+            now-lastProcessScan>=(listed ? 900_000_000:4_900_000_000))
         if fallback || scanUsage {
             // Fallback is process-only; never infer a process-to-core mapping.
             if fallback { lastProcessScan=now }

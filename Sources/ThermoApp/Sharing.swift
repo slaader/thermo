@@ -125,7 +125,7 @@ final class ShareHub {
  private var tokenAddress:[String:String]=[:]
  fileprivate var lastSnapshot:SharedSnapshot?
  var onSelection:((ShareSelection)->Void)?
- var onDemand:((_ fast:Bool,_ snapshots:Bool)->Void)?
+ var onDemand:((_ fast:Bool,_ snapshots:Bool,_ enabled:Bool)->Void)?
  var history:((Int,@escaping(CoreHistory)->Void)->Void)?
  var samples:((ReadingCursor?,Int,@escaping(SamplesReply)->Void)->Void)?
  var minutes:((Double?,Int,@escaping(MinutesReply)->Void)->Void)?
@@ -283,7 +283,7 @@ final class ShareHub {
  fileprivate func removed(_ p:ServerPeer,failed:Bool){sessions.removeValue(forKey:p.id);if failed{let key=Self.address(p.connection.endpoint);let now=ContinuousTime.now;failures=failures.filter{now-$0.value.1<60};if failures[key] != nil || failures.count<256{failures[key]=((failures[key]?.0 ?? 0)+1,ContinuousTime.now)}};updateSelections()}
  fileprivate func updateSelections(){
   let active=sessions.values.filter(\.authenticated)
-  onDemand?(active.contains{$0.subscription.cadenceMS==250},active.contains{$0.subscription.cadenceMS>0})
+  onDemand?(active.contains{$0.subscription.cadenceMS==250},active.contains{$0.subscription.cadenceMS>0},config.enabled)
   onSelection?(ShareSelection(owners:Array(Set(active.compactMap(\.subscription.selection)))))
  }
  func publish(_ value:SharedSnapshot){queue.async{[self] in
