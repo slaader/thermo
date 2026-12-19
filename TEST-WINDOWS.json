@@ -22,11 +22,15 @@
       "category": "build",
       "scope": "Clean macOS release app, helpers, codesign and receipt",
       "commands": [
-        "THERMO_BUILD=123 Tools/build-app.sh"
+        "THERMO_BUILD=$(cat Config/BuildNumber.txt) Tools/build-app.sh"
       ],
       "budget_seconds": 120,
       "budget_approval": null,
-      "last_run": null
+      "last_run": {
+        "duration_seconds": 23.033,
+        "finished_at": "2026-12-19T19:43:22.067880Z",
+        "result": "passed"
+      }
     },
     "windows-build": {
       "category": "build",
@@ -44,11 +48,15 @@
       "commands": [
         "swift test -c release",
         "python3 -I Tools/test-update-sim.py",
-        "Tools/publish-release.sh --dry-run --app Build/Thermo.app"
+        "Tools/publish-release.sh --dry-run --out Build/DryFeed --app Build/Thermo.app"
       ],
       "budget_seconds": 120,
       "budget_approval": null,
-      "last_run": null
+      "last_run": {
+        "duration_seconds": 344.005,
+        "finished_at": "2026-12-19T19:50:32.905518Z",
+        "result": "passed"
+      }
     },
     "process-tests": {
       "category": "feature",
@@ -87,8 +95,8 @@
       "budget_seconds": 240,
       "budget_approval": null,
       "last_run": {
-        "duration_seconds": 90.181,
-        "finished_at": "2026-12-19T19:38:04.517564Z",
+        "duration_seconds": 109.834,
+        "finished_at": "2026-12-19T19:44:48.869984Z",
         "result": "passed"
       }
     }
