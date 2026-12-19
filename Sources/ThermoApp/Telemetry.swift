@@ -138,6 +138,9 @@ final class Telemetry {
     private var traceIdleStops:UInt64 = 0
     // Counter-based 30 s window for the widget while the trace is not running.
     private var processCounters = ProcessCounterWindow()
+    private var sustained = SustainedProcessWindow()
+    private var snapshotSubscriber = false
+    private var keepScanningUntil = 0.0
     private var lastCounterTop:UInt64 = 0
     static let idleStatus = "Rozpad se spustí po otevření okna", offStatus = "Rozpad je vypnutý"
     private var sleeping = false
@@ -199,7 +202,14 @@ final class Telemetry {
     }
     /// 4, 2 or 1 samples per second (since 0.9). The trace breakdown keeps its 250 ms frames.
     func setRate(hz:Int){queue.async{[self] in let hz=SampleRate.valid(hz);guard hz != sampleHz else{return};sampleHz=hz;lastSampleTick=0;sensorFullSweep=true;cadence.resetBaseline()}}
-    func setShareDemand(_ fast:Bool){queue.async{[self] in shareFast=fast;lastSharedContinuous=0;demand.remote=fast;applyTraceDemand()}}
+    func setShareDemand(_ fast:Bool,snapshots:Bool){
+        queue.async { [self] in
+            // A polling client can reconnect between snapshots. Keep the window warm briefly.
+            if snapshotSubscriber && !snapshots { keepScanningUntil=ContinuousTime.now+45 }
+            snapshotSubscriber=snapshots
+            shareFast=fast;lastSharedContinuous=0;demand.remote=fast;applyTraceDemand()
+        }
+    }
     func setSharing(_ enabled:Bool){queue.async{[self] in shareEnabled=enabled}}
     func setShareSelections(_ selection:ShareSelection){queue.async{[self] in shareSelections=selection.owners}}
     // Pull API: 1 s readings since a cursor, minute rows from disk, disk space.
@@ -242,6 +252,7 @@ final class Telemetry {
     }
     func sleep() { queue.async { [self] in sleeping = true;hardwareGeneration+=1;stopTrace() } }
     func wake() { queue.async { [self] in
+        sustained=SustainedProcessWindow()
         hardwareGeneration+=1;sensorFullSweep=true;sensorMidpoint=0;snapshot.hardware=Snapshot().hardware;memoryCache=[:];lastSampleTick=0;lastProcessScan=0
         sleeping = false; previousTime = thermo_now_ns();gpuProcessWindow=GPUProcessWindow();lastGPURequest=0;lastGPUObservation=0;gpuSourceAvailable=false;historyEngine.resetTrends()
         _ = thermo_read_cpus(&previous, previous.count, &count)
@@ -486,16 +497,24 @@ final class Telemetry {
             return historySummaries[id]
         }
         dirtyHistory.removeAll(keepingCapacity:true)
-        if snapshot.traceAvailable && !processes.isEmpty && now-lastProcessScan>60_000_000_000 {processes=[]}
+        if snapshot.traceAvailable && !snapshotSubscriber && keepScanningUntil==0 && !processes.isEmpty && now-lastProcessScan>60_000_000_000 {processes=[]}
         // Without the trace: once a second while a process list is shown or selected, otherwise every 5 s
         // for the widget's 30 s window (one read per own process, about 3 ms for 850 processes).
         let listed=dashboardVisible || selectedProcess != nil || !shareSelections.isEmpty
-        if !snapshot.traceAvailable && now-lastProcessScan>=(listed ? 900_000_000:4_900_000_000) {
+        let fallback = !snapshot.traceAvailable && now-lastProcessScan>=(listed ? 900_000_000:4_900_000_000)
+        let track = snapshotSubscriber || continuousNow < keepScanningUntil
+        if !track && keepScanningUntil>0 { sustained=SustainedProcessWindow();keepScanningUntil=0 }
+        let scanUsage = track && sustained.due(at:now)
+        if fallback || scanUsage {
             // Fallback is process-only; never infer a process-to-core mapping.
-            lastProcessScan=now
+            if fallback { lastProcessScan=now }
             if processes.isEmpty {processes=[thermo_process](repeating:thermo_process(),count:16384)}
             let n = thermo_read_processes(&processes,processes.count)
-            if n > 0 {
+            if scanUsage {
+                if n>0 { sampleSustained(at:now,processCount:Int(n)) }
+                else { sustained=SustainedProcessWindow() }
+            }
+            if fallback && n > 0 {
                 var next: [Int32:thermo_process] = [:]; var rows: [ProcessRow] = []
                 let wanted=Set(shareSelections.map(OwnerKey.init))
                 let keep=processCounters.due(at:now);var entries:[ProcessCounterWindow.Entry]=[]
@@ -687,6 +706,21 @@ final class Telemetry {
         var size=0;sysctlbyname("hw.model",nil,&size,nil,0);if size>0 && size<256{var bytes=[CChar](repeating:0,count:size);if sysctlbyname("hw.model",&bytes,&size,nil,0)==0{host.model=String(cString:bytes)}}
         host.cores=Int(count);host.gpuCores=snapshot.topology.gpuCores;host.groups=snapshot.topology.groups.map{CoreGroupInfo(name:$0.name,ids:$0.cores.map(\.id))};snapshot.hostName=host.name
     }
+    /// Read all accessible processes, even idle ones absent from the CPU ledger.
+    /// The slow subscription never needs to start the scheduler trace.
+    private func sampleSustained(at now:UInt64,processCount:Int) {
+        var entries:[SustainedProcessWindow.Entry]=[]
+        entries.reserveCapacity(processCount)
+        for i in 0..<processCount {
+            var p=processes[i]
+            let birth=p.start_sec*1_000_000+p.start_usec
+            let key=OwnerKey(pid:Int(p.pid),task:birth,kind:"application")
+            let name=withUnsafePointer(to:&p.name) { $0.withMemoryRebound(to:CChar.self,capacity:64) { String(cString:$0) } }
+            let counter=ProcessCounterWindow.Entry(pid:p.pid,birth:birth,cpuNS:p.cpu_ns,name:name)
+            entries.append(.init(counter:counter,memoryBytes:processMemory(key).bytes))
+        }
+        sustained.add(at:now,entries:entries,cores:Int(count))
+    }
     private func updateTop30(){
         let now=continuousPrevious
         if snapshot.traceAvailable,now-lastTop30>=1 {
@@ -740,6 +774,7 @@ final class Telemetry {
         result.gpuAttributedPercent=snapshot.gpuAttributedPercent;result.gpuWindowSeconds=windowSeconds;result.gpuWindows=gpuFresh ? snapshot.gpuWindows:nil
         let gpuByOwner=Dictionary(uniqueKeysWithValues:gpuRows.map{(OwnerKey($0.owner),$0.percent)})
         result.topProcesses30=snapshot.topProcesses30
+        if snapshotSubscriber { result.sustainedProcesses=sustained.summary }
         var index:[OwnerKey:Int]=[:]
         func owner(_ key:OwnerKey,_ name:String)->Int{if let i=index[key]{return i};let i=result.owners.count;index[key]=i;result.owners.append(OwnerInfo(identity:key.identity,name:name));return i}
         var totals:[OwnerKey:(String,UInt64)]=[:]

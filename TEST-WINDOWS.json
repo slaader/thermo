@@ -49,6 +49,48 @@
       "budget_seconds": 120,
       "budget_approval": null,
       "last_run": null
+    },
+    "process-tests": {
+      "category": "feature",
+      "scope": "Sustained memory and CPU, trace demand, memory readings",
+      "commands": [
+        "swift test -c release --filter 'ThermoCoreTests.(SustainedProcessTests|TraceDemandTests|MemoryReadingTests)'"
+      ],
+      "budget_seconds": 120,
+      "budget_approval": null,
+      "last_run": {
+        "duration_seconds": 29.132,
+        "finished_at": "2026-12-19T19:36:48.900115Z",
+        "result": "passed"
+      }
+    },
+    "process-native": {
+      "category": "feature",
+      "scope": "Native process counters, memory identity, wire and rolling checks",
+      "commands": [
+        "python3 Tools/test-native.py && python3 Tools/test-wire.py && python3 Tools/test-rolling.py"
+      ],
+      "budget_seconds": 120,
+      "budget_approval": null,
+      "last_run": {
+        "duration_seconds": 5.821,
+        "finished_at": "2026-12-19T19:37:13.271174Z",
+        "result": "passed"
+      }
+    },
+    "process-smoke": {
+      "category": "integration",
+      "scope": "Isolated collector with a slow subscriber and no trace",
+      "commands": [
+        "THERMO_TEST_SUSTAINED=1 python3 -I Tools/test-data-smoke.py"
+      ],
+      "budget_seconds": 240,
+      "budget_approval": null,
+      "last_run": {
+        "duration_seconds": 90.181,
+        "finished_at": "2026-12-19T19:38:04.517564Z",
+        "result": "passed"
+      }
     }
   }
 }

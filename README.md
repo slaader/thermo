@@ -2,7 +2,9 @@
 
 CPU, GPU, memory and temperature monitor for macOS (Apple Silicon) and Windows 11 x64, with per-process charts and remote monitoring.
 
-ZIP and MSI downloads will be listed in [Releases](https://github.com/slaader/thermo/releases). Version 0.20.0 is being prepared; binaries are not published yet.
+See [Releases](https://github.com/slaader/thermo/releases) for available downloads.
+
+On macOS, connected clients can show the three processes holding the most memory over the past minute. CPU usage appears only for processes that kept using at least a quarter of one core. [How Thermo measures process usage](Docs/DATA-0.8.md).
 
 - **macOS:** unzip, then run `zsh Thermo.app/Contents/Resources/install-local.sh ./Thermo.app`. Administrator access is required; the app is ad-hoc signed and not notarized.
 - **Windows:** run the MSI as administrator (currently unsigned).

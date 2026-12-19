@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/) as described in [Docs
 Each entry names the build number (CFBundleVersion) it was first released with. `Tools/publish-release.sh`
 uses the body of the matching `## [x.y.z]` section as the release notes in the update manifest.
 
+## [0.21.0] - 2026-12-19 (build 124)
+
+### Added
+- macOS shares the three processes that held the most memory over the last minute, even when idle.
+  It also reports up to three processes that used at least 25% of a CPU core in every sampling interval.
+  Home Hub can read both lists from its existing slow snapshot subscription. Older clients ignore them.
+
 ## [0.20.0] - 2026-11-16 (build 123)
 
 - GitHub downloads for macOS (Apple Silicon ZIP) and Windows 11 x64 (MSI).

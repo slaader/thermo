@@ -18,6 +18,21 @@ the last of them. While it is stopped `traceAvailable` is false, the per-core `s
 `minutes`, `disks`) never used the trace and is unchanged. Diagnostics: `trace_wanted`, `trace_enabled`,
 `trace_always`, `trace_demand_visible`, `trace_demand_remote`, `trace_idle_stops`, `top30_source`.
 
+Since 0.21, macOS sends an optional `SharedSnapshot.sustainedProcesses` to authenticated snapshot
+subscribers, including Home Hub at 30 s cadence. It appears after a full minute of observations.
+The object contains `windowSeconds` (60–70), `memory` and `cpu`, each list sorted largest first with
+at most three entries. Both lists include `pid` and executable `name`. No paths or arguments are sent.
+
+- `memoryBytes` is the smallest physical footprint measured across the window. An idle process
+  can rank first. A missing footprint excludes that process from this list.
+- `percent` is average CPU time as a percentage of one core (200 means two cores). Every interval
+  between scans must average at least 25%. A single spike in a long-lived process does not qualify.
+
+Thermo reads the process counters and footprints available to its user about every 5 s, independently
+of the scheduler trace. A process must have the same PID, start time and name throughout. A gap over
+8 s, a failed scan or a wake starts a new window. Scanning continues for up to 45 s after disconnect
+to cover reconnects. Neither pull responses nor saved charts include this summary.
+
 Since 0.17 an authenticated session may send the request `signal` (`Subscription.signal`:
 `SignalRequest {pid, birth, action}`, action `quit` or `forceQuit` only) and gets a reply of type
 `signal` (`ServerMessage.signal`: `SignalReply {state, name?, message?}`, state `sent`, `gone`,

@@ -10,7 +10,8 @@ Since 0.10. Paths are relative to `~/Library/Application Support/Thermo/` unless
 | `thermo-trace` (root, ktrace) | 250 ms frames | which process ran on which core (scheduler breakdown) |
 | SMC / IOKit sensors | with each sample | CPU/GPU/SSD temperatures, fans, GPU busy %, memory, swap, pressure, GPU memory |
 | GPU driver counters | 1 Hz | GPU queue time per process |
-| `proc_pid_rusage` | at most 1 Hz | memory footprint of the selected process |
+| `proc_pid_rusage` | at most 1 Hz | memory footprints of listed and selected processes |
+| Process counters and footprints | about every 5 s with snapshot subscribers | readable processes, including idle memory holders |
 | power sampler | about 1 Hz | package power (CPU, GPU, ANE) |
 | `getmntinfo` + `diskutil` | every 15 s | disk capacity, APFS allocation, SSD temperature |
 
@@ -23,6 +24,7 @@ Since 0.10. Paths are relative to `~/Library/Application Support/Thermo/` unless
 | readings ring | memory | 1 s readings | 300 s; starts empty with a new session on every restart | pull API `samples` (Home Hub, remote viewers) |
 | trend ring | memory + `History/charts.json` | 10 s points: CPU, GPU, memory | 10 min; restored after a restart if the file is at most 10 min old | the 10-minute CPU, GPU and memory charts |
 | process focus trend | memory + `History/charts.json` | 10 s points of the selected process | 10 min; restored when the same process is selected again | CPU, GPU and memory charts in process focus |
+| Sustained process window | memory | CPU time and physical footprint per readable process | about a minute, cleared 45 s after the last subscriber leaves | authenticated snapshots only |
 | GPU process window | memory | 1 s deltas per process | 30 s | GPU card, process table |
 | `History/minutes-YYYY-MM-DD.jsonl` | file, one per UTC day | one row per minute: means and maxima of CPU, GPU, temperatures, memory, swap, power, GPU memory, disks | 8 days, about 0.9 MB/day | pull API `minutes` (Home Hub keeps the long history), `thermo` CLI |
 | `History/charts.json` | file, overwritten every 10 s and on quit | the three restorable stores above | last 10 min, about 30-60 KB | the app, once at start |

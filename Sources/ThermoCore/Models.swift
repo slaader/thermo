@@ -104,6 +104,7 @@ public struct SharedSnapshot:Codable,Sendable {
  public var history:[HistoryReading]=[]
  public var power:PowerSnapshot?
  public var topProcesses30:ProcessWindow?
+ public var sustainedProcesses:SustainedProcesses?
  public var memory:MemoryReading?
  // Optional 0.8 data; legacy fields and their semantics are unchanged.
  public var memoryBreakdown:MemoryBreakdown?
@@ -133,6 +134,7 @@ public struct SharedSnapshot:Codable,Sendable {
   else{throw WireError.invalid}
   func valid(_ x:Double?,_ range:ClosedRange<Double>)->Bool{x.map{$0.isFinite && range.contains($0)} ?? true}
   guard valid(gpu,0...100),valid(gpuRolling,0...100),valid(cpuTemperature,(-30)...150),valid(gpuTemperature,(-30)...150),valid(temperatureRolling,(-30)...150) else{throw WireError.invalid}
+  try sustainedProcesses?.validate(cores:host.cores)
   try power?.validate();try topProcesses30?.validate(cores:host.cores);try memory?.validate();try memoryBreakdown?.validate()
   guard (trends?.count ?? 0)<=60,(gpuConsumers?.count ?? 0)<=256,(disks?.count ?? 0)<=32,
         (gpuWindows?.count ?? 0)<=4,Set(gpuWindows?.map(\.seconds) ?? []).count==(gpuWindows?.count ?? 0),

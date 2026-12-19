@@ -53,6 +53,20 @@ final class PowerSampler {
   defer{try? FileManager.default.removeItem(at:directory)}
   let collector=Telemetry(diagnosticsDirectory:directory.appendingPathComponent("Diagnostics"))
   collector.setTrace(enabled:false)
+  let checkSustained=ProcessInfo.processInfo.environment["THERMO_TEST_SUSTAINED"]=="1"
+  var received=false
+  if checkSustained {
+   collector.setSharing(true)
+   collector.setShareDemand(false,snapshots:true)
+   collector.onShared={s in
+    guard let usage=s.sustainedProcesses else{return}
+    precondition(!s.traceAvailable && !usage.memory.isEmpty && usage.memory.count<=3)
+    let wire=try! JSONEncoder().encode(ServerMessage(type:"snapshot",snapshot:s))
+    let copy=try! JSONDecoder().decode(ServerMessage.self,from:wire)
+    precondition(copy.snapshot?.sustainedProcesses==usage)
+    received=true
+   }
+  }
   var samples=0,shared=0,last:Snapshot?,windows=Set<Int>(),remoteMapped=false,selectedMemory=false,slowMemory=0,hiddenProcess=false,testHidden=false
   var ownBirth:UInt64=0,buffer=[thermo_process](repeating:thermo_process(),count:16384)
   let n=thermo_read_processes(&buffer,buffer.count)
@@ -85,6 +99,12 @@ final class PowerSampler {
   collector.setVisible(false)
   collector.setProcess(nil) // A remote selection alone must keep the fallback scan alive.
   RunLoop.current.run(until:Date().addingTimeInterval(4))
+  if checkSustained {
+   collector.setShareSelections(ShareSelection())
+   // A slow subscriber alone should receive a complete window, with all panels hidden.
+   RunLoop.current.run(until:start.addingTimeInterval(72))
+   precondition(received,"no sustained process summary on the slow shared stream")
+  }
   collector.sleep();collector.wake()
   RunLoop.current.run(until:Date().addingTimeInterval(3))
   collector.setRate(hz:4)
